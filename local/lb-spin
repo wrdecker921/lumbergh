@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# lb-spin <project>|all [more...]: recreate the tmux session for registered
+# projects and resume Claude there (claude --continue). Skips projects whose
+# tmux session already exists, so it is safe to run repeatedly. On-demand
+# only — nothing respawns sessions at boot.
+#
+# Registry: ~/.config/lumbergh/active-projects — "name  directory" per line,
+# '#' comments, ~ allowed. Override with LB_SPIN_REGISTRY for testing.
+set -u
+
+REGISTRY="${LB_SPIN_REGISTRY:-$HOME/.config/lumbergh/active-projects}"
+[ $# -ge 1 ] || { echo "usage: lb-spin <project>|all [more projects]" >&2; exit 2; }
+[ -f "$REGISTRY" ] || { echo "lb-spin: no registry at $REGISTRY" >&2; exit 1; }
+
+names=()
+declare -A dirs=()
+while read -r name dir _; do
+  case "$name" in '' | '#'*) continue ;; esac
+  names+=("$name")
+  dirs["$name"]="${dir/#\~/$HOME}"
+done <"$REGISTRY"
+
+spin() { # $1 = project name
+  local dir="${dirs[$1]:-}"
+  if [ -z "$dir" ]; then
+    echo "lb-spin: unknown project '$1' (not in $REGISTRY)" >&2
+    return 1
+  fi
+  # '=' pins tmux to an exact name match; a bare -t would prefix-match.
+  if tmux has-session -t "=$1" 2>/dev/null; then
+    echo "$1: session already exists - skipped"
+    return 0
+  fi
+  if [ ! -d "$dir" ]; then
+    echo "lb-spin: $1: directory $dir does not exist" >&2
+    return 1
+  fi
+  tmux new-session -d -s "$1" -c "$dir"
+  # Typed into the window's shell, not run as the session command, so the
+  # window drops back to a shell instead of dying when claude exits.
+  # "=name:" = exact session, current window; send-keys rejects a bare "=name".
+  tmux send-keys -t "=$1:" 'claude --continue' Enter
+  echo "$1: started claude --continue in $dir"
+}
+
+targets=("$@")
+[ "$1" = all ] && targets=("${names[@]}")
+
+rc=0
+for t in "${targets[@]}"; do
+  spin "$t" || rc=1
+done
+exit "$rc"

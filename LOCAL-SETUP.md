@@ -130,3 +130,40 @@ If the fork exists, push the rebased branch (`git push -f fork
 my-local-changes`) on whichever machine rebased first and `git pull` on the
 other (`git reset --hard fork/my-local-changes` after fetching, since rebases
 rewrite the branch).
+
+## Coming back after a reboot (desktop extras, added 2026-11-14)
+
+`wsl --shutdown` kills the tmux server, so every Claude session dies with it.
+Two pieces bring the box back without hands:
+
+**Remote control starts at boot — and only at boot.**
+`~/.config/lumbergh/ensure_services.sh` (the 3-min "Home Services"
+supervisor) runs `start_remote_control` once, before its heal loop: if no
+process with the exact command line `claude remote-control` exists, it creates
+a detached tmux session `remote-control` (cwd `~/projects`) and types the
+command into its shell. `claude remote-control` reconnects on its own with
+stored credentials — verified 2026-11-14: a fresh start printed "Connected"
+with no sign-in, same device name (desktop-15ab0gc-vivid-pizza). The guard is
+`pgrep -fx`, full-cmdline-exact, so an lb-send merely *quoting* the phrase
+can't suppress a start. Deliberately NOT in the 30s heal loop: exiting remote
+control on purpose keeps the box unreachable from the Claude app until the
+next boot (or `bash -c 'tmux new-session -d -s remote-control -c ~/projects'`
++ typing the command — in practice, rebooting or starting it by hand). Small
+print: if the supervisor itself dies mid-day, its 3-min restart re-runs the
+boot step. The session shows up on the Lumbergh dashboard like any other tmux
+session; that's expected.
+
+**Project sessions respawn on command, never automatically.** `local/lb-spin`
+(installed at `~/.local/bin/lb-spin`) reads
+`~/.config/lumbergh/active-projects` (see `local/active-projects.example`:
+"name directory" lines) and, per project named on the command line — or `all` —
+recreates the tmux session in its directory and types `claude --continue` to
+resume the most recent conversation there. Projects whose session already
+exists are skipped, so `lb-spin all` is idempotent. Install on a machine with:
+
+```bash
+install -m755 local/lb-spin ~/.local/bin/lb-spin
+cp local/active-projects.example ~/.config/lumbergh/active-projects  # then edit
+```
+
+Settings allow rule (same shape as lb-read/lb-send): `Bash(lb-spin:*)`.
