@@ -1,4 +1,7 @@
 # Active projects lb-spin can recreate: name, then directory.
+# PER-HOST file — copy to ~/.config/lumbergh/active-projects and edit for
+# this machine's projects and layout (desktop uses ~/projects, laptop
+# ~/repos — e.g. "lumbergh  ~/repos/lumbergh").
 kricanovo             ~/projects/kricanovo
 chapparal             ~/projects/chapparal
 lumbergh              ~/projects/lumbergh

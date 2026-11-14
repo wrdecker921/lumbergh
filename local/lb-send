@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""lb-send <session> <text...>: prompt a Lumbergh session, wait for it to rest, print its reply."""
+import json, sys, urllib.error, urllib.parse, urllib.request
+from pathlib import Path
+
+BASE = "http://localhost:8420/api/agent"
+TOKEN = (Path.home() / ".config/lumbergh/agent-token").read_text().strip()
+
+
+def call(method, path, body=None, timeout=30):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(BASE + path, data=data, method=method,
+                                 headers={"x-lumbergh-agent-token": TOKEN, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        sys.exit(f"lb-send: HTTP {e.code} on {path}: {e.read().decode(errors='replace')}")
+    except urllib.error.URLError as e:
+        sys.exit(f"lb-send: can't reach Lumbergh at {BASE} ({e.reason})")
+
+
+if len(sys.argv) < 3:
+    sys.exit("usage: lb-send <session> <text...>")
+name = urllib.parse.quote(sys.argv[1], safe="")
+text = " ".join(sys.argv[2:])
+
+sent = call("POST", f"/sessions/{name}/prompt", {"text": text, "wait": True}, timeout=45)
+if not sent.get("changed"):
+    print(f"lb-send: sent, but {sys.argv[1]} hasn't started working yet (state {sent.get('state')})", file=sys.stderr)
+
+done = call("GET", f"/sessions/{name}/wait?until=rest&timeout=300", timeout=320)
+if not done.get("reached"):
+    sys.exit(f"lb-send: timed out after {done.get('waited')}s; {sys.argv[1]} is still {done.get('state')}")
+
+events = call("GET", f"/sessions/{name}/read?last=20&full=true").get("events", [])
+replies = [e["text"] for e in events if e.get("type") == "agent_message" and e.get("text")]
+print(replies[-1] if replies else "(no reply text found; try lb-read)")
+sys.exit(2 if done.get("state") in ("blocked", "error") else 0)

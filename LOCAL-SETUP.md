@@ -167,3 +167,50 @@ cp local/active-projects.example ~/.config/lumbergh/active-projects  # then edit
 ```
 
 Settings allow rule (same shape as lb-read/lb-send): `Bash(lb-spin:*)`.
+
+## Base agent tooling on a new machine (laptop checklist, added 2026-11-14)
+
+Everything per-host lives in `~/.config/lumbergh/`; the repo's `local/` dir
+carries the installable pieces. From the machine's checkout (laptop:
+`~/repos/lumbergh`):
+
+```bash
+git pull --ff-only                       # needs the commits pushed to the fork
+
+# 1. agent CLIs
+install -m755 local/lb-read local/lb-send local/lb-spin ~/.local/bin/
+
+# 2. per-host project registry (edit for THIS machine's projects and paths;
+#    on the laptop lumbergh lives at ~/repos/lumbergh)
+cp local/active-projects.example ~/.config/lumbergh/active-projects
+nano ~/.config/lumbergh/active-projects
+
+# 3. remote-control boot-start is OPT-IN: create this file ONLY on a machine
+#    that should be reachable from the Claude app (the desktop uses
+#    ~/projects). SKIP on the work laptop — remote control is disabled on
+#    the work account, and a work machine shouldn't be phone-reachable.
+# echo "$HOME/projects" > ~/.config/lumbergh/remote-control-dir
+
+# 4. supervisor (keeps WSL + Lumbergh up, starts remote-control once at boot)
+cp local/ensure_services.sh ~/.config/lumbergh/ensure_services.sh
+nano ~/.config/lumbergh/ensure_services.sh   # trim/add per-host heal lines
+```
+
+Then point the machine's hidden Task Scheduler task at the supervisor: same
+wscript/VBS pattern as Step 3 above, but the VBS runs
+`wsl.exe -d <distro> -- bash ~/.config/lumbergh/ensure_services.sh`, repeating
+every 3 minutes. (A laptop that already has the Step-3 autostart task can
+reuse that task and just swap its VBS target — the supervisor calls
+`autostart.sh` itself, so nothing else is lost.)
+
+No token setup is needed: the backend creates `~/.config/lumbergh/agent-token`
+(0600) by itself, and lb-read/lb-send read it from there.
+
+Claude settings allow rules (user-level `settings.json`):
+`"Bash(lb-read:*)", "Bash(lb-send:*)", "Bash(lb-spin:*)"`.
+
+Verify: `curl -s -o /dev/null -w '%{http_code}' http://localhost:8420/` → 200;
+`lb-read` lists sessions; `lb-spin <a-test-name-you-added>` spawns and a rerun
+says "already exists". Only on a machine that opted in (step 3): after the
+next reboot, `tmux ls` shows `remote-control` and the box reappears in the
+Claude app with no sign-in.

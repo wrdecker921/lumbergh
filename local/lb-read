@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+"""lb-read [session]: list Lumbergh sessions, or show one session's state and recent transcript."""
+import json, sys, urllib.error, urllib.parse, urllib.request
+from pathlib import Path
+
+BASE = "http://localhost:8420/api/agent"
+TOKEN = (Path.home() / ".config/lumbergh/agent-token").read_text().strip()
+
+
+def get(path):
+    req = urllib.request.Request(BASE + path, headers={"x-lumbergh-agent-token": TOKEN})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        sys.exit(f"lb-read: HTTP {e.code} on {path}: {e.read().decode(errors='replace')}")
+    except urllib.error.URLError as e:
+        sys.exit(f"lb-read: can't reach Lumbergh at {BASE} ({e.reason})")
+
+
+if len(sys.argv) < 2:
+    for s in get("/sessions")["sessions"]:
+        print(f"{s['name']:<24} {s['state']}{'  (unseen)' if s.get('unseen') else ''}")
+    sys.exit(0)
+
+name = urllib.parse.quote(sys.argv[1], safe="")
+st = get(f"/sessions/{name}/state")
+print(f"{sys.argv[1]}: {st['state']} for {st.get('since')}s")
+out = get(f"/sessions/{name}/read?last=10")
+if "events" in out:
+    for e in out["events"]:
+        label = e["type"] + (f":{e['tool']}" if e.get("tool") else "")
+        print(f"  [{label}] {e['text']}")
+else:
+    print(out.get("pane", ""))
