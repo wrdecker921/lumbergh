@@ -16,6 +16,7 @@ import {
   Play,
 } from 'lucide-react'
 import { getApiBase } from '../config'
+import { ancestorDirs, readLastFile, writeLastFile } from '../utils/lastFile'
 import { useTheme } from '../hooks/useTheme'
 import { useIsDesktop } from '../hooks/useMediaQuery'
 
@@ -521,10 +522,14 @@ export default function FileBrowser({ sessionName, onFocusTerminal }: Props) {
     [sessionName]
   )
 
-  // Reset state when session changes
+  // Reset state when session changes, then reopen whatever this tab last
+  // previewed for the session (see utils/lastFile).
+  const pendingRestoreRef = useRef<string | null>(null)
   useEffect(() => {
     setSelectedFile(null)
-    setExpandedDirs(new Set())
+    const last = readLastFile(sessionName)
+    setExpandedDirs(new Set(last ? ancestorDirs(last) : []))
+    pendingRestoreRef.current = last
   }, [sessionName])
 
   useEffect(() => {
@@ -538,7 +543,7 @@ export default function FileBrowser({ sessionName, onFocusTerminal }: Props) {
     return () => clearInterval(interval)
   }, [fetchFiles])
 
-  const fetchFileContent = async (path: string) => {
+  const fetchFileContent = async (path: string, restoring = false) => {
     setLoadingFile(true)
     setShowMarkdownPreview(path.endsWith('.md'))
     setShowCsvPreview(isCsvPath(path))
@@ -557,9 +562,16 @@ export default function FileBrowser({ sessionName, onFocusTerminal }: Props) {
         ? `${getApiBase()}/sessions/${sessionName}/files/${encodeURIComponent(path)}`
         : `${getApiBase()}/files/${encodeURIComponent(path)}`
       const res = await fetch(url)
+      if (!res.ok && restoring) {
+        // The remembered file is gone (deleted, renamed, branch switched): forget it
+        // quietly instead of greeting the user with an error preview.
+        writeLastFile(sessionName, null)
+        return
+      }
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const json = await res.json()
       setSelectedFile(json)
+      writeLastFile(sessionName, path)
     } catch (e) {
       setSelectedFile({
         content: `Error loading file: ${e instanceof Error ? e.message : 'Unknown error'}`,
@@ -570,6 +582,15 @@ export default function FileBrowser({ sessionName, onFocusTerminal }: Props) {
       setLoadingFile(false)
     }
   }
+
+  // Runs after the reset effect above (declaration order), once fetchFileContent
+  // exists, and only does anything when a restore is pending.
+  useEffect(() => {
+    const path = pendingRestoreRef.current
+    if (!path) return
+    pendingRestoreRef.current = null
+    fetchFileContent(path, true)
+  })
 
   const toggleDir = (path: string) => {
     setExpandedDirs((prev) => {
