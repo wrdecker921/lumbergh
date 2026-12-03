@@ -11,6 +11,7 @@ import {
   resolveWorkerParent,
 } from '../utils/sessionStatus'
 import { navigatorGroups } from '../utils/sessionOrder'
+import { initialsFor } from '../utils/sessionInitials'
 
 const statusRingClasses: Record<string, string> = {
   gray: 'ring-gray-500/60',
@@ -59,18 +60,6 @@ function BillDot({
       </span>
     </div>
   )
-}
-
-function initialsFor(label: string) {
-  if (label.includes('-')) {
-    const parts = label.split('-')
-    return (parts[0][0] + parts[1][0]).toUpperCase()
-  }
-  const camelMatch = label.match(/^(.).*?([A-Z])/)
-  if (camelMatch) {
-    return (camelMatch[1] + camelMatch[2]).toUpperCase()
-  }
-  return label.slice(0, 2).toUpperCase()
 }
 
 /** Bubble geometry. A worker's is a notch smaller than the session it belongs to,

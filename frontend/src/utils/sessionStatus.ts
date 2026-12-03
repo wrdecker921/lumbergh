@@ -12,6 +12,7 @@ export interface SessionBase {
   parent?: string | null
   workdir?: string | null
   worktreeParentRepo?: string | null
+  idleStateUpdatedAt?: string | null
 }
 
 /** The name of the running session a worker belongs to, or null if none is on
@@ -126,4 +127,30 @@ export function sessionUrgencyRank(
   if (session.idleState === 'blocked') return 1
   if (session.needsAnswer) return 1
   return 2
+}
+
+/** Compact age for the explorer: "45s", "12m", "3h", "2d". */
+export function shortAge(fromIso: string | null | undefined, now: number): string | null {
+  if (!fromIso) return null
+  const then = Date.parse(fromIso)
+  if (Number.isNaN(then)) return null
+  const secs = Math.max(0, Math.floor((now - then) / 1000))
+  if (secs < 60) return `${secs}s`
+  if (secs < 3600) return `${Math.floor(secs / 60)}m`
+  if (secs < 86400) return `${Math.floor(secs / 3600)}h`
+  return `${Math.floor(secs / 86400)}d`
+}
+
+/** The explorer row's right-hand status word. Error outranks "needs you" because it
+ * says more; idle carries its age when the backend stamped the transition. */
+export function explorerStatusText(session: SessionBase, now: number): string {
+  if (!session.alive) return 'offline'
+  if (session.idleState === 'error') return 'error'
+  if (sessionNeedsAttention(session)) return 'needs you'
+  if (session.idleState === 'working') return 'working'
+  if (session.idleState === 'idle') {
+    const age = shortAge(session.idleStateUpdatedAt, now)
+    return age ? `idle ${age}` : 'idle'
+  }
+  return 'unknown'
 }

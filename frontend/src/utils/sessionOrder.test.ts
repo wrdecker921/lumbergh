@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest'
-import { orderSessionsForNavigator, adjacentSessionName, navigatorGroups } from './sessionOrder'
+import {
+  orderSessionsForNavigator,
+  adjacentSessionName,
+  navigatorGroups,
+  explorerGroups,
+  worktreeRepoFromPath,
+} from './sessionOrder'
 import type { SessionBase } from './sessionStatus'
 
 function session(name: string, overrides: Partial<SessionBase> = {}): SessionBase {
@@ -125,5 +131,96 @@ describe('adjacentSessionName', () => {
 
   it('returns null when the current session is not in the list', () => {
     expect(adjacentSessionName(ordered, 'ghost', 'next')).toBeNull()
+  })
+})
+
+describe('explorerGroups', () => {
+  const kinds = (g: ReturnType<typeof explorerGroups>) =>
+    g.map((x) => [x.kind, x.rows.map((r) => (r.parent ? `└${r.session.name}` : r.session.name))])
+
+  it('groups by kind in Coordinator, Code, Research, Journal order with bill leading', () => {
+    const groups = explorerGroups([
+      session('second-brain-journal'),
+      session('lumbergh', { workdir: '/p/lumbergh' }),
+      session('explore-x'),
+      session('remote-control'),
+      session('bill'),
+      session('chapparal', { theOne: true }),
+    ])
+
+    expect(kinds(groups)).toEqual([
+      ['coordinator', ['bill', 'remote-control']],
+      ['code', ['chapparal', 'lumbergh']],
+      ['research', ['explore-x']],
+      ['journal', ['second-brain-journal']],
+    ])
+  })
+
+  it('nests a worker under its parent and gives it the parent kind', () => {
+    const groups = explorerGroups([
+      session('journal', { workdir: '/p/journal' }),
+      session('fix-typos', { role: 'worker', parent: 'journal' }),
+    ])
+
+    expect(kinds(groups)).toEqual([['journal', ['journal', '└fix-typos']]])
+  })
+
+  it('nests a non-worker session whose worktreeParentRepo is a live session repo', () => {
+    const groups = explorerGroups([
+      session('lumbergh', { workdir: '/p/lumbergh' }),
+      session('lb-feature', { workdir: '/p/wt/feature', worktreeParentRepo: '/p/lumbergh' }),
+    ])
+
+    expect(kinds(groups)).toEqual([['code', ['lumbergh', '└lb-feature']]])
+  })
+
+  it('nests by the <repo>-worktrees/ sibling path pattern', () => {
+    const groups = explorerGroups([
+      session('lumbergh', { workdir: '/p/lumbergh' }),
+      session('zzz', { workdir: '/p/lumbergh-worktrees/explorer' }),
+      session('aaa'),
+    ])
+
+    expect(kinds(groups)).toEqual([['code', ['aaa', 'lumbergh', '└zzz']]])
+  })
+
+  it('applies the kind resolver it is given', () => {
+    const groups = explorerGroups([session('api'), session('web')], (s) =>
+      s.name === 'web' ? 'research' : 'code'
+    )
+
+    expect(kinds(groups)).toEqual([
+      ['code', ['api']],
+      ['research', ['web']],
+    ])
+  })
+
+  it('is the order Alt+Arrow walks', () => {
+    const sessions = [
+      session('notes-journal'),
+      session('api'),
+      session('remote-control'),
+      session('bill'),
+    ]
+    expect(orderSessionsForNavigator(sessions).map((s) => s.name)).toEqual([
+      'bill',
+      'remote-control',
+      'api',
+      'notes-journal',
+    ])
+  })
+})
+
+describe('worktreeRepoFromPath', () => {
+  it.each([
+    ['/p/lumbergh-worktrees/x', '/p/lumbergh'],
+    ['/p/lumbergh.worktrees/x', '/p/lumbergh'],
+    ['/p/lumbergh/.worktrees/x', '/p/lumbergh'],
+    ['/p/lumbergh/.claude/worktrees/x', '/p/lumbergh'],
+    ['/p/lumbergh', null],
+    ['/p/lumbergh-dev', null],
+    [null, null],
+  ])('%s -> %s', (path, repo) => {
+    expect(worktreeRepoFromPath(path)).toBe(repo)
   })
 })

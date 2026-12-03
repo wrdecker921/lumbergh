@@ -39,6 +39,8 @@ interface Props {
   onDone?: () => void
   onCycleSession?: (direction: 'next' | 'prev') => void
   showSessionDots?: boolean
+  /** Extra buttons drawn just left of the quick actions (desktop panel toggles). */
+  headerControls?: React.ReactNode
   view: 'term' | 'conv'
   onToggleView: () => void
   scale: number
@@ -63,6 +65,7 @@ export default function TerminalHeader({
   onDone,
   onCycleSession,
   showSessionDots = true,
+  headerControls,
   view,
   onToggleView,
   scale,
@@ -111,6 +114,7 @@ export default function TerminalHeader({
         ) : (
           <div className="flex-1" />
         )}
+        {headerControls}
         {onDone && (
           <button
             onClick={onDone}

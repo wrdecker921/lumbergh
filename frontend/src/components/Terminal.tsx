@@ -55,6 +55,8 @@ interface TerminalProps {
   onDone?: () => void
   onCycleSession?: (direction: 'next' | 'prev') => void
   showSessionDots?: boolean
+  /** Forwarded to TerminalHeader; memoize it, or every parent render re-renders this. */
+  headerControls?: React.ReactNode
   isVisible?: boolean
   hideHeader?: boolean
   collapseHeader?: boolean
@@ -77,6 +79,7 @@ export default memo(function Terminal({
   onDone,
   onCycleSession,
   showSessionDots = true,
+  headerControls,
   isVisible = true,
   hideHeader = false,
   collapseHeader = false,
@@ -1107,6 +1110,7 @@ export default memo(function Terminal({
           onDone={onDone}
           onCycleSession={onCycleSession}
           showSessionDots={showSessionDots}
+          headerControls={headerControls}
           view={view}
           onToggleView={onToggleView}
           scale={scale}

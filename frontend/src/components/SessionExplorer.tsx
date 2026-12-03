@@ -1,0 +1,376 @@
+import { useEffect, useMemo, useState } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
+import { ChevronsLeft, ChevronsRight, MoreHorizontal, UserRoundCog } from 'lucide-react'
+import { getApiBase } from '../config'
+import type { SessionBase } from '../utils/sessionStatus'
+import {
+  explorerStatusText,
+  getSessionStatus,
+  parseSessionsPayload,
+  sessionNeedsAttention,
+  statusColorClasses,
+} from '../utils/sessionStatus'
+import type { ExplorerGroup, ExplorerRow } from '../utils/sessionOrder'
+import { explorerGroups } from '../utils/sessionOrder'
+import type { KindOverrides, SessionKind } from '../utils/sessionKind'
+import {
+  SESSION_KINDS,
+  SESSION_KIND_LABELS,
+  readKindOverrides,
+  sessionKind,
+  writeKindOverride,
+} from '../utils/sessionKind'
+import { initialsFor } from '../utils/sessionInitials'
+import type { ExplorerMode } from '../hooks/usePanelPrefs'
+
+const POLL_MS = 5000
+const BILL_NAME = 'bill'
+
+interface Props {
+  currentSessionName: string
+  mode: Exclude<ExplorerMode, 'hidden'>
+  onModeChange: (mode: ExplorerMode) => void
+}
+
+const labelOf = (s: SessionBase) => s.displayName || s.name
+
+/** The session page's left sidebar: every live session, grouped by kind, with
+ * worktrees nested under the session on their main repo. Collapsed, it is a thin
+ * rail of the same two-letter dots the header used to carry. */
+export default function SessionExplorer({ currentSessionName, mode, onModeChange }: Props) {
+  const navigate = useNavigate()
+  const location = useLocation()
+  const routeSuffix = location.pathname.endsWith('/term') ? '/term' : ''
+  const [sessions, setSessions] = useState<SessionBase[]>([])
+  const [now, setNow] = useState(() => Date.now())
+  const [overrides, setOverrides] = useState<KindOverrides>(() => readKindOverrides())
+  const [needsOnly, setNeedsOnly] = useState(false)
+  const [menu, setMenu] = useState<{ name: string; x: number; y: number } | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    const load = async () => {
+      try {
+        const res = await fetch(`${getApiBase()}/sessions`)
+        if (!res.ok || cancelled) return
+        const parsed = parseSessionsPayload(await res.json())
+        if (cancelled) return
+        setSessions(parsed)
+        setNow(Date.now())
+      } catch {
+        // Ignore fetch errors; the next poll retries.
+      }
+    }
+    load()
+    const id = setInterval(load, POLL_MS)
+    return () => {
+      cancelled = true
+      clearInterval(id)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!menu) return
+    const close = () => setMenu(null)
+    window.addEventListener('mousedown', close)
+    window.addEventListener('blur', close)
+    return () => {
+      window.removeEventListener('mousedown', close)
+      window.removeEventListener('blur', close)
+    }
+  }, [menu])
+
+  const groups = useMemo(
+    () => explorerGroups(sessions, (s) => sessionKind(s, overrides)),
+    [sessions, overrides]
+  )
+  const needsTotal = useMemo(
+    () =>
+      groups.reduce((n, g) => n + g.rows.filter((r) => sessionNeedsAttention(r.session)).length, 0),
+    [groups]
+  )
+
+  const go = (name: string) => navigate(`/session/${name}${routeSuffix}`)
+
+  const setKind = (name: string, kind: SessionKind | null) => {
+    setOverrides(writeKindOverride(name, kind))
+    setMenu(null)
+  }
+
+  if (mode === 'collapsed') {
+    return (
+      <aside
+        data-testid="session-explorer-rail"
+        className="w-[46px] shrink-0 h-full flex flex-col items-center gap-1.5 py-2 bg-bg-surface border-r border-border-default overflow-y-auto scrollbar-hide"
+      >
+        <button
+          onClick={() => onModeChange('open')}
+          title="Expand sessions"
+          className="p-1 rounded text-text-tertiary hover:text-text-primary hover:bg-control-bg-hover transition-colors"
+        >
+          <ChevronsRight size={14} />
+        </button>
+        {groups.map((g, gi) => (
+          <div key={g.kind} className="flex flex-col items-center gap-1.5">
+            {gi > 0 && <div className="w-5 h-px bg-border-hover my-0.5" />}
+            {g.rows.map((r) => (
+              <RailDot
+                key={r.session.name}
+                row={r}
+                isCurrent={r.session.name === currentSessionName}
+                onClick={() => go(r.session.name)}
+              />
+            ))}
+          </div>
+        ))}
+      </aside>
+    )
+  }
+
+  const visibleGroups: ExplorerGroup[] = needsOnly
+    ? groups
+        .map((g) => ({ ...g, rows: g.rows.filter((r) => sessionNeedsAttention(r.session)) }))
+        .filter((g) => g.rows.length > 0)
+    : groups
+
+  return (
+    <aside
+      data-testid="session-explorer"
+      className="w-60 shrink-0 h-full flex flex-col bg-bg-surface border-r border-border-default text-sm"
+    >
+      <div className="flex items-center gap-1.5 px-2 py-2 border-b border-border-default">
+        <span className="font-semibold text-text-secondary text-xs uppercase tracking-wide">
+          Sessions
+        </span>
+        <button
+          onClick={() => setNeedsOnly((v) => !v)}
+          title={needsOnly ? 'Show all sessions' : 'Show only sessions that need you'}
+          className={`ml-auto px-1.5 py-0.5 rounded text-[11px] tabular-nums transition-colors ${
+            needsOnly
+              ? 'bg-purple/20 text-purple'
+              : needsTotal > 0
+                ? 'bg-control-bg text-purple hover:bg-control-bg-hover'
+                : 'bg-control-bg text-text-tertiary hover:bg-control-bg-hover'
+          }`}
+        >
+          Needs you {needsTotal}
+        </button>
+        <button
+          onClick={() => onModeChange('collapsed')}
+          title="Collapse to rail"
+          className="p-1 rounded text-text-tertiary hover:text-text-primary hover:bg-control-bg-hover transition-colors"
+        >
+          <ChevronsLeft size={14} />
+        </button>
+      </div>
+
+      <div className="flex-1 min-h-0 overflow-y-auto py-1">
+        {visibleGroups.length === 0 && (
+          <p className="px-3 py-2 text-xs text-text-tertiary">
+            {needsOnly ? 'Nothing needs you.' : 'No live sessions.'}
+          </p>
+        )}
+        {visibleGroups.map((g) => {
+          const needs = g.rows.filter((r) => sessionNeedsAttention(r.session)).length
+          return (
+            <section key={g.kind} className="mb-1">
+              <h3 className="flex items-baseline gap-1.5 px-3 pt-2 pb-1 text-[11px] font-semibold uppercase tracking-wide text-text-tertiary">
+                {SESSION_KIND_LABELS[g.kind]}
+                <span className="font-normal tabular-nums">{g.rows.length}</span>
+                {needs > 0 && (
+                  <span className="ml-auto font-normal normal-case tracking-normal text-purple">
+                    {needs} need you
+                  </span>
+                )}
+              </h3>
+              {g.rows.map((r) => (
+                <ExplorerRowItem
+                  key={r.session.name}
+                  row={r}
+                  kind={g.kind}
+                  now={now}
+                  isCurrent={r.session.name === currentSessionName}
+                  onClick={() => go(r.session.name)}
+                  onMenu={(x, y) => setMenu({ name: r.session.name, x, y })}
+                />
+              ))}
+            </section>
+          )
+        })}
+      </div>
+
+      {menu && (
+        <KindMenu
+          x={menu.x}
+          y={menu.y}
+          current={overrides[menu.name] ?? null}
+          onPick={(kind) => setKind(menu.name, kind)}
+        />
+      )}
+    </aside>
+  )
+}
+
+function ExplorerRowItem({
+  row,
+  kind,
+  now,
+  isCurrent,
+  onClick,
+  onMenu,
+}: {
+  row: ExplorerRow
+  kind: SessionKind
+  now: number
+  isCurrent: boolean
+  onClick: () => void
+  onMenu: (x: number, y: number) => void
+}) {
+  const s = row.session
+  const isBill = s.name === BILL_NAME
+  const isCoordinator = kind === 'coordinator'
+  const status = getSessionStatus(s)
+  const colors = statusColorClasses[status.color]
+  const text = explorerStatusText(s, now)
+  const statusTone =
+    text === 'error'
+      ? 'text-danger'
+      : text === 'needs you'
+        ? 'text-purple'
+        : text === 'working'
+          ? 'text-success'
+          : 'text-text-tertiary'
+  const label = labelOf(s)
+
+  return (
+    <div
+      onContextMenu={(e) => {
+        e.preventDefault()
+        onMenu(e.clientX, e.clientY)
+      }}
+      className={`group relative flex items-center gap-2 pr-1 py-1 cursor-pointer transition-colors ${
+        row.parent ? 'pl-5' : 'pl-3'
+      } ${
+        isCurrent
+          ? 'bg-control-bg-hover text-text-primary'
+          : 'text-text-secondary hover:bg-bg-glass-hover hover:text-text-primary'
+      } ${isCoordinator ? 'border-l-2 border-action/70' : 'border-l-2 border-transparent'}`}
+      onClick={onClick}
+      title={`${label} — ${status.label}`}
+      data-testid={`explorer-row-${s.name}`}
+      data-current={isCurrent || undefined}
+    >
+      {row.parent && <span className="text-text-muted text-xs -ml-1 select-none">└</span>}
+      {isBill ? (
+        <span className="w-4 h-4 shrink-0 rounded-full bg-action/20 text-action flex items-center justify-center">
+          <UserRoundCog size={11} />
+        </span>
+      ) : (
+        <span
+          className={`shrink-0 rounded-full ${colors.dot} ${row.parent ? 'w-1.5 h-1.5' : 'w-2 h-2'}`}
+        />
+      )}
+      <span
+        className={`flex-1 min-w-0 truncate ${isCoordinator ? 'font-semibold text-text-primary' : ''} ${
+          row.parent ? 'text-[13px]' : ''
+        }`}
+      >
+        {label}
+      </span>
+      <span className={`shrink-0 text-[11px] tabular-nums group-hover:hidden ${statusTone}`}>
+        {text}
+      </span>
+      <button
+        onClick={(e) => {
+          e.stopPropagation()
+          const rect = e.currentTarget.getBoundingClientRect()
+          onMenu(rect.left, rect.bottom)
+        }}
+        onMouseDown={(e) => e.stopPropagation()}
+        title="Change group"
+        className="hidden group-hover:flex shrink-0 p-0.5 rounded text-text-tertiary hover:text-text-primary hover:bg-control-bg-hover"
+      >
+        <MoreHorizontal size={14} />
+      </button>
+    </div>
+  )
+}
+
+function KindMenu({
+  x,
+  y,
+  current,
+  onPick,
+}: {
+  x: number
+  y: number
+  current: SessionKind | null
+  onPick: (kind: SessionKind | null) => void
+}) {
+  const item = (active: boolean) =>
+    `w-full text-left px-3 py-1 text-xs transition-colors hover:bg-control-bg-hover ${
+      active ? 'text-text-primary font-semibold' : 'text-text-secondary'
+    }`
+  return (
+    <div
+      style={{ left: x, top: y }}
+      onMouseDown={(e) => e.stopPropagation()}
+      className="fixed z-50 min-w-[140px] py-1 bg-bg-elevated border border-border-default rounded-[var(--radius-md)] shadow-lg"
+    >
+      <p className="px-3 py-1 text-[10px] uppercase tracking-wide text-text-tertiary">Group as</p>
+      {SESSION_KINDS.map((k) => (
+        <button key={k} className={item(current === k)} onClick={() => onPick(k)}>
+          {SESSION_KIND_LABELS[k]}
+        </button>
+      ))}
+      <button className={item(current === null)} onClick={() => onPick(null)}>
+        Auto (rules)
+      </button>
+    </div>
+  )
+}
+
+function RailDot({
+  row,
+  isCurrent,
+  onClick,
+}: {
+  row: ExplorerRow
+  isCurrent: boolean
+  onClick: () => void
+}) {
+  const s = row.session
+  const label = labelOf(s)
+  const status = getSessionStatus(s)
+  if (s.name === BILL_NAME) {
+    return (
+      <button
+        onClick={onClick}
+        title={`${label} — your manager`}
+        className={`shrink-0 w-7 h-7 rounded-full bg-action/20 text-action flex items-center justify-center transition-all ${
+          isCurrent
+            ? 'ring-2 ring-action ring-offset-1 ring-offset-[var(--bg-surface)]'
+            : 'ring-1 ring-action/40 hover:scale-110'
+        }`}
+      >
+        <UserRoundCog size={14} />
+      </button>
+    )
+  }
+  const size = row.parent ? 'w-5 h-5 text-[9px]' : 'w-7 h-7 text-xs'
+  return (
+    <button
+      onClick={onClick}
+      title={`${label} — ${status.label}${row.parent ? ` · under ${row.parent}` : ''}`}
+      className={`shrink-0 rounded-full font-bold text-black/60 flex items-center justify-center transition-all ${
+        statusColorClasses[status.color].dot
+      } ${size} ${
+        isCurrent
+          ? 'ring-2 ring-text-primary/70 ring-offset-1 ring-offset-[var(--bg-surface)]'
+          : 'hover:scale-110'
+      }`}
+    >
+      {initialsFor(label)}
+    </button>
+  )
+}

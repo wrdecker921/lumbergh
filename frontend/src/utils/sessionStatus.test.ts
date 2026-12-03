@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   getSessionStatus,
+  explorerStatusText,
   statusColorClasses,
   sessionUrgencyRank,
   parseSessionsPayload,
@@ -190,5 +191,23 @@ describe('needs-answer (cheap-LLM question detection) overlay', () => {
     expect(sessionUrgencyRank({ idleState: 'idle', needsAnswer: true })).toBeLessThan(
       sessionUrgencyRank({ idleState: 'idle', unseen: true })
     )
+  })
+})
+
+describe('explorerStatusText', () => {
+  const now = Date.parse('2026-12-03T04:00:00Z')
+  const base = { name: 's', alive: true, displayName: null }
+
+  it.each([
+    [{ idleState: 'error' as const }, 'error'],
+    [{ idleState: 'blocked' as const }, 'needs you'],
+    [{ idleState: 'idle' as const, unseen: true }, 'needs you'],
+    [{ idleState: 'working' as const }, 'working'],
+    [{ idleState: 'idle' as const }, 'idle'],
+    [{ idleState: 'idle' as const, idleStateUpdatedAt: '2026-12-03T03:48:00Z' }, 'idle 12m'],
+    [{ idleState: 'idle' as const, idleStateUpdatedAt: '2026-12-01T03:00:00Z' }, 'idle 2d'],
+    [{ alive: false }, 'offline'],
+  ])('%o -> %s', (over, text) => {
+    expect(explorerStatusText({ ...base, ...over }, now)).toBe(text)
   })
 })

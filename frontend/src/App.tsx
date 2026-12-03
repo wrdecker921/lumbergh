@@ -9,6 +9,7 @@ import AttentionNotifier from './components/AttentionNotifier'
 import ErrorBoundary from './components/ErrorBoundary'
 import ToastProvider from './components/ui/ToastProvider'
 import Toaster from './components/ui/Toaster'
+import DevMemoryReadout from './components/DevMemoryReadout'
 
 function App() {
   const { loading, authenticated } = useAuth()
@@ -28,6 +29,7 @@ function App() {
       <PWAUpdatePrompt />
       <AttentionNotifier />
       <Toaster />
+      {import.meta.env.DEV && <DevMemoryReadout />}
     </ToastProvider>
   )
 }

@@ -40,6 +40,7 @@ import { useSessionView } from '../hooks/useSessionView'
 import { useConversationScale } from '../hooks/useConversationScale'
 import ZenTerminal from '../components/ZenTerminal'
 import { useFocusMode } from '../hooks/useFocusMode'
+import { useSessionPanels } from '../hooks/useSessionPanels'
 import { paneLayout } from '../utils/focusMode'
 
 type RightPanel = 'git' | 'files' | 'todos' | 'prompts' | 'shared'
@@ -101,7 +102,7 @@ export default function SessionDetail() {
   const navigate = useNavigate()
   const isDesktop = useIsDesktop()
   useSessionSwitchKeys(name)
-  const { focus, setFocus, togglePanel } = useFocusMode()
+  const { focus, setFocus, togglePanel, toggleMain } = useFocusMode()
   const { view, toggleView } = useSessionView()
   const { scale, setScale } = useConversationScale()
 
@@ -235,6 +236,17 @@ export default function SessionDetail() {
     fullPane,
     isTerminalOnly
   )
+
+  const { paneCollapse, rightPanelVisible, headerDotsAllowed, headerControls, explorer } =
+    useSessionPanels({
+      sessionName: name,
+      isDesktop,
+      focus,
+      setFocus,
+      toggleMain,
+      collapse,
+      terminalMaximized,
+    })
 
   const handleTogglePanel = useCallback(() => {
     setFullPane('panel')
@@ -464,7 +476,7 @@ export default function SessionDetail() {
   } | null>(null)
 
   // Is the git tab currently visible? (need to poll full diff data when visible)
-  const isDiffVisible = isDesktop ? rightPanel === 'git' && !terminalMaximized : mobileTab === 'git'
+  const isDiffVisible = isDesktop ? rightPanel === 'git' && rightPanelVisible : mobileTab === 'git'
 
   // Poll lightweight diff-stats every 10s (for badge counts)
   const statsEtagRef = useRef<string>('')
@@ -563,7 +575,9 @@ export default function SessionDetail() {
           onCycleSession={handleCycleSession}
           // The mobile layout already carries a compact dot strip in its tab
           // bar; a second row of the same dots is the busiest thing on a phone.
-          showSessionDots={showSessionDots && isDesktop}
+          // On desktop the explorer sidebar replaces the header dots while it is shown.
+          showSessionDots={showSessionDots && headerDotsAllowed}
+          headerControls={headerControls}
           isVisible={view === 'term' && (isDesktop || mobileTab === 'terminal') && terminalVisible}
           collapseHeader={focus === 'main'}
           view={view}
@@ -865,31 +879,34 @@ export default function SessionDetail() {
       {isDesktop ? (
         <main className="flex-1 min-h-0 flex flex-col">
           {maximized && renderPanelTabs()}
-          <div className="flex-1 min-h-0">
-            <ResizablePanes
-              collapse={collapse}
-              left={
-                <div className="h-full relative">
-                  <ZenTerminal active={focus === 'main'} onExit={() => setFocus('none')}>
-                    {renderTerminal()}
-                  </ZenTerminal>
-                  {isTerminalOnly && focus !== 'main' && (
-                    <button
-                      onClick={() => saveSessionTabVisibility({ ...globalTabVisibility })}
-                      className="absolute top-2 right-2 px-2 py-1 rounded bg-bg-surface/80 border border-border-default text-text-tertiary hover:text-text-primary text-xs transition-colors backdrop-blur-sm"
-                      title="Show side panels"
-                    >
-                      Tabs
-                    </button>
-                  )}
-                </div>
-              }
-              right={renderRightPanel()}
-              defaultLeftWidth={50}
-              minLeftWidth={25}
-              maxLeftWidth={75}
-              storageKey="lumbergh:mainSplitWidth"
-            />
+          <div className="flex-1 min-h-0 flex">
+            {explorer}
+            <div className="flex-1 min-w-0 h-full">
+              <ResizablePanes
+                collapse={paneCollapse}
+                left={
+                  <div className="h-full relative">
+                    <ZenTerminal active={focus === 'main'} onExit={() => setFocus('none')}>
+                      {renderTerminal()}
+                    </ZenTerminal>
+                    {isTerminalOnly && focus !== 'main' && (
+                      <button
+                        onClick={() => saveSessionTabVisibility({ ...globalTabVisibility })}
+                        className="absolute top-2 right-2 px-2 py-1 rounded bg-bg-surface/80 border border-border-default text-text-tertiary hover:text-text-primary text-xs transition-colors backdrop-blur-sm"
+                        title="Show side panels"
+                      >
+                        Tabs
+                      </button>
+                    )}
+                  </div>
+                }
+                right={renderRightPanel()}
+                defaultLeftWidth={50}
+                minLeftWidth={25}
+                maxLeftWidth={75}
+                storageKey="lumbergh:mainSplitWidth"
+              />
+            </div>
           </div>
         </main>
       ) : (
