@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """lb-send <session> <text...>: prompt a Lumbergh session, wait for it to rest, print its reply."""
-import json, sys, urllib.error, urllib.parse, urllib.request
+import json, os, subprocess, sys, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 
 BASE = "http://localhost:8420/api/agent"
@@ -25,7 +25,22 @@ if len(sys.argv) < 3:
 name = urllib.parse.quote(sys.argv[1], safe="")
 text = " ".join(sys.argv[2:])
 
-sent = call("POST", f"/sessions/{name}/prompt", {"text": text, "wait": True}, timeout=45)
+
+def own_session():
+    """The tmux session lb-send runs in, sent as `as_session` so the dashboard can show
+    who prompted whom. None outside tmux; a backend that ignores the field is fine."""
+    if not os.environ.get("TMUX"):
+        return None
+    try:
+        return subprocess.run(["tmux", "display-message", "-p", "#S"], capture_output=True,
+                              text=True, timeout=2).stdout.strip() or None
+    except Exception:
+        return None
+
+
+sent = call("POST", f"/sessions/{name}/prompt",
+            {"text": text, "wait": True, "as_session": own_session()}, timeout=45)
+
 if not sent.get("changed"):
     print(f"lb-send: sent, but {sys.argv[1]} hasn't started working yet (state {sent.get('state')})", file=sys.stderr)
 

@@ -8,6 +8,7 @@ import {
   getSessionStatus,
   parseSessionsPayload,
   sessionNeedsAttention,
+  shortAge,
   statusColorClasses,
 } from '../utils/sessionStatus'
 import type { ExplorerGroup, ExplorerRow } from '../utils/sessionOrder'
@@ -21,6 +22,8 @@ import {
   writeKindOverride,
 } from '../utils/sessionKind'
 import { initialsFor } from '../utils/sessionInitials'
+import type { CommEntry, CommMark } from '../utils/sessionComms'
+import { commMarks } from '../utils/sessionComms'
 import type { ExplorerMode } from '../hooks/usePanelPrefs'
 
 const POLL_MS = 5000
@@ -42,6 +45,7 @@ export default function SessionExplorer({ currentSessionName, mode, onModeChange
   const location = useLocation()
   const routeSuffix = location.pathname.endsWith('/term') ? '/term' : ''
   const [sessions, setSessions] = useState<SessionBase[]>([])
+  const [comms, setComms] = useState<CommEntry[]>([])
   const [now, setNow] = useState(() => Date.now())
   const [overrides, setOverrides] = useState<KindOverrides>(() => readKindOverrides())
   const [needsOnly, setNeedsOnly] = useState(false)
@@ -57,6 +61,7 @@ export default function SessionExplorer({ currentSessionName, mode, onModeChange
         if (cancelled) return
         setSessions(parsed)
         setNow(Date.now())
+        setComms(await fetchComms())
       } catch {
         // Ignore fetch errors; the next poll retries.
       }
@@ -84,6 +89,7 @@ export default function SessionExplorer({ currentSessionName, mode, onModeChange
     () => explorerGroups(sessions, (s) => sessionKind(s, overrides)),
     [sessions, overrides]
   )
+  const marks = useMemo(() => commMarks(comms, sessions, now), [comms, sessions, now])
   const needsTotal = useMemo(
     () =>
       groups.reduce((n, g) => n + g.rows.filter((r) => sessionNeedsAttention(r.session)).length, 0),
@@ -189,6 +195,7 @@ export default function SessionExplorer({ currentSessionName, mode, onModeChange
                   row={r}
                   kind={g.kind}
                   now={now}
+                  marks={marks.get(r.session.name)}
                   isCurrent={r.session.name === currentSessionName}
                   onClick={() => go(r.session.name)}
                   onMenu={(x, y) => setMenu({ name: r.session.name, x, y })}
@@ -211,10 +218,45 @@ export default function SessionExplorer({ currentSessionName, mode, onModeChange
   )
 }
 
+/** Recent sender -> receiver prompts the backend recorded; empty on any failure. */
+async function fetchComms(): Promise<CommEntry[]> {
+  try {
+    const res = await fetch(`${getApiBase()}/comms`)
+    if (!res.ok) return []
+    const data = await res.json()
+    return Array.isArray(data?.comms) ? data.comms : []
+  } catch {
+    return []
+  }
+}
+
+/** → on the session that sent a prompt (outgoing), ← on the one that received it. */
+function CommArrows({ marks, now }: { marks: CommMark[]; now: number }) {
+  const describe = (m: CommMark) => {
+    const age = shortAge(new Date(m.at * 1000).toISOString(), now) ?? ''
+    return m.dir === 'out'
+      ? `sent a prompt to ${m.peer} ${age} ago`
+      : `prompted by ${m.peer ?? 'someone outside tmux'} ${age} ago`
+  }
+  const outs = marks.filter((m) => m.dir === 'out')
+  const ins = marks.filter((m) => m.dir === 'in')
+  return (
+    <span
+      data-testid="comm-arrows"
+      className="shrink-0 text-xs font-bold text-action"
+      title={marks.map(describe).join('\n')}
+    >
+      {outs.length > 0 && '→'}
+      {ins.length > 0 && '←'}
+    </span>
+  )
+}
+
 function ExplorerRowItem({
   row,
   kind,
   now,
+  marks,
   isCurrent,
   onClick,
   onMenu,
@@ -222,6 +264,7 @@ function ExplorerRowItem({
   row: ExplorerRow
   kind: SessionKind
   now: number
+  marks?: CommMark[]
   isCurrent: boolean
   onClick: () => void
   onMenu: (x: number, y: number) => void
@@ -277,6 +320,7 @@ function ExplorerRowItem({
       >
         {label}
       </span>
+      {marks && marks.length > 0 && <CommArrows marks={marks} now={now} />}
       <span className={`shrink-0 text-[11px] tabular-nums group-hover:hidden ${statusTone}`}>
         {text}
       </span>

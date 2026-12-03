@@ -13,7 +13,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from lumbergh import session_attention
+from lumbergh import comms, session_attention
 from lumbergh.activity.resolve import resolve_adapter
 from lumbergh.activity.resolve import session_meta as _meta
 from lumbergh.detect import regions
@@ -211,6 +211,8 @@ async def prompt(name: str, body: PromptBody):
     before = _state(name)
     if not send_text(tmux_ref(name), body.text):
         raise HTTPException(status_code=500, detail={"error": f"failed to send to {name}"})
+    if body.as_session and body.as_session != name:
+        comms.record(body.as_session, name)
     changed = False
     if body.wait:
         deadline = time.monotonic() + 30

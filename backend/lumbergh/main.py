@@ -45,6 +45,7 @@ from lumbergh.models import (
 )
 from lumbergh.routers import agent, ai, backup, cloud, notes, sessions, settings, shared, tmux
 from lumbergh.routers import bill as bill_router
+from lumbergh.routers import comms as comms_router
 from lumbergh.routers import glasses as glasses_router
 from lumbergh.routers import worktrees as worktrees_router
 
@@ -168,6 +169,7 @@ app.include_router(agent.router)
 app.include_router(worktrees_router.router)
 app.include_router(bill_router.router)
 app.include_router(glasses_router.router)
+app.include_router(comms_router.router)
 
 # Project root (parent of backend/)
 PROJECT_ROOT = Path(__file__).parent.parent.parent
