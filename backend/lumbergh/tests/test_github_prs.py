@@ -116,3 +116,16 @@ def test_a_repo_with_more_open_prs_than_ghs_default_page_still_sees_them_all(mon
     cmd = calls[0][0]
     assert "--limit" in cmd
     assert int(cmd[cmd.index("--limit") + 1]) >= 200
+
+
+def test_asks_gh_for_each_prs_head_commit(monkeypatch, tmp_path):
+    """The graph badges only the label on the PR's head commit. Without headRefOid it
+    takes the older-backend path and draws the PR on every label of the branch."""
+    calls: list = []
+    fake_gh(monkeypatch, record=calls)
+
+    github.list_open_prs(tmp_path)
+
+    cmd = calls[0][0]
+    fields = cmd[cmd.index("--json") + 1].split(",")
+    assert "headRefOid" in fields

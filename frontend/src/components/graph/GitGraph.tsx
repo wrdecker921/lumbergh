@@ -17,7 +17,7 @@ import { readMineOnly, writeMineOnly } from '../../utils/graphMinePreference'
 import { HistorySearchOverlay } from './HistorySearchPanel'
 import { useGraphSearch } from './useGraphSearch'
 import type { ReflogEntry } from './ReflogPanel'
-import { prsByBranch, refBranchName } from './pullRequests'
+import { branchLabelHashes, prForRef, prsByBranch } from './pullRequests'
 import { worktreeHolding } from './worktreeBranchDelete'
 import { errorDetail } from '../../utils/apiError'
 import type { PullRequest } from './pullRequests'
@@ -1111,6 +1111,7 @@ export default function GitGraph({
   }, [graphData, nodes])
 
   const hasWip = graphData?.workingChanges != null
+  const labelHashes = useMemo(() => branchLabelHashes(nodes.map((n) => n.commit)), [nodes])
   // Find which row HEAD is on so we can insert WIP right above it
   const headRow = useMemo(() => {
     const idx = nodes.findIndex((n) => n.isHead)
@@ -1538,7 +1539,7 @@ export default function GitGraph({
                 const commit = nodes[row].commit
 
                 const renderRefBadge = (ref: RefInfo) => {
-                  const pr = pullRequests.get(refBranchName(ref.name))
+                  const pr = prForRef(pullRequests, ref, commit.hash, labelHashes)
                   return pr ? (
                     <span
                       key={ref.name}
