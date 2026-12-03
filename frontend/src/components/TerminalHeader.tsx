@@ -17,6 +17,7 @@ import {
 } from 'lucide-react'
 import Button from './ui/Button'
 import SessionNavigatorDots from './SessionNavigatorDots'
+import { SHOWN_CONTROLS } from '../utils/uiTrim'
 
 interface Props {
   sessionName: string
@@ -208,24 +209,28 @@ function QuickActions({
           <ExternalLink size={14} />
         </button>
       )}
-      <Button
-        variant="danger"
-        size="icon"
-        onClick={onInterrupt}
-        data-testid="interrupt-btn"
-        title="Stop the agent (Escape)"
-      >
-        <span className="text-xs">Esc</span>
-      </Button>
-      <Button
-        variant="ghost"
-        size="icon"
-        onClick={() => onSendViaApi('/clear')}
-        disabled={!isConnected}
-        title="Send /clear"
-      >
-        <Eraser size={16} />
-      </Button>
+      {(SHOWN_CONTROLS.escButton || isTouchDevice) && (
+        <Button
+          variant="danger"
+          size="icon"
+          onClick={onInterrupt}
+          data-testid="interrupt-btn"
+          title="Stop the agent (Escape)"
+        >
+          <span className="text-xs">Esc</span>
+        </Button>
+      )}
+      {SHOWN_CONTROLS.clearButton && (
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={() => onSendViaApi('/clear')}
+          disabled={!isConnected}
+          title="Send /clear"
+        >
+          <Eraser size={16} />
+        </Button>
+      )}
       <button
         onClick={() => onHeaderExpandedChange(!headerExpanded)}
         className={`w-8 h-8 rounded-[var(--radius-md)] flex items-center justify-center text-text-tertiary hover:text-text-primary transition-colors cursor-pointer ${headerExpanded ? 'bg-control-bg-hover' : 'bg-control-bg hover:bg-control-bg-hover'}`}
@@ -348,18 +353,20 @@ function ExpandedRow({
       <div className="flex-1 min-w-0" />
       {/* Quick buttons - right aligned */}
       <div className="flex items-center gap-2 shrink-0">
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={() => {
-            onSendRaw('\x1b[Z')
-          }}
-          disabled={!isConnected}
-          title="Toggle Plan/Accept Edits mode (Shift+Tab)"
-        >
-          Mode
-        </Button>
-        {onQuickWorktree && (
+        {SHOWN_CONTROLS.modeButton && (
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              onSendRaw('\x1b[Z')
+            }}
+            disabled={!isConnected}
+            title="Toggle Plan/Accept Edits mode (Shift+Tab)"
+          >
+            Mode
+          </Button>
+        )}
+        {SHOWN_CONTROLS.quickWorktreeButton && onQuickWorktree && (
           <Button
             variant="secondary"
             size="sm"
@@ -374,7 +381,7 @@ function ExpandedRow({
             Quick
           </Button>
         )}
-        {onSpawnSession && (
+        {SHOWN_CONTROLS.newSessionButton && onSpawnSession && (
           <Button
             variant="secondary"
             size="sm"
@@ -389,7 +396,7 @@ function ExpandedRow({
             New
           </Button>
         )}
-        {onForkSession && (
+        {SHOWN_CONTROLS.forkButton && onForkSession && (
           <Button
             variant="secondary"
             size="sm"
@@ -415,7 +422,7 @@ function ExpandedRow({
         >
           + Window
         </Button>
-        {!isConv && (
+        {SHOWN_CONTROLS.fitButton && !isConv && (
           <button
             onClick={() => {
               onFit()

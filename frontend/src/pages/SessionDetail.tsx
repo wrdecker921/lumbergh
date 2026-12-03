@@ -41,6 +41,7 @@ import { useConversationScale } from '../hooks/useConversationScale'
 import ZenTerminal from '../components/ZenTerminal'
 import { useFocusMode } from '../hooks/useFocusMode'
 import { useSessionPanels } from '../hooks/useSessionPanels'
+import { HIDDEN_PANELS } from '../utils/uiTrim'
 import { paneLayout } from '../utils/focusMode'
 
 type RightPanel = 'git' | 'files' | 'todos' | 'prompts' | 'shared'
@@ -59,7 +60,7 @@ const ALL_TABS: { id: RightPanel; label: string; Icon: LucideIcon }[] = [
   { id: 'todos', label: 'Todo', Icon: ListTodo },
   { id: 'prompts', label: 'Prompts', Icon: MessageSquareText },
   { id: 'shared', label: 'Shared', Icon: Share2 },
-]
+].filter((t) => !HIDDEN_PANELS.has(t.id)) as { id: RightPanel; label: string; Icon: LucideIcon }[]
 
 const DEFAULT_TAB_VISIBILITY: TabVisibility = {
   git: true,
@@ -208,13 +209,13 @@ export default function SessionDetail() {
   }, [rightPanel])
 
   // Compute effective tab visibility (session overrides global)
-  const effectiveTabVisibility = useMemo<TabVisibility>(
-    () =>
-      sessionTabVisibility
-        ? { ...globalTabVisibility, ...sessionTabVisibility }
-        : globalTabVisibility,
-    [globalTabVisibility, sessionTabVisibility]
-  )
+  const effectiveTabVisibility = useMemo<TabVisibility>(() => {
+    const merged = sessionTabVisibility
+      ? { ...globalTabVisibility, ...sessionTabVisibility }
+      : globalTabVisibility
+    const hidden = Object.fromEntries([...HIDDEN_PANELS].map((id) => [id, false]))
+    return { ...merged, ...hidden }
+  }, [globalTabVisibility, sessionTabVisibility])
 
   const visibleTabs = useMemo(
     () => ALL_TABS.filter((t) => effectiveTabVisibility[t.id] !== false),

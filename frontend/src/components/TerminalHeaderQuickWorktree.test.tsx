@@ -4,6 +4,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, screen, cleanup } from '@testing-library/react'
 import TerminalHeader from './TerminalHeader'
+import { SHOWN_CONTROLS } from '../utils/uiTrim'
 
 const noop = () => {}
 
@@ -35,13 +36,25 @@ function renderHeader(props: Record<string, unknown> = {}) {
 afterEach(cleanup)
 
 describe('the quick worktree button', () => {
-  it('is offered alongside the deliberate New Session button', () => {
-    const onQuickWorktree = vi.fn()
-    renderHeader({ onQuickWorktree, onSpawnSession: noop })
+  it("is hidden by this fork's UI trim even when the session has a repo", () => {
+    renderHeader({ onQuickWorktree: vi.fn(), onSpawnSession: noop })
 
-    screen.getByTestId('quick-worktree').click()
+    expect(screen.queryByTestId('quick-worktree')).toBeNull()
+  })
 
-    expect(onQuickWorktree).toHaveBeenCalledTimes(1)
+  it('is offered alongside the deliberate New Session button when re-enabled', () => {
+    const saved = { ...SHOWN_CONTROLS }
+    Object.assign(SHOWN_CONTROLS, { quickWorktreeButton: true, newSessionButton: true })
+    try {
+      const onQuickWorktree = vi.fn()
+      renderHeader({ onQuickWorktree, onSpawnSession: noop })
+
+      screen.getByTestId('quick-worktree').click()
+
+      expect(onQuickWorktree).toHaveBeenCalledTimes(1)
+    } finally {
+      Object.assign(SHOWN_CONTROLS, saved)
+    }
   })
 
   it('stays out of the way when the session has no repo to branch', () => {
