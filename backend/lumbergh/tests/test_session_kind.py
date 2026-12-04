@@ -47,3 +47,22 @@ async def test_the_sessions_list_carries_each_kind(monkeypatch):
     by_name = {r["name"]: r for r in rows}
     assert by_name["a"]["kind"] == "journal"
     assert by_name["orphan"]["kind"] is None
+
+
+async def test_clearing_a_kind_really_removes_it_from_the_store(monkeypatch, tmp_path):
+    """TinyDB's upsert merges fields, so dropping the key from the record alone
+    left the old group in place -- found live: "Auto (rules)" changed nothing."""
+    from tinydb import TinyDB
+
+    import lumbergh.routers.sessions as sessions
+
+    table = TinyDB(tmp_path / "db.json").table("sessions")
+    table.insert({"name": "s", "workdir": "/w", "kind": "research"})
+    monkeypatch.setattr(sessions, "sessions_table", table)
+
+    await sessions.update_session("s", SessionUpdate(kind=""))
+
+    assert "kind" not in table.all()[0]
+
+    await sessions.update_session("s", SessionUpdate(kind="journal"))
+    assert table.all()[0]["kind"] == "journal"

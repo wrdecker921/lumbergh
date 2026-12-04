@@ -764,6 +764,16 @@ def _apply_session_updates(record: dict, body: SessionUpdate) -> None:
         record["type"] = "direct"
 
 
+def _drop_field(field: str):
+    """TinyDB update op that removes `field` when present (tinydb's own `delete`
+    raises KeyError on documents that never had it)."""
+
+    def transform(doc: dict) -> None:
+        doc.pop(field, None)
+
+    return transform
+
+
 @router.patch("/{name}")
 async def update_session(name: str, body: SessionUpdate):
     """Update session metadata (e.g., displayName)."""
@@ -782,6 +792,9 @@ async def update_session(name: str, body: SessionUpdate):
     _apply_session_updates(record, body)
 
     sessions_table.upsert(record, session_q.name == name)
+    if body.kind == "":
+        # upsert merges, so a key dropped from the record survives in the store.
+        sessions_table.update(_drop_field("kind"), session_q.name == name)
 
     # Notify cloud tunnel if cloud state changed
     if body.cloudEnabled is not None:
