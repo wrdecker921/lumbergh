@@ -41,6 +41,8 @@ import { useConversationScale } from '../hooks/useConversationScale'
 import ZenTerminal from '../components/ZenTerminal'
 import { useFocusMode } from '../hooks/useFocusMode'
 import { useSessionPanels } from '../hooks/useSessionPanels'
+import { adjacentSessionName, orderSessionsForNavigator } from '../utils/sessionOrder'
+import { parseSessionsPayload } from '../utils/sessionStatus'
 import { HIDDEN_PANELS } from '../utils/uiTrim'
 import { paneLayout } from '../utils/focusMode'
 
@@ -352,33 +354,17 @@ export default function SessionDetail() {
     [name]
   )
 
+  // Ctrl+[ / Ctrl+] and the header name click step through sessions in the
+  // sidebar's order -- the same order Alt+Arrow walks (orderSessionsForNavigator).
   const handleCycleSession = useCallback(
     async (direction: 'next' | 'prev') => {
+      if (!name) return
       try {
         const res = await fetch(`${getApiBase()}/sessions`)
         if (!res.ok) return
-        const data = await res.json()
-        const active = (data.sessions || [])
-          .filter((s: { alive: boolean; paused?: boolean }) => s.alive && !s.paused)
-          .sort((a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name))
-        if (active.length <= 1) return
-        const currentIdx = active.findIndex((s: { name: string }) => s.name === name)
-
-        // On forward cycle, check starred sessions first — visit the first idle one
-        if (direction === 'next') {
-          const starredIdle = active.filter(
-            (s: { name: string; theOne?: boolean; idleState?: string }) =>
-              s.theOne && s.name !== name && s.idleState === 'idle'
-          )
-          if (starredIdle.length > 0) {
-            navigate(`/session/${starredIdle[0].name}`)
-            return
-          }
-        }
-
-        const step = direction === 'next' ? 1 : active.length - 1
-        const nextIdx = (currentIdx + step) % active.length
-        navigate(`/session/${active[nextIdx].name}`)
+        const ordered = orderSessionsForNavigator(parseSessionsPayload(await res.json()))
+        const target = adjacentSessionName(ordered, name, direction)
+        if (target) navigate(`/session/${target}`)
       } catch {
         // Ignore errors
       }
