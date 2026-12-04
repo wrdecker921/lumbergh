@@ -21,6 +21,8 @@ export const SHOWN_CONTROLS = {
   /** "Zed" (open in desktop editor) in the Files panel. Desktop only regardless:
    * it opens the editor on the machine running Lumbergh, not on the phone. */
   editorButton: true,
+  /** Light "Restart Claude" next to Reset (exit + resume, other windows untouched). */
+  restartClaudeButton: true,
   /** Manual "Fit"; the terminal already refits itself on every resize. */
   fitButton: true,
   /** Phone hot keys in the "…" row (↑/↓, ^C/^D, 1/2/3/4/yes) on non-touch devices.

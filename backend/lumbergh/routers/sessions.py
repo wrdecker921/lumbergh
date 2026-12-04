@@ -1118,6 +1118,43 @@ async def create_scratch_session():
     }
 
 
+@router.get("/{name}/restart-agent")
+def restart_agent_status(name: str):
+    """Whether "Restart Claude" can run here, and if not, why (shown as a tooltip)."""
+    from lumbergh import agent_restart
+    from lumbergh.idle_monitor import tmux_ref
+
+    if name not in get_live_sessions():
+        return {"available": False, "reason": "session is not running"}
+    reason = agent_restart.restart_blocker(tmux_ref(name))
+    return {"available": reason is None, "reason": reason}
+
+
+@router.post("/{name}/restart-agent")
+async def restart_agent(name: str):
+    """Light restart: /exit the agent, wait for the shell, relaunch with --continue.
+
+    Only the agent window is touched (unlike reset). Refuses unless the session is
+    idle, so a running step is never cut off.
+    """
+    from lumbergh import agent_restart
+    from lumbergh.idle_detector import SessionState
+    from lumbergh.idle_monitor import idle_monitor, tmux_ref
+
+    if name not in get_live_sessions():
+        raise HTTPException(status_code=404, detail=f"Session '{name}' is not running")
+    if idle_monitor.get_state(name) is not SessionState.IDLE:
+        raise HTTPException(
+            status_code=409, detail="Only an idle session can be restarted; let it finish first"
+        )
+    launch_cmd = _resolve_launch_command(get_stored_sessions().get(name, {}).get("agent_provider"))
+    try:
+        await agent_restart.restart_agent(tmux_ref(name), launch_cmd)
+    except agent_restart.RestartRefusedError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    return {"status": "restarted", "command": launch_cmd}
+
+
 @router.post("/{name}/reset")
 async def reset_session(name: str):
     """Reset a session: kill all windows and start fresh with venv + agent."""

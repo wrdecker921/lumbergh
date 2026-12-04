@@ -18,6 +18,7 @@ import {
 import Button from './ui/Button'
 import SessionNavigatorDots from './SessionNavigatorDots'
 import { SHOWN_CONTROLS } from '../utils/uiTrim'
+import RestartClaudeButton from './RestartClaudeButton'
 
 interface Props {
   sessionName: string
@@ -153,6 +154,7 @@ export default function TerminalHeader({
           onFit={onFit}
           onReset={onReset}
           isTouchDevice={isTouchDevice}
+          sessionName={sessionName}
           onSpawnSession={onSpawnSession}
           onQuickWorktree={onQuickWorktree}
           onForkSession={onForkSession}
@@ -258,6 +260,7 @@ function ExpandedRow({
   onFit,
   onReset,
   isTouchDevice,
+  sessionName,
   onSpawnSession,
   onQuickWorktree,
   onForkSession,
@@ -275,6 +278,7 @@ function ExpandedRow({
   onFit: () => void
   onReset?: () => void
   isTouchDevice: boolean
+  sessionName: string
   onSpawnSession?: () => void
   onQuickWorktree?: () => void
   onForkSession?: () => void
@@ -346,6 +350,7 @@ function ExpandedRow({
             Reset
           </Button>
         )}
+        <RestartClaudeButton sessionName={sessionName} onDone={onCollapse} />
         <button
           onClick={() => window.location.reload()}
           className="px-2 py-1 text-xs bg-control-bg hover:bg-control-bg-hover rounded flex items-center gap-1"
