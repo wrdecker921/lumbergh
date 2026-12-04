@@ -79,3 +79,49 @@ def test_launch_is_detached_and_shell_free(monkeypatch, tmp_path):
     assert calls["start_new_session"] is True
     assert "shell" not in calls
     assert calls["env"]["USER"]  # WSL launchers need it to find the distro
+
+
+def _no_path_no_local(monkeypatch, tmp_path):
+    monkeypatch.delenv("LUMBERGH_EDITOR_CMD", raising=False)
+    monkeypatch.setattr(editor.shutil, "which", lambda _c: None)
+    monkeypatch.setattr(editor.Path, "home", lambda: tmp_path / "home")
+
+
+def _windows_zed(tmp_path):
+    launcher = tmp_path / "c" / "Users" / "Someone" / "Zed" / "bin" / "zed"
+    launcher.parent.mkdir(parents=True)
+    launcher.write_text("#!/bin/sh\n")
+    launcher.chmod(0o755)
+    return launcher
+
+
+def test_under_wsl_finds_zeds_windows_launcher(monkeypatch, tmp_path):
+    _no_path_no_local(monkeypatch, tmp_path)
+    launcher = _windows_zed(tmp_path)
+    monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu")
+    monkeypatch.setattr(editor, "WSL_ZED_GLOB", str(tmp_path / "c/Users/*/Zed/bin/zed"))
+    assert editor.resolve_editor() == str(launcher)
+
+
+def test_under_wsl_without_zed_installed_reports_none(monkeypatch, tmp_path):
+    _no_path_no_local(monkeypatch, tmp_path)
+    monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu")
+    monkeypatch.setattr(editor, "WSL_ZED_GLOB", str(tmp_path / "c/Users/*/Zed/bin/zed"))
+    assert editor.resolve_editor() is None
+
+
+def test_outside_wsl_the_windows_launcher_is_not_used(monkeypatch, tmp_path):
+    _no_path_no_local(monkeypatch, tmp_path)
+    _windows_zed(tmp_path)
+    monkeypatch.delenv("WSL_DISTRO_NAME", raising=False)
+    monkeypatch.setattr(editor, "WSL_ZED_GLOB", str(tmp_path / "c/Users/*/Zed/bin/zed"))
+    assert editor.resolve_editor() is None
+
+
+def test_a_configured_other_editor_never_falls_back_to_zed(monkeypatch, tmp_path):
+    _no_path_no_local(monkeypatch, tmp_path)
+    _windows_zed(tmp_path)
+    monkeypatch.setenv("LUMBERGH_EDITOR_CMD", "subl")
+    monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu")
+    monkeypatch.setattr(editor, "WSL_ZED_GLOB", str(tmp_path / "c/Users/*/Zed/bin/zed"))
+    assert editor.resolve_editor() is None

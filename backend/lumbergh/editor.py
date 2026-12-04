@@ -7,12 +7,17 @@ phone opens the editor on that machine's desktop.
 """
 
 import getpass
+import glob
 import os
 import shutil
 import subprocess
 from pathlib import Path
 
 DEFAULT_EDITOR = "zed"
+# Zed's Windows install ships a WSL launcher (a sh script that runs zed.exe --wsl
+# user@distro). Under WSL the server finds it here, so the button works on a new
+# machine with Zed installed and no setup step.
+WSL_ZED_GLOB = "/mnt/c/Users/*/AppData/Local/Programs/Zed/bin/zed"
 
 
 def editor_command() -> str:
@@ -33,6 +38,10 @@ def resolve_editor() -> str | None:
     local = Path.home() / ".local" / "bin" / cmd
     if local.is_file() and os.access(local, os.X_OK):
         return str(local)
+    if cmd == DEFAULT_EDITOR and os.environ.get("WSL_DISTRO_NAME"):
+        for candidate in sorted(glob.glob(WSL_ZED_GLOB)):
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
     return None
 
 

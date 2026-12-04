@@ -214,3 +214,31 @@ Verify: `curl -s -o /dev/null -w '%{http_code}' http://localhost:8420/` → 200;
 says "already exists". Only on a machine that opted in (step 3): after the
 next reboot, `tmux ls` shows `remote-control` and the box reappears in the
 Claude app with no sign-in.
+
+## Zed button (added 2026-12-03)
+
+The Files panel has a "Zed" button that opens the session's folder (plus the
+previewed file) in Zed on the machine running Lumbergh. Desktop browsers only;
+hidden on phones and wherever the server can't find Zed.
+
+Install Zed on **Windows** (not inside WSL): `winget install --id ZedIndustries.Zed -e`,
+or the signed installer from zed.dev. Its Windows install ships a WSL launcher at
+`C:\Users\<you>\AppData\Local\Programs\Zed\bin\zed`, and the server finds it on its
+own under WSL (`backend/lumbergh/editor.py`), so the button needs no setup step.
+`LUMBERGH_EDITOR_CMD` swaps in another editor command.
+
+Optional, to type `zed .` in terminals and tmux panes (new and already-running ones)
+without restarting WSL, add a tiny launcher on WSL's PATH:
+
+```bash
+Z=$(ls /mnt/c/Users/*/AppData/Local/Programs/Zed/bin/zed | head -1); echo "$Z"
+mkdir -p ~/.local/bin
+printf '#!/bin/sh\nexec "%s" "$@"\n' "$Z" > ~/.local/bin/zed && chmod +x ~/.local/bin/zed
+```
+
+Undo with `rm ~/.local/bin/zed`.
+
+Zed's own settings and keymap live on the Windows side
+(`%APPDATA%\Zed\settings.json`, `keymap.json`). If the distro mounts `C:` read-only
+(the desktop's Ubuntu-Isolated does), a Zed window opened from WSL can't save them —
+edit them from a Zed window started from the Windows Start menu.
