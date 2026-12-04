@@ -17,6 +17,7 @@ import {
 } from 'lucide-react'
 import { getApiBase } from '../config'
 import { ancestorDirs, readLastFile, writeLastFile } from '../utils/lastFile'
+import { copyText } from '../utils/copyText'
 import { useTheme } from '../hooks/useTheme'
 import { useIsDesktop } from '../hooks/useMediaQuery'
 
@@ -256,6 +257,7 @@ function FileContentView({
           {renderBreadcrumb(selectedFile.path)}
         </div>
         <div className="flex items-center gap-2">
+          {!isImagePath(selectedFile.path) && <CopyFileButton content={selectedFile.content} />}
           {sessionName && (
             <button
               onClick={onSendPathToTerminal}
@@ -296,6 +298,32 @@ function FileContentView({
         getHighlightedCode={getHighlightedCode}
       />
     </div>
+  )
+}
+
+/** Copies the open file's raw text -- the markdown source, not the rendered
+ * preview -- for pasting into a PR or a chat. */
+function CopyFileButton({ content }: { content: string }) {
+  const [label, setLabel] = useState<'Copy' | 'Copied' | 'Copy failed'>('Copy')
+  const onCopy = async () => {
+    setLabel((await copyText(content)) ? 'Copied' : 'Copy failed')
+    setTimeout(() => setLabel('Copy'), 1500)
+  }
+  return (
+    <button
+      onClick={onCopy}
+      data-testid="copy-file"
+      className={`text-xs px-2 py-1 rounded transition-colors ${
+        label === 'Copied'
+          ? 'bg-success/20 text-success'
+          : label === 'Copy failed'
+            ? 'bg-danger/20 text-danger'
+            : 'bg-control-bg hover:bg-control-bg-hover text-text-secondary'
+      }`}
+      title="Copy the file's raw text"
+    >
+      {label}
+    </button>
   )
 }
 
