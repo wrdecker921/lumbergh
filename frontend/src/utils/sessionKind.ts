@@ -33,6 +33,15 @@ function basename(path: string | null | undefined): string {
   return path.replace(/\/+$/, '').split('/').pop() ?? ''
 }
 
+type KindInput = Pick<SessionBase, 'name' | 'workdir' | 'kind'>
+
+/** Whether the server stores groups: its sessions carry a `kind` key (null when
+ * unset). An older server leaves the key out, and groups fall back to this
+ * browser's localStorage picks. */
+export function backendTracksKind(session: Partial<KindInput>): boolean {
+  return Object.prototype.hasOwnProperty.call(session, 'kind')
+}
+
 /** The kind a session would get from the rules alone. */
 export function ruleKind(session: Pick<SessionBase, 'name' | 'workdir'>): SessionKind {
   const texts = [session.name, basename(session.workdir)].map((t) => t.toLowerCase())
@@ -42,14 +51,36 @@ export function ruleKind(session: Pick<SessionBase, 'name' | 'workdir'>): Sessio
   return 'code'
 }
 
-/** A per-browser override (by session name) beats the rules. */
-export function sessionKind(
-  session: Pick<SessionBase, 'name' | 'workdir'>,
-  overrides: KindOverrides = {}
-): SessionKind {
+/** A group pinned on the server wins; then (only against a server that doesn't
+ * store groups) this browser's own pick; then the name rules. */
+export function sessionKind(session: KindInput, overrides: KindOverrides = {}): SessionKind {
+  if (session.kind && SESSION_KINDS.includes(session.kind)) return session.kind
+  if (backendTracksKind(session)) return ruleKind(session)
   const forced = overrides[session.name]
   if (forced && SESSION_KINDS.includes(forced)) return forced
   return ruleKind(session)
+}
+
+export interface KindMigration {
+  /** Browser picks to copy to the server (it has nothing for these yet). */
+  push: { name: string; kind: SessionKind }[]
+  /** Browser picks the server already settles, safe to forget locally. */
+  drop: string[]
+}
+
+/** Moving this browser's old localStorage picks to the server, once each: picks for
+ * sessions the server has no group for are pushed; picks it already has a group for
+ * are dropped (the server wins); picks for sessions not around right now wait. */
+export function planKindMigration(sessions: KindInput[], overrides: KindOverrides): KindMigration {
+  const byName = new Map(sessions.map((s) => [s.name, s]))
+  const plan: KindMigration = { push: [], drop: [] }
+  for (const [name, kind] of Object.entries(overrides)) {
+    const s = byName.get(name)
+    if (!s || !backendTracksKind(s)) continue
+    if (s.kind) plan.drop.push(name)
+    else plan.push.push({ name, kind })
+  }
+  return plan
 }
 
 export function readKindOverrides(): KindOverrides {
@@ -82,7 +113,20 @@ export function writeKindOverride(name: string, kind: SessionKind | null): KindO
   return next
 }
 
+/** Forget some of this browser's picks (after they reached the server). */
+export function forgetKindOverrides(names: string[]): KindOverrides {
+  const next = { ...readKindOverrides() }
+  for (const n of names) delete next[n]
+  try {
+    if (Object.keys(next).length === 0) localStorage.removeItem(KIND_OVERRIDES_KEY)
+    else localStorage.setItem(KIND_OVERRIDES_KEY, JSON.stringify(next))
+  } catch {
+    // Storage disabled: nothing to forget.
+  }
+  return next
+}
+
 /** The kind resolver the explorer and Alt+Arrow share by default. */
-export function storedKindOf(session: Pick<SessionBase, 'name' | 'workdir'>): SessionKind {
+export function storedKindOf(session: KindInput): SessionKind {
   return sessionKind(session, readKindOverrides())
 }

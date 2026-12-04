@@ -663,6 +663,7 @@ async def list_sessions():
                 "tabVisibility": meta.get("tab_visibility"),
                 "cloudEnabled": meta.get("cloud_enabled", False),
                 "theOne": meta.get("the_one", False),
+                "kind": meta.get("kind"),
                 "scratch": meta.get("type") == "scratch",
             }
         )
@@ -696,6 +697,7 @@ async def list_sessions():
                     "agentProvider": None,
                     "tabVisibility": None,
                     "theOne": False,
+                    "kind": None,
                 }
             )
 
@@ -745,6 +747,12 @@ def _apply_session_updates(record: dict, body: SessionUpdate) -> None:
         value = getattr(body, attr)
         if value is not None:
             record[key] = value
+
+    # Explorer group: a kind pins it, "" hands it back to the name-based rules.
+    if body.kind == "":
+        record.pop("kind", None)
+    elif body.kind is not None:
+        record["kind"] = body.kind
 
     # Promotion: update workdir and clear scratch type
     if body.workdir is not None:

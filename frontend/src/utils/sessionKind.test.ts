@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { ruleKind, sessionKind } from './sessionKind'
+import { planKindMigration, ruleKind, sessionKind } from './sessionKind'
 
 describe('ruleKind', () => {
   it.each([
@@ -33,5 +33,38 @@ describe('sessionKind', () => {
   it('ignores an override that is not a known kind', () => {
     const bogus = { lumbergh: 'nonsense' } as unknown as Record<string, 'code'>
     expect(sessionKind({ name: 'lumbergh' }, bogus)).toBe('code')
+  })
+})
+
+describe('server-stored groups', () => {
+  it('lets a group pinned on the server beat both the rules and this browser', () => {
+    expect(sessionKind({ name: 'lumbergh', kind: 'journal' }, { lumbergh: 'research' })).toBe(
+      'journal'
+    )
+  })
+
+  it('ignores old browser picks once the server stores groups', () => {
+    expect(sessionKind({ name: 'lumbergh', kind: null }, { lumbergh: 'research' })).toBe('code')
+  })
+
+  it('still honours browser picks against an older server without the field', () => {
+    expect(sessionKind({ name: 'lumbergh' }, { lumbergh: 'research' })).toBe('research')
+  })
+})
+
+describe('planKindMigration', () => {
+  it('pushes picks the server lacks, drops ones it settles, waits on absent sessions', () => {
+    const plan = planKindMigration(
+      [
+        { name: 'a', kind: null },
+        { name: 'b', kind: 'code' },
+      ],
+      { a: 'research', b: 'journal', gone: 'journal' }
+    )
+    expect(plan).toEqual({ push: [{ name: 'a', kind: 'research' }], drop: ['b'] })
+  })
+
+  it('does nothing against a server that does not store groups', () => {
+    expect(planKindMigration([{ name: 'a' }], { a: 'research' })).toEqual({ push: [], drop: [] })
   })
 })

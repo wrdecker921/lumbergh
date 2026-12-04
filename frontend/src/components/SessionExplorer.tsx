@@ -17,6 +17,9 @@ import type { KindOverrides, SessionKind } from '../utils/sessionKind'
 import {
   SESSION_KINDS,
   SESSION_KIND_LABELS,
+  backendTracksKind,
+  forgetKindOverrides,
+  planKindMigration,
   readKindOverrides,
   sessionKind,
   writeKindOverride,
@@ -91,7 +94,7 @@ export default function SessionExplorer({ currentSessionName, mode, onModeChange
       try {
         const res = await fetch(`${getApiBase()}/sessions`)
         if (!res.ok || cancelled) return
-        const parsed = parseSessionsPayload(await res.json())
+        const parsed = migrateKinds(parseSessionsPayload(await res.json()), setOverrides)
         if (cancelled) return
         setSessions(parsed)
         setNow(Date.now())
@@ -131,9 +134,17 @@ export default function SessionExplorer({ currentSessionName, mode, onModeChange
 
   const go = (name: string) => navigate(`/session/${name}${routeSuffix}`)
 
+  // Groups live on the server when it stores them (every browser agrees); against an
+  // older server they stay in this browser's localStorage as before.
   const setKind = (name: string, kind: SessionKind | null) => {
-    setOverrides(writeKindOverride(name, kind))
     setMenu(null)
+    const s = sessions.find((x) => x.name === name)
+    if (s && backendTracksKind(s)) {
+      setSessions((prev) => prev.map((x) => (x.name === name ? { ...x, kind } : x)))
+      saveKindOnServer(name, kind).catch(() => {})
+      return
+    }
+    setOverrides(writeKindOverride(name, kind))
   }
 
   if (mode === 'collapsed') {
@@ -253,12 +264,53 @@ export default function SessionExplorer({ currentSessionName, mode, onModeChange
         <KindMenu
           x={menu.x}
           y={menu.y}
-          current={overrides[menu.name] ?? null}
+          current={pinnedKind(sessions, overrides, menu.name)}
           onPick={(kind) => setKind(menu.name, kind)}
         />
       )}
     </aside>
   )
+}
+
+/** One-time move of this browser's old localStorage picks to the server (see
+ * planKindMigration). Returns the sessions with the pushed picks applied, so the
+ * sidebar doesn't flicker back to the rules while the PATCHes land. */
+let migrating = false
+function migrateKinds(
+  sessions: SessionBase[],
+  onOverrides: (next: KindOverrides) => void
+): SessionBase[] {
+  if (migrating) return sessions
+  const plan = planKindMigration(sessions, readKindOverrides())
+  if (plan.push.length === 0 && plan.drop.length === 0) return sessions
+  migrating = true
+  Promise.allSettled(plan.push.map((p) => saveKindOnServer(p.name, p.kind))).then((results) => {
+    const done = plan.push.filter((_, i) => results[i].status === 'fulfilled').map((p) => p.name)
+    onOverrides(forgetKindOverrides([...done, ...plan.drop]))
+    migrating = false
+  })
+  const pushed = new Map(plan.push.map((p) => [p.name, p.kind]))
+  return sessions.map((x) => (pushed.has(x.name) ? { ...x, kind: pushed.get(x.name) } : x))
+}
+
+async function saveKindOnServer(name: string, kind: SessionKind | null): Promise<void> {
+  const res = await fetch(`${getApiBase()}/sessions/${encodeURIComponent(name)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ kind: kind ?? '' }),
+  })
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+}
+
+/** The group a session is pinned to (server, or this browser on an older server). */
+function pinnedKind(
+  sessions: SessionBase[],
+  overrides: KindOverrides,
+  name: string
+): SessionKind | null {
+  const s = sessions.find((x) => x.name === name)
+  if (s && backendTracksKind(s)) return s.kind ?? null
+  return overrides[name] ?? null
 }
 
 /** Recent sender -> receiver prompts the backend recorded; empty on any failure. */
