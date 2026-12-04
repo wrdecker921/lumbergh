@@ -17,7 +17,15 @@ import {
 } from 'lucide-react'
 import { getApiBase } from '../config'
 import { ancestorDirs, readLastFile, writeLastFile } from '../utils/lastFile'
-import { copyText } from '../utils/copyText'
+import { copyText, largeCopyWarning } from '../utils/copyText'
+import {
+  AUTO_HIGHLIGHT_MAX_CHARS,
+  escapeHtml,
+  formatSize,
+  isLargeFile,
+  needsPlainPreview,
+} from '../utils/largeFile'
+import { useVirtualizer } from '@tanstack/react-virtual'
 import { useTheme } from '../hooks/useTheme'
 import { useIsDesktop } from '../hooks/useMediaQuery'
 
@@ -174,6 +182,10 @@ function FileContentBody({
     )
   }
 
+  if (needsPlainPreview(selectedFile.content)) {
+    return <PlainLargePreview content={selectedFile.content} />
+  }
+
   if (isCsvPath(selectedFile.path) && showCsvPreview) {
     return <CsvViewer content={selectedFile.content} delimiter={csvDelimiter(selectedFile.path)} />
   }
@@ -208,6 +220,49 @@ function FileContentBody({
         getHighlightedCode={getHighlightedCode}
       />
     </pre>
+  )
+}
+
+const PLAIN_ROW_HEIGHT = 20
+
+/** A large file as plain text, drawing only the rows on screen: highlighting or
+ * rendering the whole body is what crashed the tab. Every line is reachable by
+ * scrolling, and Copy still takes the whole file. */
+function PlainLargePreview({ content }: { content: string }) {
+  const lines = useMemo(() => content.split('\n'), [content])
+  const scrollRef = useRef<HTMLDivElement>(null)
+  // Same as CsvViewer: TanStack Virtual's functions can't be memoized by the compiler.
+  // eslint-disable-next-line react-hooks/incompatible-library
+  const virtualizer = useVirtualizer({
+    count: lines.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => PLAIN_ROW_HEIGHT,
+    overscan: 30,
+  })
+  return (
+    <div className="flex-1 flex flex-col min-h-0" data-testid="plain-large-preview">
+      <div className="px-4 py-1.5 text-xs text-warning bg-warning/10 border-b border-border-default">
+        Large file ({lines.length.toLocaleString()} lines): highlighting is off.
+      </div>
+      <div ref={scrollRef} className="flex-1 overflow-auto p-4 text-sm font-mono">
+        <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
+          {virtualizer.getVirtualItems().map((row) => (
+            <div
+              key={row.key}
+              className="absolute left-0 whitespace-pre"
+              style={{
+                top: 0,
+                height: PLAIN_ROW_HEIGHT,
+                lineHeight: `${PLAIN_ROW_HEIGHT}px`,
+                transform: `translateY(${row.start}px)`,
+              }}
+            >
+              {lines[row.index] || ' '}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
   )
 }
 
@@ -301,11 +356,66 @@ function FileContentView({
   )
 }
 
+/** Stands in for the preview of a file too big to render unasked: says how big,
+ * and offers to render it anyway or to copy it without rendering. */
+function LargeFileNotice({
+  path,
+  size,
+  onShow,
+  loadContent,
+}: {
+  path: string
+  size: number
+  onShow: () => void
+  loadContent: () => Promise<string>
+}) {
+  const [copyState, setCopyState] = useState<'idle' | 'copying' | 'Copied' | 'Copy failed'>('idle')
+  const onCopy = async () => {
+    setCopyState('copying')
+    try {
+      setCopyState((await copyText(await loadContent())) ? 'Copied' : 'Copy failed')
+    } catch {
+      setCopyState('Copy failed')
+    }
+    setTimeout(() => setCopyState('idle'), 1500)
+  }
+  return (
+    <div
+      data-testid="large-file"
+      className="h-full flex flex-col items-center justify-center gap-3 p-6 text-center"
+    >
+      <p className="text-text-secondary text-sm">
+        Large file <span className="font-mono">{path.split('/').pop()}</span> ({formatSize(size)})
+      </p>
+      <p className="text-text-tertiary text-xs max-w-xs">
+        Not shown automatically: rendering a file this big can freeze the page.
+      </p>
+      <div className="flex gap-2">
+        <button
+          onClick={onShow}
+          className="text-xs px-3 py-1 rounded bg-control-bg hover:bg-control-bg-hover text-text-secondary"
+        >
+          Show anyway
+        </button>
+        <button
+          onClick={onCopy}
+          disabled={copyState === 'copying'}
+          className="text-xs px-3 py-1 rounded bg-action hover:brightness-110 text-white disabled:opacity-60"
+        >
+          {copyState === 'idle' ? 'Copy' : copyState === 'copying' ? 'Copying…' : copyState}
+        </button>
+      </div>
+    </div>
+  )
+}
+
 /** Copies the open file's raw text -- the markdown source, not the rendered
  * preview -- for pasting into a PR or a chat. */
 function CopyFileButton({ content }: { content: string }) {
   const [label, setLabel] = useState<'Copy' | 'Copied' | 'Copy failed'>('Copy')
   const onCopy = async () => {
+    const warning = largeCopyWarning(content)
+    if (warning && !window.confirm(warning)) return
     setLabel((await copyText(content)) ? 'Copied' : 'Copy failed')
     setTimeout(() => setLabel('Copy'), 1500)
   }
@@ -340,6 +450,8 @@ export default function FileBrowser({ sessionName, onFocusTerminal }: Props) {
   const [error, setError] = useState<string | null>(null)
   const [selectedFile, setSelectedFile] = useState<FileContent | null>(null)
   const [loadingFile, setLoadingFile] = useState(false)
+  // A file too big to fetch and render unasked (see utils/largeFile): its path and size.
+  const [largeFile, setLargeFile] = useState<{ path: string; size: number } | null>(null)
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set())
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [rootDir, setRootDir] = useState('')
@@ -571,7 +683,21 @@ export default function FileBrowser({ sessionName, onFocusTerminal }: Props) {
     return () => clearInterval(interval)
   }, [fetchFiles])
 
-  const fetchFileContent = async (path: string, restoring = false) => {
+  const fileUrl = (path: string) =>
+    sessionName
+      ? `${getApiBase()}/sessions/${sessionName}/files/${encodeURIComponent(path)}`
+      : `${getApiBase()}/files/${encodeURIComponent(path)}`
+
+  const fetchFileContent = async (path: string, restoring = false, force = false) => {
+    const size = files.find((f) => f.path === path)?.size
+    if (!force && !isImagePath(path) && isLargeFile(size)) {
+      // Too big to fetch and highlight without asking: offer it instead.
+      setSelectedFile(null)
+      setLargeFile({ path, size: size as number })
+      writeLastFile(sessionName, path)
+      return
+    }
+    setLargeFile(null)
     setLoadingFile(true)
     setShowMarkdownPreview(path.endsWith('.md'))
     setShowCsvPreview(isCsvPath(path))
@@ -586,10 +712,7 @@ export default function FileBrowser({ sessionName, onFocusTerminal }: Props) {
 
     try {
       // Use session-scoped endpoint if sessionName is provided
-      const url = sessionName
-        ? `${getApiBase()}/sessions/${sessionName}/files/${encodeURIComponent(path)}`
-        : `${getApiBase()}/files/${encodeURIComponent(path)}`
-      const res = await fetch(url)
+      const res = await fetch(fileUrl(path))
       if (!res.ok && restoring) {
         // The remembered file is gone (deleted, renamed, branch switched): forget it
         // quietly instead of greeting the user with an error preview.
@@ -616,6 +739,8 @@ export default function FileBrowser({ sessionName, onFocusTerminal }: Props) {
   useEffect(() => {
     const path = pendingRestoreRef.current
     if (!path) return
+    // Wait for the tree: its sizes are what keep a huge file from loading unasked.
+    if (files.length === 0 && loading) return
     pendingRestoreRef.current = null
     fetchFileContent(path, true)
   })
@@ -719,9 +844,11 @@ export default function FileBrowser({ sessionName, onFocusTerminal }: Props) {
       if (hljs.getLanguage(language)) {
         return hljs.highlight(content, { language, ignoreIllegals: true }).value
       }
+      // Auto-detection is what ran the tab out of memory on a 4.6 MB log.
+      if (content.length > AUTO_HIGHLIGHT_MAX_CHARS) return escapeHtml(content)
       return hljs.highlightAuto(content).value
     } catch {
-      return content
+      return escapeHtml(content)
     }
   }, [])
 
@@ -832,6 +959,17 @@ export default function FileBrowser({ sessionName, onFocusTerminal }: Props) {
         <div className="flex items-center justify-center h-full text-text-muted">
           Loading file...
         </div>
+      ) : largeFile ? (
+        <LargeFileNotice
+          path={largeFile.path}
+          size={largeFile.size}
+          onShow={() => fetchFileContent(largeFile.path, false, true)}
+          loadContent={async () => {
+            const res = await fetch(fileUrl(largeFile.path))
+            if (!res.ok) throw new Error(`HTTP ${res.status}`)
+            return ((await res.json()) as FileContent).content
+          }}
+        />
       ) : selectedFile ? (
         <FileContentView
           selectedFile={selectedFile}
