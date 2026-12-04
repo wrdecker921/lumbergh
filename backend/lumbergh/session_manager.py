@@ -615,6 +615,9 @@ class SessionManager:
             data = message.get("data", "")
             if data:
                 await managed.pty.write_async(data.encode("utf-8"))
+                from lumbergh.idle_monitor import idle_monitor
+
+                idle_monitor.note_input(session_name)
 
         elif mtype == "refresh":
             # Client asked for a repaint (session switch/activate, Fit button).

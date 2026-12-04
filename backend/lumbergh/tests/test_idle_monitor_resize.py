@@ -105,6 +105,8 @@ async def test_work_is_still_noticed_once_the_pane_has_settled(monkeypatch):
 
     clock[0] += im.IdleMonitor.RESHAPE_SETTLE_SECONDS + 1
     await monitor._check_session("s")  # genuinely working again
+    # ...for long enough to be real work rather than an idle pane redrawing itself.
+    clock[0] += im.IdleMonitor.REAL_WORK_MIN_SECONDS
     monkeypatch.setattr(monitor, "_classify_burst", lambda *_a, **_k: SessionState.IDLE)
     await monitor._check_session("s")
 
@@ -129,12 +131,15 @@ async def test_a_session_that_stops_while_settling_still_reads_as_idle(monkeypat
 
 async def test_an_unknown_geometry_never_looks_like_a_reshape(monkeypatch):
     """tmux failing to answer must not silently freeze state updates."""
+    clock = [1000.0]
+    monkeypatch.setattr(im.time, "time", lambda: clock[0])
     marked = {}
     monitor = _monitor_seeing(monkeypatch, "")
     monkeypatch.setattr(im.session_attention, "mark_attention", lambda n, s: marked.update({n: s}))
     monkeypatch.setattr(im.session_attention, "clear_unseen", lambda _n: None)
     monkeypatch.setattr(monitor, "_classify_burst", lambda *_a, **_k: SessionState.WORKING)
     await monitor._check_session("s")
+    clock[0] += im.IdleMonitor.REAL_WORK_MIN_SECONDS  # real work, not a redraw
     monkeypatch.setattr(monitor, "_classify_burst", lambda *_a, **_k: SessionState.IDLE)
     await monitor._check_session("s")
 

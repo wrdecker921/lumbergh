@@ -140,6 +140,14 @@ class IdleMonitor:
     # How long a pane may keep churning after it changed shape before we believe
     # the churn again. One repaint can span several polls on a busy agent.
     RESHAPE_SETTLE_SECONDS = 12.0
+    # A working episode this long (first change -> idle) is real work, worth a
+    # "done while you were away". Shorter ones are what an idle Claude pane does on
+    # its own -- a notice appearing, a hint clearing, a status line refreshing --
+    # and flagging those claimed long-untouched sessions every half hour.
+    REAL_WORK_MIN_SECONDS = 20.0
+    # Input sent to a session this soon before its episode started (or during it)
+    # makes even a short episode real: it is the answer to something someone asked.
+    INPUT_LOOKBACK_SECONDS = 10.0
     FINGERPRINT_LINE_COUNT = 20
     # How long a session must sit continuously IDLE before we spend a cheap-LLM
     # call asking whether it is actually waiting on a human answer.
@@ -166,6 +174,8 @@ class IdleMonitor:
         self._last_change: dict[str, float] = {}
         self._states: dict[str, SessionState] = {}
         self._state_since: dict[str, float] = {}
+        # Last time input was sent to a target (API send/prompt, terminal keystrokes).
+        self._last_input: dict[str, float] = {}
         # Soft "the agent asked something and is waiting" overlay (name -> reason),
         # inferred by a cheap LLM once per idle episode; see question_detector.
         self._needs_answer: dict[str, str] = {}
@@ -242,6 +252,27 @@ class IdleMonitor:
     def _record_state_change(self, session_name: str, state: SessionState) -> None:
         self._states[session_name] = state
         self._state_since[session_name] = time.time()
+
+    def note_input(self, session_name: str) -> None:
+        """Record that input was just sent to a session; see _episode_was_real."""
+        self._last_input[session_name] = time.time()
+
+    def _episode_was_real(self, session_name: str, old_state: SessionState) -> bool:
+        """Whether the working episode now ending is worth a "done while you were away".
+
+        Only a WORKING -> idle edge is judged; anything else keeps today's behaviour.
+        Real means it lasted REAL_WORK_MIN_SECONDS, or answered input sent within
+        INPUT_LOOKBACK_SECONDS of its start (a short prompted reply still counts).
+        """
+        if old_state is not SessionState.WORKING:
+            return True
+        since = self._state_since.get(session_name)
+        if since is None:
+            return True
+        if time.time() - since >= self.REAL_WORK_MIN_SECONDS:
+            return True
+        last_input = self._last_input.get(session_name)
+        return last_input is not None and last_input >= since - self.INPUT_LOOKBACK_SECONDS
 
     def state_since_seconds(self, session_name: str) -> float | None:
         started = self._state_since.get(session_name)
@@ -387,6 +418,7 @@ class IdleMonitor:
         self._last_change.pop(target, None)
         self._states.pop(target, None)
         self._state_since.pop(target, None)
+        self._last_input.pop(target, None)
         self._needs_answer.pop(target, None)
         self._question_checked.discard(target)
         self._question_inflight.discard(target)
@@ -698,6 +730,7 @@ class IdleMonitor:
                 self._fingerprints.get(session_name, "")[:8],
             )
         if state != old_state:
+            real = self._episode_was_real(session_name, old_state)
             logger.info(f"Session {session_name} state: {old_state.value} -> {state.value}")
             self._record_state_change(session_name, state)
             await self._persist_state(session_name, state)
@@ -706,8 +739,11 @@ class IdleMonitor:
                 # Going quiet right after a reshape is the repaint finishing, not the
                 # agent. Flagging it hands you a "done while you were away" for work
                 # that never happened — and only ever right after you looked.
-                if not settling:
+                # Likewise a short unprompted episode: an idle pane redrawing itself.
+                if not settling and (state is not SessionState.IDLE or real):
                     session_attention.mark_attention(session_name, state.value)
+                elif not real:
+                    logger.info(f"Session {session_name}: short unprompted episode, not flagged")
             else:
                 session_attention.clear_unseen(session_name)
             await session_attention.persist()

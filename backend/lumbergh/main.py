@@ -437,8 +437,16 @@ async def _run_tmux(*args: str, input_data: str | None = None, timeout: float = 
     return stdout.decode()
 
 
+def _note_input(session_name: str) -> None:
+    """Tell the idle monitor input just went in, so the reply counts as real work."""
+    from lumbergh.idle_monitor import idle_monitor
+
+    idle_monitor.note_input(session_name)
+
+
 @app.post("/api/session/{session_name}/send")
 async def send_to_session(session_name: str, body: SendInput):
+    _note_input(session_name)
     """Send text to a tmux session using tmux send-keys or paste-buffer."""
     await _exit_copy_mode(session_name)
     text = body.text.rstrip("\n")
@@ -489,6 +497,7 @@ MAX_PICKER_OPTIONS = 32
 
 @app.post("/api/session/{session_name}/select-option")
 async def select_session_option(session_name: str, body: SelectOptionInput):
+    _note_input(session_name)
     """Answer an on-screen option picker by moving its highlight and confirming.
 
     Arrow keys rather than the digit shortcuts some prompts also accept: a picker

@@ -211,6 +211,7 @@ async def prompt(name: str, body: PromptBody):
     before = _state(name)
     if not send_text(tmux_ref(name), body.text):
         raise HTTPException(status_code=500, detail={"error": f"failed to send to {name}"})
+    idle_monitor.note_input(name)
     if body.as_session and body.as_session != name:
         comms.record(body.as_session, name)
     changed = False
