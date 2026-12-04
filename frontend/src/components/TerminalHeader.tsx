@@ -152,6 +152,7 @@ export default function TerminalHeader({
           onSendTmuxCommand={onSendTmuxCommand}
           onFit={onFit}
           onReset={onReset}
+          isTouchDevice={isTouchDevice}
           onSpawnSession={onSpawnSession}
           onQuickWorktree={onQuickWorktree}
           onForkSession={onForkSession}
@@ -254,6 +255,7 @@ function ExpandedRow({
   onSendTmuxCommand,
   onFit,
   onReset,
+  isTouchDevice,
   onSpawnSession,
   onQuickWorktree,
   onForkSession,
@@ -270,12 +272,14 @@ function ExpandedRow({
   onSendTmuxCommand: (command: string) => void
   onFit: () => void
   onReset?: () => void
+  isTouchDevice: boolean
   onSpawnSession?: () => void
   onQuickWorktree?: () => void
   onForkSession?: () => void
   onCollapse: () => void
 }) {
   const isConv = view === 'conv'
+  const showPhoneKeys = SHOWN_CONTROLS.phoneKeysOnDesktop || isTouchDevice
   return (
     <div className="flex items-center gap-2 px-2 pb-2 overflow-x-auto overflow-y-hidden scrollbar-hide">
       {/* Font/zoom controls and reset - left aligned */}
@@ -434,54 +438,58 @@ function ExpandedRow({
             Fit
           </button>
         )}
-        <button
-          onClick={() => onSendRaw('\x1b[A')}
-          disabled={!isConnected}
-          className="px-2 py-1 text-xs bg-control-bg hover:bg-control-bg-hover disabled:opacity-50 rounded"
-          title="Send Up Arrow"
-        >
-          <ChevronUp size={16} />
-        </button>
-        <button
-          onClick={() => onSendRaw('\x1b[B')}
-          disabled={!isConnected}
-          className="px-2 py-1 text-xs bg-control-bg hover:bg-control-bg-hover disabled:opacity-50 rounded"
-          title="Send Down Arrow"
-        >
-          <ChevronDown size={16} />
-        </button>
-        <Button
-          variant="danger"
-          size="sm"
-          onClick={() => onSendRaw('\x03')}
-          disabled={!isConnected}
-          title="Send Ctrl+C (interrupt)"
-        >
-          ^C
-        </Button>
-        <Button
-          variant="danger"
-          size="sm"
-          onClick={() => onSendRaw('\x04')}
-          disabled={!isConnected}
-          title="Send Ctrl+D (EOF)"
-        >
-          ^D
-        </Button>
-        {['1', '2', '3', '4', 'yes'].map((text) => (
-          <Button
-            key={text}
-            variant="secondary"
-            size="sm"
-            onClick={() => {
-              onSendViaApi(text)
-              onCollapse()
-            }}
-            disabled={!isConnected}
-          >
-            {text}
-          </Button>
-        ))}
+        {showPhoneKeys && (
+          <>
+            <button
+              onClick={() => onSendRaw('\x1b[A')}
+              disabled={!isConnected}
+              className="px-2 py-1 text-xs bg-control-bg hover:bg-control-bg-hover disabled:opacity-50 rounded"
+              title="Send Up Arrow"
+            >
+              <ChevronUp size={16} />
+            </button>
+            <button
+              onClick={() => onSendRaw('\x1b[B')}
+              disabled={!isConnected}
+              className="px-2 py-1 text-xs bg-control-bg hover:bg-control-bg-hover disabled:opacity-50 rounded"
+              title="Send Down Arrow"
+            >
+              <ChevronDown size={16} />
+            </button>
+            <Button
+              variant="danger"
+              size="sm"
+              onClick={() => onSendRaw('\x03')}
+              disabled={!isConnected}
+              title="Send Ctrl+C (interrupt)"
+            >
+              ^C
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              onClick={() => onSendRaw('\x04')}
+              disabled={!isConnected}
+              title="Send Ctrl+D (EOF)"
+            >
+              ^D
+            </Button>
+            {['1', '2', '3', '4', 'yes'].map((text) => (
+              <Button
+                key={text}
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  onSendViaApi(text)
+                  onCollapse()
+                }}
+                disabled={!isConnected}
+              >
+                {text}
+              </Button>
+            ))}
+          </>
+        )}
       </div>
     </div>
   )

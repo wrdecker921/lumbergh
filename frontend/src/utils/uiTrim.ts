@@ -13,6 +13,9 @@ export const SHOWN_CONTROLS = {
   forkButton: false,
   /** Manual "Fit"; the terminal already refits itself on every resize. */
   fitButton: true,
+  /** Phone hot keys in the "…" row (↑/↓, ^C/^D, 1/2/3/4/yes) on non-touch devices.
+   * Phones and tablets always get them -- they have no keyboard for these. */
+  phoneKeysOnDesktop: false,
 }
 
 /** Right-panel tabs hidden on top of the per-session tab settings. */
