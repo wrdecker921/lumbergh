@@ -49,7 +49,9 @@ def _get_effective_version() -> str:
     try:
         repo_root = Path(__file__).parent.parent.parent
         result = subprocess.run(
-            ["git", "describe", "--tags", "--abbrev=0"],
+            # Version tags only: upstream also carries non-version tags (e.g. `alpha`)
+            # that would otherwise win and read as 0.0.0-dev.
+            ["git", "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*"],
             cwd=repo_root,
             capture_output=True,
             encoding="utf-8",
