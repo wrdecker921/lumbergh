@@ -11,6 +11,9 @@ export const SHOWN_CONTROLS = {
   quickWorktreeButton: false,
   newSessionButton: false,
   forkButton: false,
+  /** Upstream's header "Done" (close a worktree sub-session and force-remove its tree).
+   * Billy prefers reaping or deleting sessions himself. */
+  doneButton: false,
   /** Manual "Fit"; the terminal already refits itself on every resize. */
   fitButton: true,
   /** Phone hot keys in the "…" row (↑/↓, ^C/^D, 1/2/3/4/yes) on non-touch devices.

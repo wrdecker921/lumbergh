@@ -116,7 +116,7 @@ export default function TerminalHeader({
           <div className="flex-1" />
         )}
         {headerControls}
-        {onDone && (
+        {SHOWN_CONTROLS.doneButton && onDone && (
           <button
             onClick={onDone}
             className="shrink-0 px-2 py-1 text-xs rounded flex items-center gap-1 bg-control-bg hover:bg-danger/20 hover:text-danger text-text-tertiary transition-colors"
