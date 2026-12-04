@@ -5,6 +5,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import '@xterm/xterm/css/xterm.css'
 import { useTerminalSocket } from '../hooks/useTerminalSocket'
+import { isTouchDevice as detectTouchDevice } from '../utils/touchDevice'
 import type { PaneState } from '../hooks/useTerminalSocket'
 import { createWheelPager } from '../utils/wheelScroll'
 import { reflowCopy } from '../utils/reflowCopy'
@@ -211,15 +212,7 @@ export default memo(function Terminal({
   )
 
   // Detect touch device (hide scroll controls on desktop)
-  const [isTouchDevice] = useState(() => {
-    if (typeof window === 'undefined') return false
-    // pointer:coarse = primary input is touch (phone/tablet)
-    // pointer:fine = primary input is mouse/trackpad (desktop, even with touch hardware)
-    if (window.matchMedia) {
-      return window.matchMedia('(pointer: coarse)').matches
-    }
-    return 'ontouchstart' in window || navigator.maxTouchPoints > 0
-  })
+  const [isTouchDevice] = useState(detectTouchDevice)
 
   // Send text via backend API (uses tmux send-keys which works better with Claude Code)
   const sendViaApi = useCallback(

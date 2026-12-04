@@ -18,6 +18,8 @@ import {
 import { getApiBase } from '../config'
 import { ancestorDirs, readLastFile, writeLastFile } from '../utils/lastFile'
 import { copyText, largeCopyWarning } from '../utils/copyText'
+import { SHOWN_CONTROLS } from '../utils/uiTrim'
+import { isTouchDevice } from '../utils/touchDevice'
 import {
   AUTO_HIGHLIGHT_MAX_CHARS,
   escapeHtml,
@@ -353,6 +355,71 @@ function FileContentView({
         getHighlightedCode={getHighlightedCode}
       />
     </div>
+  )
+}
+
+/** Opens the session folder -- and the open file, if any -- in the desktop editor
+ * on the machine running Lumbergh. Hidden on touch devices (it would open the
+ * editor on the desktop, not the phone) and when the server has no editor. */
+function OpenInEditorButton({
+  sessionName,
+  open,
+}: {
+  sessionName?: string
+  /** Whatever the preview is showing (a loaded file or a large-file notice). */
+  open: { path: string } | null
+}) {
+  const filePath = open?.path ?? null
+  const [editor, setEditor] = useState<string | null>(null)
+  const [state, setState] = useState<'idle' | 'opening' | 'failed'>('idle')
+  const show = !!sessionName && SHOWN_CONTROLS.editorButton && !isTouchDevice()
+
+  useEffect(() => {
+    if (!show) return
+    let cancelled = false
+    fetch(`${getApiBase()}/editor`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.available) setEditor(String(data.name))
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [show])
+
+  if (!show || !editor || !sessionName) return null
+  const label = editor.charAt(0).toUpperCase() + editor.slice(1)
+  const onOpen = async () => {
+    setState('opening')
+    try {
+      const res = await fetch(`${getApiBase()}/sessions/${sessionName}/open-in-editor`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(filePath ? { path: filePath } : {}),
+      })
+      setState(res.ok ? 'idle' : 'failed')
+    } catch {
+      setState('failed')
+    }
+    setTimeout(() => setState('idle'), 1500)
+  }
+  return (
+    <button
+      onClick={onOpen}
+      disabled={state === 'opening'}
+      data-testid="open-in-editor"
+      className={`text-xs px-2 py-1 rounded ${
+        state === 'failed'
+          ? 'bg-danger/20 text-danger'
+          : 'bg-control-bg hover:bg-control-bg-hover text-text-secondary'
+      }`}
+      title={
+        filePath ? `Open the folder and ${filePath} in ${label}` : `Open this folder in ${label}`
+      }
+    >
+      {state === 'failed' ? 'Failed' : label}
+    </button>
   )
 }
 
@@ -933,6 +1000,7 @@ export default function FileBrowser({ sessionName, onFocusTerminal }: Props) {
       <div className="p-2 bg-bg-surface border-b border-border-default flex justify-between items-center">
         <span className="text-sm text-text-tertiary">Files</span>
         <div className="flex gap-1">
+          <OpenInEditorButton sessionName={sessionName} open={selectedFile ?? largeFile} />
           <button
             onClick={() => fetchFiles()}
             className="text-xs px-2 py-1 bg-control-bg hover:bg-control-bg-hover rounded"

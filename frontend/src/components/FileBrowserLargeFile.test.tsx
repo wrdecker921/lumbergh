@@ -47,7 +47,10 @@ function stubFetch() {
 }
 
 const contentFetches = (m: ReturnType<typeof stubFetch>) =>
-  m.mock.calls.map((c) => String(c[0])).filter((u) => !u.endsWith('/files'))
+  m.mock.calls
+    .map((c) => String(c[0]))
+    // File bodies only: not the tree listing, nor the editor-availability check.
+    .filter((u) => !u.endsWith('/files') && !u.endsWith('/editor'))
 
 describe('FileBrowser large-file guard', () => {
   it('offers a big file instead of fetching and rendering it', async () => {
