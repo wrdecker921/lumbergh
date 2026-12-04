@@ -18,8 +18,8 @@ describe('commMarks', () => {
       now
     )
 
-    expect(marks.get('lumbergh')).toEqual([{ dir: 'out', peer: 'chapparal', at: 999_990 }])
-    expect(marks.get('chapparal')).toEqual([{ dir: 'in', peer: 'lumbergh', at: 999_990 }])
+    expect(marks.get('lumbergh')).toEqual([{ dir: 'out', peer: 'chapparal', at: 999_990, pair: 0 }])
+    expect(marks.get('chapparal')).toEqual([{ dir: 'in', peer: 'lumbergh', at: 999_990, pair: 0 }])
   })
 
   it('drops a send older than a minute once the receiver has rested', () => {
@@ -56,5 +56,23 @@ describe('commMarks', () => {
 
     expect(marks.get('b')).toHaveLength(1)
     expect(marks.get('b')?.[0].at).toBe(999_995)
+  })
+})
+
+describe('commMarks pairs', () => {
+  it('gives both ends of a conversation the same pair, oldest conversation first', () => {
+    const marks = commMarks(
+      [
+        { from: 'c', to: 'd', at: 1_000_000 - 5 },
+        { from: 'a', to: 'b', at: 1_000_000 - 20 },
+      ],
+      [s('a'), s('b'), s('c'), s('d')],
+      now
+    )
+
+    expect(marks.get('a')?.[0].pair).toBe(0)
+    expect(marks.get('b')?.[0].pair).toBe(0)
+    expect(marks.get('c')?.[0].pair).toBe(1)
+    expect(marks.get('d')?.[0].pair).toBe(1)
   })
 })

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { ChevronsLeft, ChevronsRight, MoreHorizontal, UserRoundCog } from 'lucide-react'
 import { getApiBase } from '../config'
@@ -25,6 +25,7 @@ import { initialsFor } from '../utils/sessionInitials'
 import type { CommEntry, CommMark } from '../utils/sessionComms'
 import { commMarks } from '../utils/sessionComms'
 import type { ExplorerMode } from '../hooks/usePanelPrefs'
+import { clampExplorerWidth, readExplorerWidth, writeExplorerWidth } from '../utils/explorerWidth'
 
 const POLL_MS = 5000
 
@@ -58,6 +59,31 @@ export default function SessionExplorer({ currentSessionName, mode, onModeChange
   const [overrides, setOverrides] = useState<KindOverrides>(() => readKindOverrides())
   const [needsOnly, setNeedsOnly] = useState(false)
   const [menu, setMenu] = useState<{ name: string; x: number; y: number } | null>(null)
+  const [width, setWidth] = useState(() => readExplorerWidth())
+  const asideRef = useRef<HTMLElement>(null)
+
+  // Drag the right edge to resize. The terminal beside it refits itself through its
+  // own ResizeObserver, and nothing here changes its place in the tree.
+  const startResize = (e: React.MouseEvent) => {
+    e.preventDefault()
+    const left = asideRef.current?.getBoundingClientRect().left ?? 0
+    let latest = width
+    const onMove = (ev: MouseEvent) => {
+      latest = clampExplorerWidth(ev.clientX - left)
+      setWidth(latest)
+    }
+    const onUp = () => {
+      document.removeEventListener('mousemove', onMove)
+      document.removeEventListener('mouseup', onUp)
+      document.body.style.userSelect = ''
+      document.body.style.cursor = ''
+      writeExplorerWidth(latest)
+    }
+    document.body.style.userSelect = 'none'
+    document.body.style.cursor = 'col-resize'
+    document.addEventListener('mousemove', onMove)
+    document.addEventListener('mouseup', onUp)
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -148,9 +174,19 @@ export default function SessionExplorer({ currentSessionName, mode, onModeChange
 
   return (
     <aside
+      ref={asideRef}
       data-testid="session-explorer"
-      className="w-60 shrink-0 h-full flex flex-col bg-bg-surface border-r border-border-default text-sm"
+      style={{ width }}
+      className="relative shrink-0 h-full flex flex-col bg-bg-surface border-r border-border-default text-sm"
     >
+      <div
+        data-testid="explorer-resize"
+        onMouseDown={startResize}
+        title="Drag to resize"
+        className="absolute top-0 -right-1.5 w-3 h-full z-20 cursor-col-resize group flex justify-center"
+      >
+        <div className="w-[2px] h-full group-hover:bg-action transition-colors" />
+      </div>
       <div className="flex items-center gap-1.5 px-2 py-2 border-b border-border-default">
         <span className="font-semibold text-text-secondary text-xs uppercase tracking-wide">
           Sessions
@@ -237,7 +273,11 @@ async function fetchComms(): Promise<CommEntry[]> {
   }
 }
 
-/** → on the session that sent a prompt (outgoing), ← on the one that received it. */
+/** Arrow colours, one per live conversation (CommMark.pair), cycling past the end. */
+const ARROW_COLORS = ['text-action', 'text-amber', 'text-success', 'text-purple', 'text-danger']
+
+/** → on the session that sent a prompt (outgoing), ← on the one that received it,
+ * each coloured by conversation so a → can be matched to its ←. */
 function CommArrows({ marks, now }: { marks: CommMark[]; now: number }) {
   const describe = (m: CommMark) => {
     const age = shortAge(new Date(m.at * 1000).toISOString(), now) ?? ''
@@ -245,16 +285,17 @@ function CommArrows({ marks, now }: { marks: CommMark[]; now: number }) {
       ? `sent a prompt to ${m.peer} ${age} ago`
       : `prompted by ${m.peer ?? 'someone outside tmux'} ${age} ago`
   }
-  const outs = marks.filter((m) => m.dir === 'out')
-  const ins = marks.filter((m) => m.dir === 'in')
   return (
-    <span
-      data-testid="comm-arrows"
-      className="shrink-0 text-xs font-bold text-action"
-      title={marks.map(describe).join('\n')}
-    >
-      {outs.length > 0 && '→'}
-      {ins.length > 0 && '←'}
+    <span data-testid="comm-arrows" className="shrink-0 text-xs font-bold">
+      {marks.map((m) => (
+        <span
+          key={`${m.dir}:${m.peer}`}
+          className={ARROW_COLORS[m.pair % ARROW_COLORS.length]}
+          title={describe(m)}
+        >
+          {m.dir === 'out' ? '→' : '←'}
+        </span>
+      ))}
     </span>
   )
 }

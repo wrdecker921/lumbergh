@@ -14,6 +14,9 @@ export interface CommMark {
   dir: 'out' | 'in'
   peer: string | null
   at: number
+  /** Which conversation this is, as an index into the arrow palette: both ends of
+   * one sender→receiver pair share it, so you can match a → to its ←. */
+  pair: number
 }
 
 /** How long a send stays marked with no other signal, and the cap even while the
@@ -37,14 +40,20 @@ export function commMarks(
     if (!prev || e.at > prev.at) latest.set(key, e)
   }
 
-  const marks = new Map<string, CommMark[]>()
-  const add = (name: string, mark: CommMark) => marks.set(name, [...(marks.get(name) ?? []), mark])
-  for (const e of latest.values()) {
+  const active = [...latest.values()].filter((e) => {
     const age = nowMs / 1000 - e.at
     const working = byName.get(e.to)?.idleState === 'working'
-    if (age > MAX_SECS || (age > FRESH_SECS && !working)) continue
-    add(e.to, { dir: 'in', peer: e.from, at: e.at })
-    if (e.from && byName.has(e.from)) add(e.from, { dir: 'out', peer: e.to, at: e.at })
-  }
+    return age <= MAX_SECS && (age <= FRESH_SECS || working)
+  })
+  // Oldest live conversation gets the first colour, so a lone exchange is always
+  // the familiar blue and colours don't reshuffle while a pair stays live.
+  active.sort((a, b) => a.at - b.at)
+
+  const marks = new Map<string, CommMark[]>()
+  const add = (name: string, mark: CommMark) => marks.set(name, [...(marks.get(name) ?? []), mark])
+  active.forEach((e, pair) => {
+    add(e.to, { dir: 'in', peer: e.from, at: e.at, pair })
+    if (e.from && byName.has(e.from)) add(e.from, { dir: 'out', peer: e.to, at: e.at, pair })
+  })
   return marks
 }
