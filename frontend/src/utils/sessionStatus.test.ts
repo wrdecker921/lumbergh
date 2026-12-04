@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   getSessionStatus,
   explorerStatusText,
+  sessionIsAsking,
   statusColorClasses,
   sessionUrgencyRank,
   parseSessionsPayload,
@@ -201,7 +202,12 @@ describe('explorerStatusText', () => {
   it.each([
     [{ idleState: 'error' as const }, 'error'],
     [{ idleState: 'blocked' as const }, 'needs you'],
-    [{ idleState: 'idle' as const, unseen: true }, 'needs you'],
+    [{ idleState: 'idle' as const, unseen: true }, 'done'],
+    [
+      { idleState: 'idle' as const, unseen: true, idleStateUpdatedAt: '2026-12-03T03:55:00Z' },
+      'done 5m',
+    ],
+    [{ idleState: 'idle' as const, needsAnswer: true }, 'needs you'],
     [{ idleState: 'working' as const }, 'working'],
     [{ idleState: 'idle' as const }, 'idle'],
     [{ idleState: 'idle' as const, idleStateUpdatedAt: '2026-12-03T03:48:00Z' }, 'idle 12m'],
@@ -209,5 +215,17 @@ describe('explorerStatusText', () => {
     [{ alive: false }, 'offline'],
   ])('%o -> %s', (over, text) => {
     expect(explorerStatusText({ ...base, ...over }, now)).toBe(text)
+  })
+})
+
+describe('sessionIsAsking', () => {
+  it.each([
+    [{ idleState: 'blocked' as const }, true],
+    [{ idleState: 'error' as const }, true],
+    [{ idleState: 'idle' as const, needsAnswer: true }, true],
+    [{ idleState: 'idle' as const, unseen: true }, false],
+    [{ idleState: 'working' as const }, false],
+  ])('%o -> %s', (over, asking) => {
+    expect(sessionIsAsking(over)).toBe(asking)
   })
 })

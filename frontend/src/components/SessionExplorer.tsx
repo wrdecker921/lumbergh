@@ -7,7 +7,7 @@ import {
   explorerStatusText,
   getSessionStatus,
   parseSessionsPayload,
-  sessionNeedsAttention,
+  sessionIsAsking,
   shortAge,
   statusColorClasses,
 } from '../utils/sessionStatus'
@@ -27,6 +27,14 @@ import { commMarks } from '../utils/sessionComms'
 import type { ExplorerMode } from '../hooks/usePanelPrefs'
 
 const POLL_MS = 5000
+
+/** Colour of the row's status word, keyed by its first word. */
+const STATUS_TONES: Record<string, string> = {
+  error: 'text-danger',
+  needs: 'text-purple',
+  working: 'text-success',
+  done: 'text-warning',
+}
 const BILL_NAME = 'bill'
 
 interface Props {
@@ -91,8 +99,7 @@ export default function SessionExplorer({ currentSessionName, mode, onModeChange
   )
   const marks = useMemo(() => commMarks(comms, sessions, now), [comms, sessions, now])
   const needsTotal = useMemo(
-    () =>
-      groups.reduce((n, g) => n + g.rows.filter((r) => sessionNeedsAttention(r.session)).length, 0),
+    () => groups.reduce((n, g) => n + g.rows.filter((r) => sessionIsAsking(r.session)).length, 0),
     [groups]
   )
 
@@ -135,7 +142,7 @@ export default function SessionExplorer({ currentSessionName, mode, onModeChange
 
   const visibleGroups: ExplorerGroup[] = needsOnly
     ? groups
-        .map((g) => ({ ...g, rows: g.rows.filter((r) => sessionNeedsAttention(r.session)) }))
+        .map((g) => ({ ...g, rows: g.rows.filter((r) => sessionIsAsking(r.session)) }))
         .filter((g) => g.rows.length > 0)
     : groups
 
@@ -177,7 +184,7 @@ export default function SessionExplorer({ currentSessionName, mode, onModeChange
           </p>
         )}
         {visibleGroups.map((g) => {
-          const needs = g.rows.filter((r) => sessionNeedsAttention(r.session)).length
+          const needs = g.rows.filter((r) => sessionIsAsking(r.session)).length
           return (
             <section key={g.kind} className="mb-1">
               <h3 className="flex items-baseline gap-1.5 px-3 pt-2 pb-1 text-[11px] font-semibold uppercase tracking-wide text-text-tertiary">
@@ -275,14 +282,7 @@ function ExplorerRowItem({
   const status = getSessionStatus(s)
   const colors = statusColorClasses[status.color]
   const text = explorerStatusText(s, now)
-  const statusTone =
-    text === 'error'
-      ? 'text-danger'
-      : text === 'needs you'
-        ? 'text-purple'
-        : text === 'working'
-          ? 'text-success'
-          : 'text-text-tertiary'
+  const statusTone = STATUS_TONES[text.split(' ')[0]] ?? 'text-text-tertiary'
   const label = labelOf(s)
 
   return (

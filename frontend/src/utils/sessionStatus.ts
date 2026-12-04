@@ -51,6 +51,16 @@ export function sessionNeedsAttention(
   )
 }
 
+/** Whether a session is actually asking for the user: stuck (blocked/error) or
+ * holding a question. Unlike sessionNeedsAttention, "finished while you were away"
+ * (idle + unseen) does not count -- idle is not asking. Idle panes redraw on their
+ * own (Claude Code notices, status lines), the monitor reads each redraw as a short
+ * burst of work, and every such flip marked a long-untouched session as needing
+ * you. Same call the glasses HUD makes with fleet.ATTENTION_STATES. */
+export function sessionIsAsking(session: Pick<SessionBase, 'idleState' | 'needsAnswer'>): boolean {
+  return session.idleState === 'blocked' || session.idleState === 'error' || !!session.needsAnswer
+}
+
 /** Normalize the `/sessions` payload into a session array.
  *
  * The endpoint returns `{ sessions: [...] }`; older call sites assumed a bare
@@ -142,15 +152,17 @@ export function shortAge(fromIso: string | null | undefined, now: number): strin
 }
 
 /** The explorer row's right-hand status word. Error outranks "needs you" because it
- * says more; idle carries its age when the backend stamped the transition. */
+ * says more; "done" is idle-and-unseen (finished while you were away), which no
+ * longer counts as needing you; idle carries its age when the backend stamped it. */
 export function explorerStatusText(session: SessionBase, now: number): string {
   if (!session.alive) return 'offline'
   if (session.idleState === 'error') return 'error'
-  if (sessionNeedsAttention(session)) return 'needs you'
+  if (sessionIsAsking(session)) return 'needs you'
   if (session.idleState === 'working') return 'working'
   if (session.idleState === 'idle') {
+    const word = session.unseen ? 'done' : 'idle'
     const age = shortAge(session.idleStateUpdatedAt, now)
-    return age ? `idle ${age}` : 'idle'
+    return age ? `${word} ${age}` : word
   }
   return 'unknown'
 }
