@@ -14,6 +14,10 @@ export const SHOWN_CONTROLS = {
   /** Upstream's header "Done" (close a worktree sub-session and force-remove its tree).
    * Billy prefers reaping or deleting sessions himself. */
   doneButton: false,
+  /** The Conv/Term switch (and its Alt+V shortcut). Off means the terminal view only:
+   * a stored 'conv' preference is ignored so nobody is stranded in the feed without
+   * the button that leads back. */
+  viewToggle: false,
   /** Manual "Fit"; the terminal already refits itself on every resize. */
   fitButton: true,
   /** Phone hot keys in the "…" row (↑/↓, ^C/^D, 1/2/3/4/yes) on non-touch devices.

@@ -193,14 +193,16 @@ function QuickActions({
   }
   return (
     <div className="flex items-center gap-2 shrink-0">
-      <button
-        onClick={onToggleView}
-        data-testid="view-toggle"
-        className="w-8 h-8 rounded-[var(--radius-md)] bg-control-bg hover:bg-control-bg-hover flex items-center justify-center text-text-tertiary hover:text-text-primary transition-colors cursor-pointer"
-        title={view === 'term' ? 'Switch to Conv (Alt+V)' : 'Switch to Term (Alt+V)'}
-      >
-        {view === 'term' ? <MessageSquare size={14} /> : <SquareTerminal size={14} />}
-      </button>
+      {SHOWN_CONTROLS.viewToggle && (
+        <button
+          onClick={onToggleView}
+          data-testid="view-toggle"
+          className="w-8 h-8 rounded-[var(--radius-md)] bg-control-bg hover:bg-control-bg-hover flex items-center justify-center text-text-tertiary hover:text-text-primary transition-colors cursor-pointer"
+          title={view === 'term' ? 'Switch to Conv (Alt+V)' : 'Switch to Term (Alt+V)'}
+        >
+          {view === 'term' ? <MessageSquare size={14} /> : <SquareTerminal size={14} />}
+        </button>
+      )}
       {!isTouchDevice && (
         <button
           onClick={popOut}

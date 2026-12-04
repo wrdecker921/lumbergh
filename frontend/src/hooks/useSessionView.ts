@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { SHOWN_CONTROLS } from '../utils/uiTrim'
 
 const STORAGE_KEY = 'lumbergh:sessionView'
 
@@ -11,7 +12,7 @@ export type SessionView = 'term' | 'conv'
  * property of any one session. */
 export function useSessionView() {
   const [view, setViewState] = useState<SessionView>(() =>
-    localStorage.getItem(STORAGE_KEY) === 'conv' ? 'conv' : 'term'
+    SHOWN_CONTROLS.viewToggle && localStorage.getItem(STORAGE_KEY) === 'conv' ? 'conv' : 'term'
   )
 
   const setView = useCallback((next: SessionView) => {
@@ -22,6 +23,7 @@ export function useSessionView() {
   const toggleView = useCallback(() => setView(view === 'term' ? 'conv' : 'term'), [view, setView])
 
   useEffect(() => {
+    if (!SHOWN_CONTROLS.viewToggle) return
     const onKeyDown = (e: KeyboardEvent) => {
       if (!e.altKey || e.ctrlKey || e.metaKey) return
       if (e.code !== 'KeyV') return
