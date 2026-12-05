@@ -9,7 +9,7 @@ authored skill serves a worker whichever agent it runs. Skill-based agent onboar
 is the AXI §7 pattern (see ~/.config/lumbergh/shared/herdr-steal-list.md).
 
 Skills split by role. ``lb`` is for a *coordinator* (Bill) who drives other sessions.
-``ship`` and ``scout`` are for a *worker* spawned into a worktree to execute one brief:
+``lb-ship`` and ``scout`` are for a *worker* spawned into a worktree to execute one brief:
 they carry the delivery/investigation contract that used to be restated in every brief,
 so the brief can shrink to just the task and both pi and claude workers behave the same.
 """
@@ -138,7 +138,7 @@ Targets `$LUMBERGH_SESSION` by default; pass `--session` for another.
 
 _SHIP_SKILL_MD = """\
 ---
-name: ship
+name: lb-ship
 description: >
   Execute a delegated implementation task in an isolated worktree and deliver it as
   reviewed work — run the project's own validation gate, then deliver in the mode the task
@@ -147,7 +147,7 @@ description: >
   DELIVERED:/FAILED: status line.
 ---
 
-# ship — implement a delegated task and deliver it
+# lb-ship — implement a delegated task and deliver it
 
 You were spawned into an **isolated git worktree** to carry out the one task in your brief.
 This is not the user's main checkout — never touch that, and never merge or land the work
@@ -316,11 +316,11 @@ Print exactly this line, on its own, with nothing after it:
 That sentinel is what tells the babysit loop this cycle is over.
 """
 
-# The lb skill is for a coordinator; ship/scout are for workers; next is for a babysat
+# The lb skill is for a coordinator; lb-ship/scout are for workers; next is for a babysat
 # session working its own repo's backlog. See the module docstring.
 SKILLS: dict[str, str] = {
     "lb": _LB_SKILL_MD,
-    "ship": _SHIP_SKILL_MD,
+    "lb-ship": _SHIP_SKILL_MD,
     "scout": _SCOUT_SKILL_MD,
     "next": _NEXT_SKILL_MD,
 }
@@ -343,7 +343,7 @@ _WORKER_SKILL_DIRS = [
     Path.home() / ".claude" / "skills",
     Path.home() / ".pi" / "agent" / "skills",
 ]
-WORKER_SKILLS = ["ship", "scout"]
+WORKER_SKILLS = ["lb-ship", "scout"]
 
 # The skill a babysat session is handed after each `/clear`. It goes in on the babysit
 # path rather than the spawn path because the session being babysat is usually the user's
@@ -358,7 +358,7 @@ def committed_path(name: str = "lb") -> Path:
 def ensure_worker_skills() -> list[Path]:
     """Put the worker skills where a spawned worker will find them, creating the dirs.
 
-    Called on the spawn path so the brief can rely on `ship`/`scout` being present instead
+    Called on the spawn path so the brief can rely on `lb-ship`/`scout` being present instead
     of restating the delivery contract every time. Idempotent; safe to call on every spawn.
     """
     return install(_WORKER_SKILL_DIRS, names=WORKER_SKILLS)

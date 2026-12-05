@@ -47,6 +47,6 @@ def test_scout_delivery_unaffected_by_mode(tmp_path):
     assert "DELIVERED: report w" in msg
 
 
-def test_ship_skill_states_all_three_modes():
+def test_lb_ship_skill_states_all_three_modes():
     for mode in ("**pr**", "**branch**", "**commit**"):
         assert mode in _SHIP_SKILL_MD

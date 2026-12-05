@@ -20,8 +20,8 @@ def test_install_writes_every_skill_and_is_idempotent(tmp_path):
 
 
 def test_install_can_target_a_subset_of_skills(tmp_path):
-    written = skill.install([tmp_path], names=["ship", "scout"])
-    assert (tmp_path / "ship" / "SKILL.md").exists()
+    written = skill.install([tmp_path], names=["lb-ship", "scout"])
+    assert (tmp_path / "lb-ship" / "SKILL.md").exists()
     assert (tmp_path / "scout" / "SKILL.md").exists()
     assert not (tmp_path / "lb").exists()
     assert len(written) == 2
@@ -65,7 +65,7 @@ def test_lb_skill_install_reports_targets(monkeypatch, tmp_path):
     assert code == 0
     assert f"installed[{len(skill.SKILLS)}]{{path}}:" in out
     assert (tmp_path / "lb" / "SKILL.md").exists()
-    assert (tmp_path / "ship" / "SKILL.md").exists()
+    assert (tmp_path / "lb-ship" / "SKILL.md").exists()
     assert (tmp_path / "scout" / "SKILL.md").exists()
 
 

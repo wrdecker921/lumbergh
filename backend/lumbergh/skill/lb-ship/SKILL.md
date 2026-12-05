@@ -1,5 +1,5 @@
 ---
-name: ship
+name: lb-ship
 description: >
   Execute a delegated implementation task in an isolated worktree and deliver it as
   reviewed work — run the project's own validation gate, then deliver in the mode the task
@@ -8,7 +8,7 @@ description: >
   DELIVERED:/FAILED: status line.
 ---
 
-# ship — implement a delegated task and deliver it
+# lb-ship — implement a delegated task and deliver it
 
 You were spawned into an **isolated git worktree** to carry out the one task in your brief.
 This is not the user's main checkout — never touch that, and never merge or land the work

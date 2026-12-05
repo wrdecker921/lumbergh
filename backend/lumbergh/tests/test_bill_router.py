@@ -967,7 +967,7 @@ def test_spawn_accepts_a_valid_name(client, tmp_path, monkeypatch):
 
 
 def test_spawn_seeds_worker_skills_before_launch(client, tmp_path, monkeypatch):
-    # A spawned worker must have the ship/scout contract available, so the brief needn't
+    # A spawned worker must have the lb-ship/scout contract available, so the brief needn't
     # restate it. Spawn seeds the skills before the agent boots.
     brief = tmp_path / "b.md"
     brief.write_text("do the thing")

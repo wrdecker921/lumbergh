@@ -754,7 +754,7 @@ def _resolve_brief(brief_path: str) -> Path:
 
 
 # The per-mode delivery clause the worker is handed at spawn. This is where a repo's
-# `[delivery] mode` (or a `--delivery` override) becomes a concrete instruction — the `ship`
+# `[delivery] mode` (or a `--delivery` override) becomes a concrete instruction — the `lb-ship`
 # skill states all three modes and defers to whichever this names, so the skill stays global
 # (see ensure_worker_skills) and there is no conflicting-instructions problem.
 _DELIVERY_CLAUSE = {
