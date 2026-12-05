@@ -296,3 +296,24 @@ treat clicks in the dev UI as real. Not started by the supervisor, not on Tailsc
 
 Tests note: never enter `with TestClient(app)` on `lumbergh.main.app` — that runs
 the lifespan, which installs the hook into the real `~/.claude/settings.json`.
+
+## Status line (added 2026-12-04)
+
+`local/statusline` prints one line under each Claude session:
+`model  ctx N%  branch  ~$cost  5h N%  week N%` (fields appear only when Claude Code
+provides them; cost is Claude Code's list-price estimate, not what a subscription
+is billed).
+
+On the desktop it sits *behind* the existing usage logger rather than replacing it:
+`~/.claude/settings.json` still runs `~/.claude/usage-logger.sh`, which appends to
+`~/.claude/usage-log.jsonl` first and then pipes the same JSON to whatever command
+`~/.claude/usage-logger.prev` names. Install:
+
+```bash
+install -m755 local/statusline ~/.claude/statusline.sh
+printf '%s' "$HOME/.claude/statusline.sh" > ~/.claude/usage-logger.prev
+```
+
+Undo: `rm ~/.claude/usage-logger.prev` (the logger goes back to its built-in line).
+On a machine without the usage logger, point `statusLine.command` at the script
+directly instead.
