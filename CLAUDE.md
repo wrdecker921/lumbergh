@@ -272,6 +272,13 @@ Note when writing such a test: racing a second HTTP request against the slow one
 does not work, because which request reaches the loop first is scheduling luck.
 Measure the loop itself (`worst_loop_gap`).
 
+## Package policy
+
+Never add, remove, or upgrade packages (`uv add`/`uv remove`/`uv lock --upgrade`,
+`pip install`, `npm install <pkg>`/`npm update`) without asking Billy first. Keep the
+7-day supply-chain cooldown (`[tool.uv] exclude-newer` in `backend/pyproject.toml`,
+`min-release-age` in each `.npmrc`); never remove or bypass it.
+
 ## Conventions
 
 - Keep the backend simple - it's a thin layer over tmux/git subprocesses
