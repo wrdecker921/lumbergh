@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { ChevronsLeft, ChevronsRight, MoreHorizontal, UserRoundCog } from 'lucide-react'
+import { ChevronsLeft, ChevronsRight, MoreHorizontal, Trash2, UserRoundCog } from 'lucide-react'
 import { getApiBase } from '../config'
 import type { SessionBase } from '../utils/sessionStatus'
 import {
@@ -26,6 +26,7 @@ import {
 } from '../utils/sessionKind'
 import { initialsFor } from '../utils/sessionInitials'
 import RestartAllIdleButton from './RestartAllIdleButton'
+import ReapPanel from './ReapPanel'
 import type { CommEntry, CommMark } from '../utils/sessionComms'
 import { commMarks } from '../utils/sessionComms'
 import type { ExplorerMode } from '../hooks/usePanelPrefs'
@@ -64,6 +65,7 @@ export default function SessionExplorer({ currentSessionName, mode, onModeChange
   const [needsOnly, setNeedsOnly] = useState(false)
   const [menu, setMenu] = useState<{ name: string; x: number; y: number } | null>(null)
   const [width, setWidth] = useState(() => readExplorerWidth())
+  const [showReap, setShowReap] = useState(false)
   const asideRef = useRef<HTMLElement>(null)
 
   // Drag the right edge to resize. The terminal beside it refits itself through its
@@ -217,6 +219,15 @@ export default function SessionExplorer({ currentSessionName, mode, onModeChange
           Needs you {needsTotal}
         </button>
         <RestartAllIdleButton />
+        <button
+          onClick={() => setShowReap(true)}
+          data-testid="open-reap"
+          title="Scan worktrees and remove the finished ones"
+          className="p-1 rounded text-text-tertiary hover:text-text-primary hover:bg-control-bg-hover transition-colors"
+        >
+          <Trash2 size={14} />
+        </button>
+        {showReap && <ReapPanel onClose={() => setShowReap(false)} />}
         <button
           onClick={() => onModeChange('collapsed')}
           title="Collapse to rail"

@@ -1,0 +1,248 @@
+import { useCallback, useEffect, useState } from 'react'
+import { X } from 'lucide-react'
+import { getApiBase } from '../config'
+import { parseSessionsPayload } from '../utils/sessionStatus'
+import type { Readiness, Verdict } from '../utils/reapVerdict'
+import { reapVerdict } from '../utils/reapVerdict'
+
+interface Row {
+  path: string
+  repo: string
+  branch: string | null
+  state: string | null
+  verdict: Verdict
+}
+
+const enc = encodeURIComponent
+const short = (p: string) => p.replace(/^\/home\/[^/]+\//, '~/')
+
+/** Every git worktree behind the live sessions, scanned read-only with the same
+ * readiness check `lb worktree reap` uses. Only safe rows can be ticked; a risky row
+ * needs its own override checkbox that names what removal would lose, and only then
+ * is it removed with force. Branches are always kept. Sessions with no Claude running
+ * are listed for information only. */
+/** Read-only scan: the worktrees behind the live sessions, with verdicts, plus the
+ * sessions that have no Claude running. */
+async function scanWorktrees(): Promise<{ rows: Row[]; idle: string[] }> {
+  const res = await fetch(`${getApiBase()}/sessions`)
+  const sessions = parseSessionsPayload(await res.json()).filter((s) => s.alive)
+  const seen = new Map<string, { repo: string; branch: string | null; state: string | null }>()
+  const noAgent: string[] = []
+  await Promise.all(
+    sessions.map(async (s) => {
+      const wt = await fetch(`${getApiBase()}/worktrees/for-session/${enc(s.name)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null)
+      for (const w of wt?.worktrees ?? [])
+        seen.set(w.path, {
+          repo: w.repo ?? wt.repo,
+          branch: w.branch ?? null,
+          state: w.state ?? null,
+        })
+      const ra = await fetch(`${getApiBase()}/sessions/${enc(s.name)}/restart-agent`)
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null)
+      if (ra?.reason === 'no agent is running in this session') noAgent.push(s.name)
+    })
+  )
+  const scanned = await Promise.all(
+    [...seen.entries()].map(async ([path, meta]) => {
+      const r: Readiness | null = await fetch(
+        `${getApiBase()}/worktrees/readiness?path=${enc(path)}`
+      )
+        .then((x) => (x.ok ? x.json() : null))
+        .catch(() => null)
+      const verdict: Verdict = r
+        ? reapVerdict(r)
+        : { safe: false, losses: ["couldn't check this worktree"], needsForce: true }
+      return { path, ...meta, verdict }
+    })
+  )
+  scanned.sort((a, b) => a.path.localeCompare(b.path))
+  return { rows: scanned, idle: noAgent.sort() }
+}
+
+export default function ReapPanel({ onClose }: { onClose: () => void }) {
+  const [rows, setRows] = useState<Row[] | null>(null)
+  const [idle, setIdle] = useState<string[]>([])
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [override, setOverride] = useState<Set<string>>(new Set())
+  const [busy, setBusy] = useState(false)
+  const [result, setResult] = useState<string | null>(null)
+
+  const scan = useCallback(() => {
+    scanWorktrees()
+      .then(({ rows: found, idle: noAgent }) => {
+        setSelected(new Set())
+        setOverride(new Set())
+        setRows(found)
+        setIdle(noAgent)
+      })
+      .catch(() => setRows([]))
+  }, [])
+
+  useEffect(() => {
+    scan()
+  }, [scan])
+
+  const toggle = (set: Set<string>, path: string) => {
+    const next = new Set(set)
+    if (next.has(path)) next.delete(path)
+    else next.add(path)
+    return next
+  }
+
+  const remove = async () => {
+    const chosen = (rows ?? []).filter((r) => selected.has(r.path))
+    if (chosen.length === 0) return
+    const lines = chosen.map(
+      (r) =>
+        `  ${short(r.path)}${r.verdict.safe ? '' : `  (loses: ${r.verdict.losses.join('; ')})`}`
+    )
+    if (
+      !confirm(
+        `Remove ${chosen.length} worktree folder(s)? Branches are kept.\n\n${lines.join('\n')}`
+      )
+    )
+      return
+    setBusy(true)
+    const out: string[] = []
+    for (const r of chosen) {
+      try {
+        const res = await fetch(`${getApiBase()}/worktrees/reap`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: r.path, force: r.verdict.needsForce, rm_branch: false }),
+        })
+        const data = await res.json().catch(() => ({}))
+        out.push(
+          `${short(r.path)}: ${res.ok ? (data.status ?? 'done') : `failed (${data.detail ?? res.status})`}`
+        )
+      } catch {
+        out.push(`${short(r.path)}: failed (server unreachable)`)
+      }
+    }
+    setBusy(false)
+    setResult(out.join('\n'))
+    scan()
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+      onClick={onClose}
+    >
+      <div
+        className="bg-bg-surface border border-border-default rounded-[var(--radius-xl)] w-full max-w-2xl max-h-[85vh] flex flex-col"
+        onClick={(e) => e.stopPropagation()}
+        data-testid="reap-panel"
+      >
+        <div className="flex items-center gap-2 px-4 py-3 border-b border-border-default">
+          <h2 className="font-semibold text-text-primary">Worktrees: scan &amp; reap</h2>
+          <button
+            onClick={() => {
+              setRows(null)
+              scan()
+            }}
+            className="ml-auto text-xs px-2 py-1 rounded bg-control-bg hover:bg-control-bg-hover text-text-secondary"
+          >
+            Rescan
+          </button>
+          <button
+            onClick={onClose}
+            className="p-1 text-text-tertiary hover:text-text-primary"
+            title="Close"
+          >
+            <X size={16} />
+          </button>
+        </div>
+        <div className="flex-1 overflow-y-auto px-4 py-3 text-sm space-y-2">
+          {rows === null && <p className="text-text-tertiary">Scanning…</p>}
+          {rows?.length === 0 && (
+            <p className="text-text-tertiary">No worktrees behind the live sessions.</p>
+          )}
+          {rows?.map((r) => {
+            const allowed = r.verdict.safe || override.has(r.path)
+            return (
+              <div
+                key={r.path}
+                className="rounded border border-border-default p-2"
+                data-testid="reap-row"
+              >
+                <label className="flex items-start gap-2">
+                  <input
+                    type="checkbox"
+                    disabled={!allowed || busy}
+                    checked={selected.has(r.path)}
+                    onChange={() => setSelected((s) => toggle(s, r.path))}
+                    aria-label={`Select ${r.path}`}
+                  />
+                  <span className="flex-1 min-w-0">
+                    <span className="font-mono text-text-primary break-all">{short(r.path)}</span>
+                    <span className="block text-xs text-text-tertiary">
+                      {r.repo} · {r.branch ?? 'detached'}
+                      {r.state ? ` · ${r.state}` : ''}
+                    </span>
+                  </span>
+                  <span
+                    className={`shrink-0 text-xs px-1.5 py-0.5 rounded ${
+                      r.verdict.safe ? 'bg-success/20 text-success' : 'bg-danger/20 text-danger'
+                    }`}
+                  >
+                    {r.verdict.safe ? 'safe' : 'at risk'}
+                  </span>
+                </label>
+                {!r.verdict.safe && (
+                  <label className="mt-1 ml-6 flex items-start gap-2 text-xs text-warning">
+                    <input
+                      type="checkbox"
+                      checked={override.has(r.path)}
+                      disabled={busy}
+                      onChange={() => {
+                        setOverride((s) => toggle(s, r.path))
+                        setSelected((s) => {
+                          const next = new Set(s)
+                          next.delete(r.path)
+                          return next
+                        })
+                      }}
+                      aria-label={`Override for ${r.path}`}
+                    />
+                    <span>Allow removing anyway, accepting: {r.verdict.losses.join('; ')}</span>
+                  </label>
+                )}
+              </div>
+            )
+          })}
+          {idle.length > 0 && (
+            <div className="pt-2 text-xs text-text-tertiary">
+              Sessions with no Claude running (close them from the dashboard if unneeded):{' '}
+              {idle.join(', ')}
+            </div>
+          )}
+          {result && (
+            <pre
+              className="mt-2 p-2 rounded bg-bg-sunken text-xs whitespace-pre-wrap"
+              data-testid="reap-result"
+            >
+              {result}
+            </pre>
+          )}
+        </div>
+        <div className="flex items-center gap-2 px-4 py-3 border-t border-border-default">
+          <span className="text-xs text-text-tertiary">
+            Branches are always kept. Read-only until you remove.
+          </span>
+          <button
+            onClick={remove}
+            disabled={busy || selected.size === 0}
+            data-testid="reap-remove"
+            className="ml-auto text-xs px-3 py-1.5 rounded bg-danger/80 hover:bg-danger text-white disabled:opacity-40"
+          >
+            {busy ? 'Removing…' : `Remove selected (${selected.size})`}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
