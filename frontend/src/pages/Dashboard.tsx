@@ -19,6 +19,8 @@ import { getApiBase } from '../config'
 import BillHarnessMissing from '../components/BillHarnessMissing'
 import { isHarnessMissing, type HarnessMissingDetail } from '../utils/billHarness'
 import SessionCard from '../components/SessionCard'
+import SessionTable from '../components/SessionTable'
+import { useIsDesktop } from '../hooks/useMediaQuery'
 import OverseerCard from '../components/OverseerCard'
 import BillHeroCard from '../components/BillHeroCard'
 import CreateSessionModal from '../components/CreateSessionModal'
@@ -100,6 +102,23 @@ function SessionGrid({
   const { bill, items } = groupSessions(alive)
   const supervised = alive.filter((s) => s.role !== 'bill')
   const needAttention = supervised.filter(sessionNeedsAttention).length
+  const isDesktop = useIsDesktop()
+  const [view, setView] = useState<'details' | 'cards'>(() => {
+    try {
+      return localStorage.getItem('lumbergh:dashboardView') === 'cards' ? 'cards' : 'details'
+    } catch {
+      return 'details'
+    }
+  })
+  const chooseView = (v: 'details' | 'cards') => {
+    setView(v)
+    try {
+      localStorage.setItem('lumbergh:dashboardView', v)
+    } catch {
+      // Not remembered; the choice still applies now.
+    }
+  }
+  const details = isDesktop && view === 'details'
 
   return (
     <>
@@ -111,7 +130,36 @@ function SessionGrid({
           onStop={onDelete}
         />
       )}
-      {items.length > 0 && (
+      {isDesktop && (
+        <div className="flex justify-end mb-2" data-testid="dashboard-view-toggle">
+          {(['details', 'cards'] as const).map((v) => (
+            <button
+              key={v}
+              onClick={() => chooseView(v)}
+              className={`px-2 py-0.5 text-xs rounded capitalize ${
+                view === v
+                  ? 'bg-control-bg-hover text-text-primary'
+                  : 'text-text-tertiary hover:text-text-secondary'
+              }`}
+            >
+              {v}
+            </button>
+          ))}
+        </div>
+      )}
+      {details && (
+        <SessionTable
+          alive={supervised}
+          dead={dead}
+          onDelete={onDelete}
+          onUpdate={onUpdate}
+          onReset={onReset}
+          cloudAtLimit={cloudAtLimit}
+          babysatSessions={babysatSessions}
+          onToggleBabysit={onToggleBabysit}
+        />
+      )}
+      {!details && items.length > 0 && (
         <section className="mb-8">
           <h2 className="text-sm font-medium text-text-tertiary mb-3 uppercase tracking-wide">
             Active Sessions
@@ -146,7 +194,7 @@ function SessionGrid({
           </div>
         </section>
       )}
-      {dead.length > 0 && (
+      {!details && dead.length > 0 && (
         <section>
           <h2 className="text-sm font-medium text-text-muted mb-3 uppercase tracking-wide">
             Inactive Sessions

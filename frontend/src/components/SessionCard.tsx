@@ -1,6 +1,5 @@
-import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { getApiBase } from '../config'
+import { useSessionActions } from '../hooks/useSessionActions'
 import {
   Minus,
   Pause,
@@ -36,6 +35,7 @@ export interface Session extends SessionBase {
   cloudEnabled?: boolean
   theOne?: boolean
   scratch?: boolean
+  lastUsedAt?: string | null
 }
 
 const statusIcons = {
@@ -64,13 +64,14 @@ interface SessionUpdate {
   theOne?: boolean
 }
 
-function SessionCardFooter({
+export function SessionCardFooter({
   session,
   cloudAtLimit,
   babysat,
   onToggleCloud,
   onToggleTheOne,
   onToggleBabysit,
+  compact = false,
 }: {
   session: Session
   cloudAtLimit?: boolean
@@ -78,14 +79,20 @@ function SessionCardFooter({
   onToggleCloud: (e: React.MouseEvent) => void
   onToggleTheOne: (e: React.MouseEvent) => void
   onToggleBabysit?: (name: string, babysat: boolean) => void
+  /** Toggles only (the details view shows the rest in its own columns). */
+  compact?: boolean
 }) {
   return (
     <div className="flex items-center gap-3 text-xs text-text-muted">
-      <span>
-        {session.windows} window{session.windows !== 1 ? 's' : ''}
-      </span>
-      {session.attached && <span className="text-action">attached</span>}
-      {!session.workdir && <span className="text-warning">orphan</span>}
+      {!compact && (
+        <>
+          <span>
+            {session.windows} window{session.windows !== 1 ? 's' : ''}
+          </span>
+          {session.attached && <span className="text-action">attached</span>}
+          {!session.workdir && <span className="text-warning">orphan</span>}
+        </>
+      )}
       <div className="ml-auto flex items-center gap-3">
         <BabysitToggle session={session} babysat={babysat} onToggle={onToggleBabysit} />
         <button
@@ -121,38 +128,6 @@ function SessionCardFooter({
   )
 }
 
-async function confirmDeleteSession(
-  session: Pick<Session, 'name' | 'type' | 'workdir'>,
-  onDelete: (name: string, cleanupWorktree?: boolean) => void
-) {
-  if (session.type === 'worktree') {
-    let dirty = false
-    try {
-      const res = await fetch(`${getApiBase()}/sessions/${session.name}/git/status`)
-      if (res.ok) {
-        const data = await res.json()
-        dirty = data.files && data.files.length > 0
-      }
-    } catch {
-      // If we can't check, proceed with caution
-    }
-
-    const msg = dirty
-      ? `Delete session "${session.name}" and its worktree?\n\n` +
-        `WARNING: This worktree has uncommitted changes that will be lost.\n` +
-        `${session.workdir}`
-      : `Delete session "${session.name}" and its worktree?\n\n${session.workdir}`
-
-    if (confirm(msg)) {
-      onDelete(session.name, true)
-    }
-  } else {
-    if (confirm(`Delete session "${session.name}"?`)) {
-      onDelete(session.name)
-    }
-  }
-}
-
 interface Props {
   session: Session
   onDelete: (name: string, cleanupWorktree?: boolean) => void
@@ -173,7 +148,8 @@ export default function SessionCard({
   onToggleBabysit,
 }: Props) {
   const navigate = useNavigate()
-  const [isEditing, setIsEditing] = useState(false)
+  const actions = useSessionActions(session, { onDelete, onUpdate, onReset, cloudAtLimit })
+  const { isEditing } = actions
 
   const handleClick = () => {
     if (!isEditing) {
@@ -182,45 +158,6 @@ export default function SessionCard({
       }
       navigate(`/session/${session.name}`)
     }
-  }
-
-  const handleDelete = async (e: React.MouseEvent) => {
-    e.stopPropagation()
-    await confirmDeleteSession(session, onDelete)
-  }
-
-  const handleReset = (e: React.MouseEvent) => {
-    e.stopPropagation()
-    if (
-      confirm(
-        `⚠️ Reset "${session.name}"?\n\nThis will:\n• Close ALL tmux windows and terminals\n• Kill any running processes\n• Start a fresh agent session\n\nAny unsaved work will be lost!`
-      )
-    ) {
-      onReset(session.name)
-    }
-  }
-
-  const handleTogglePaused = (e: React.MouseEvent) => {
-    e.stopPropagation()
-    // Dead sessions can only be restarted (resume recreates the tmux session).
-    const newPaused = session.alive && !session.paused
-    onUpdate(session.name, { paused: newPaused })
-  }
-
-  const handleToggleCloud = (e: React.MouseEvent) => {
-    e.stopPropagation()
-    if (!session.cloudEnabled && cloudAtLimit) return
-    onUpdate(session.name, { cloudEnabled: !session.cloudEnabled })
-  }
-
-  const handleToggleTheOne = (e: React.MouseEvent) => {
-    e.stopPropagation()
-    onUpdate(session.name, { theOne: !session.theOne })
-  }
-
-  const handleEditClick = (e: React.MouseEvent) => {
-    e.stopPropagation()
-    setIsEditing(true)
   }
 
   const displayTitle = session.displayName || session.name
@@ -235,7 +172,7 @@ export default function SessionCard({
         agentProvider={session.agentProvider ?? null}
         tabVisibility={session.tabVisibility ?? null}
         onSave={onUpdate}
-        onCancel={() => setIsEditing(false)}
+        onCancel={actions.stopEditing}
       />
     )
   }
@@ -265,10 +202,10 @@ export default function SessionCard({
         <SessionCardActions
           alive={session.alive}
           paused={session.paused}
-          onTogglePaused={handleTogglePaused}
-          onEdit={handleEditClick}
-          onReset={handleReset}
-          onDelete={handleDelete}
+          onTogglePaused={actions.onTogglePaused}
+          onEdit={actions.onEdit}
+          onReset={actions.onReset}
+          onDelete={actions.onDelete}
         />
       </div>
 
@@ -293,8 +230,8 @@ export default function SessionCard({
         session={session}
         cloudAtLimit={cloudAtLimit}
         babysat={babysat}
-        onToggleCloud={handleToggleCloud}
-        onToggleTheOne={handleToggleTheOne}
+        onToggleCloud={actions.onToggleCloud}
+        onToggleTheOne={actions.onToggleTheOne}
         onToggleBabysit={onToggleBabysit}
       />
     </GlassPanel>
