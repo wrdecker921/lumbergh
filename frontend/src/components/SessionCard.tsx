@@ -36,6 +36,14 @@ export interface Session extends SessionBase {
   theOne?: boolean
   scratch?: boolean
   lastUsedAt?: string | null
+  /** The folder's branch and uncommitted changes, refreshed ~1/min by the server. */
+  git?: {
+    branch: string | null
+    detached: string | null
+    files: number | null
+    insertions: number
+    deletions: number
+  } | null
 }
 
 const statusIcons = {

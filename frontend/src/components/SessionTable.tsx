@@ -186,14 +186,7 @@ function SessionRow({
     >
       <StatusCell session={session} now={now} />
       <NameCell session={session} nested={nested} />
-      <td className={CELL + ' max-w-0'}>
-        <div
-          className="truncate font-mono text-xs text-text-secondary"
-          title={session.worktreeBranch ?? ''}
-        >
-          {session.worktreeBranch ?? <span className="text-text-muted">—</span>}
-        </div>
-      </td>
+      <BranchCell session={session} />
       <WorkedCell session={session} now={now} />
       <td className={CELL + ' whitespace-nowrap text-xs text-text-tertiary'}>
         {ago(session.lastUsedAt, now)}
@@ -274,6 +267,40 @@ function WorkedCell({ session, now }: { session: Session; now: number }) {
       </div>
       {session.status && session.statusUpdatedAt && (
         <div className="text-[11px] text-text-tertiary">{ago(session.statusUpdatedAt, now)}</div>
+      )}
+    </td>
+  )
+}
+
+/** Branch name (or detached commit) and uncommitted work: "+12 −3 · 4 files" / "clean". */
+function BranchCell({ session }: { session: Session }) {
+  const git = session.git
+  const name =
+    git?.branch ??
+    (git?.detached ? `detached @${git.detached}` : null) ??
+    session.worktreeBranch ??
+    null
+  const files = git?.files ?? null
+  return (
+    <td className={CELL + ' max-w-0'}>
+      <div className="truncate font-mono text-xs text-text-secondary" title={name ?? ''}>
+        {name ?? <span className="text-text-muted">—</span>}
+      </div>
+      {git && files !== null && (
+        <div className="text-[11px] tabular-nums" data-testid="git-changes">
+          {files > 0 ? (
+            <>
+              <span className="text-success">+{git.insertions}</span>{' '}
+              <span className="text-danger">−{git.deletions}</span>
+              <span className="text-text-tertiary">
+                {' '}
+                · {files} file{files === 1 ? '' : 's'}
+              </span>
+            </>
+          ) : (
+            <span className="text-text-muted">clean</span>
+          )}
+        </div>
       )}
     </td>
   )

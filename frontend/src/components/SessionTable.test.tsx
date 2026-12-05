@@ -74,3 +74,26 @@ describe('SessionTable (desktop details view)', () => {
     expect(order).toEqual(['session-row-alpha', 'session-row-zeta'])
   })
 })
+
+describe('SessionTable branch column', () => {
+  it('shows the branch and uncommitted changes, or clean', () => {
+    renderTable([
+      s('lumbergh', {
+        git: { branch: 'my-local-changes', detached: null, files: 1, insertions: 2, deletions: 6 },
+      }),
+      s('kricanovo', {
+        git: { branch: 'main', detached: null, files: 0, insertions: 0, deletions: 0 },
+      }),
+      s('odd', {
+        git: { branch: null, detached: '1c7e747', files: 0, insertions: 0, deletions: 0 },
+      }),
+    ])
+    const lb = screen.getByTestId('session-row-lumbergh')
+    expect(within(lb).getByText('my-local-changes')).toBeTruthy()
+    expect(within(lb).getByTestId('git-changes').textContent).toMatch(/\+2 −6 · 1 file$/)
+    expect(within(screen.getByTestId('session-row-kricanovo')).getByText('clean')).toBeTruthy()
+    expect(
+      within(screen.getByTestId('session-row-odd')).getByText('detached @1c7e747')
+    ).toBeTruthy()
+  })
+})

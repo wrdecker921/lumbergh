@@ -22,7 +22,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from tinydb import Query
 
-from lumbergh import quick_worktree, session_attention, todo_spawn, worktrees
+from lumbergh import git_snapshot, quick_worktree, session_attention, todo_spawn, worktrees
 from lumbergh import todos as todo_store
 from lumbergh.bill_nudge import BILL_SESSION
 from lumbergh.constants import IGNORE_DIRS, REPO_SEARCH_SKIP_DIRS, SCRATCH_DIR, TMUX_CMD
@@ -666,6 +666,7 @@ async def list_sessions():
                 "cloudEnabled": meta.get("cloud_enabled", False),
                 "theOne": meta.get("the_one", False),
                 "kind": meta.get("kind"),
+                "git": git_snapshot.get(meta.get("workdir")),
                 "scratch": meta.get("type") == "scratch",
             }
         )
@@ -701,10 +702,14 @@ async def list_sessions():
                     "tabVisibility": None,
                     "theOne": False,
                     "kind": None,
+                    "git": None,
                 }
             )
 
     _annotate_hierarchy(sessions)
+    # Branch / uncommitted-change counts are refreshed in the background (git_snapshot);
+    # this response carries whatever is cached, never waiting on git.
+    _schedule_git_refresh([s["workdir"] for s in sessions if s.get("alive") and s.get("workdir")])
     return {"sessions": sessions}
 
 
@@ -1509,6 +1514,20 @@ def delete_session(name: str, cleanup_worktree: bool = False):
 
 
 # --- Session-scoped Git Endpoints ---
+
+
+_git_refresh_tasks: set = set()
+
+
+def _schedule_git_refresh(workdirs: list[str]) -> None:
+    import asyncio
+
+    try:
+        task = asyncio.get_running_loop().create_task(git_snapshot.refresh_stale(workdirs))
+    except RuntimeError:
+        return  # no running loop (called from a thread): next listing will refresh
+    _git_refresh_tasks.add(task)
+    task.add_done_callback(_git_refresh_tasks.discard)
 
 
 def get_session_workdir(name: str) -> Path:
