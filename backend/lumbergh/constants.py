@@ -19,6 +19,13 @@ SESSION_ATTENTION_FILE = CONFIG_DIR / "session_attention.json"
 AGENT_TOKEN_FILE = CONFIG_DIR / "agent-token"
 SHARED_DIR = CONFIG_DIR / "shared"
 SCRATCH_DIR = CONFIG_DIR / "scratch"
+PROD_CONFIG_DIR = Path.home() / ".config" / "lumbergh"
+
+# A second backend for trying changes before shipping (local/dev-backend). It runs on
+# a copy of the data, binds localhost only, and never acts on a session by itself:
+# no Bill/babysit nudges, no question LLM calls, no git fetches, no hook install,
+# no telemetry/backups/cloud. It still reads tmux and obeys explicit clicks.
+DEV_SANDBOX = os.environ.get("LUMBERGH_DEV_SANDBOX") == "1"
 
 # Ensure directories exist
 CONFIG_DIR.mkdir(parents=True, exist_ok=True)

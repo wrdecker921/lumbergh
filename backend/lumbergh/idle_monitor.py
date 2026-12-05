@@ -171,6 +171,9 @@ class IdleMonitor:
     OVERSEER_WEBHOOK_HEARTBEAT_INTERVAL_SECONDS = 1800.0
 
     def __init__(self):
+        # Sandbox (dev backend): watch and classify, but never act on a session --
+        # no Bill nudges, babysit drives or question-detector LLM calls.
+        self.observe_only = False
         self._fingerprints: dict[str, str] = {}
         self._geometry: dict[str, str] = {}
         self._reshaped_at: dict[str, float] = {}
@@ -369,7 +372,8 @@ class IdleMonitor:
         # identity each poll and force outcome reads onto the cwd-guess fallback.
         session_identity.prune(set(targets))
 
-        await self._check_babysit_health(set(targets))
+        if not self.observe_only:
+            await self._check_babysit_health(set(targets))
 
         # return_exceptions keeps one bad session from cancelling the rest — but the
         # results have to be read, or a target that throws every poll goes unnoticed
@@ -385,7 +389,8 @@ class IdleMonitor:
                 logger.warning("idle check failed for %s: %s", target, result, exc_info=result)
 
         try:
-            await self._maybe_nudge_bill(loop)
+            if not self.observe_only:
+                await self._maybe_nudge_bill(loop)
         except Exception:
             logger.debug("bill nudge skipped", exc_info=True)
 
@@ -775,7 +780,7 @@ class IdleMonitor:
             else:
                 session_attention.clear_unseen(session_name)
             await session_attention.persist()
-            if state == SessionState.IDLE:
+            if state == SessionState.IDLE and not self.observe_only:
                 await self._maybe_drive_babysit(session_name)
 
         self._update_question_detection(session_name, state)
@@ -807,6 +812,8 @@ class IdleMonitor:
             self._needs_answer.pop(session_name, None)
             self._question_checked.discard(session_name)
             return
+        if self.observe_only:
+            return  # no LLM calls from a sandbox
         if session_name in self._question_checked or session_name in self._question_inflight:
             return
         since = self.state_since_seconds(session_name)

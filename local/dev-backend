@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# dev-backend start|stop|status — a sandbox Lumbergh backend for trying changes
+# from the dev worktree before shipping them, side by side with prod.
+#
+# start: copies prod's data (~/.config/lumbergh, minus scratch/shared/backups/logs)
+#        to $DATA fresh each time, runs the dev worktree's backend on
+#        127.0.0.1:$PORT with LUMBERGH_DEV_SANDBOX=1 (no auto-actions on sessions,
+#        see backend/lumbergh/constants.py), and points the dev UI (:5173) at it.
+# stop:  stops it and points the dev UI back at prod (:8420).
+# Never started by the supervisor; localhost only (not on Tailscale).
+set -euo pipefail
+
+DEV_TREE="${LUMBERGH_DEV_TREE:-$HOME/projects/lumbergh-dev}"
+PROD_DATA="$HOME/.config/lumbergh"
+DATA="${LUMBERGH_DEV_DATA:-$HOME/.local/state/lumbergh-dev-data}"
+PORT="${LUMBERGH_DEV_PORT:-8421}"
+API_SESSION=lumbergh-dev-api
+UI_SESSION=lumbergh-dev-ui
+
+up() { curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$PORT/api/sandbox"; }
+
+restart_ui() {  # $1 = backend port the dev UI should proxy to
+  tmux kill-session -t "=$UI_SESSION" 2>/dev/null || true
+  tmux new-session -d -s "$UI_SESSION" -c "$DEV_TREE/frontend" \
+    "LUMBERGH_DEV_API_PORT=$1 npx vite --host 0.0.0.0 --port 5173 --strictPort; exec bash"
+}
+
+case "${1:-status}" in
+  start)
+    if up; then echo "dev backend already running on :$PORT"; exit 0; fi
+    [ "$(realpath -m "$DATA")" = "$(realpath -m "$PROD_DATA")" ] && { echo "refusing: DATA is prod's dir" >&2; exit 1; }
+    mkdir -p "$DATA"
+    rsync -a --delete --exclude scratch/ --exclude shared/ --exclude 'backups*' \
+      --exclude '*.log' "$PROD_DATA/" "$DATA/"
+    tmux kill-session -t "=$API_SESSION" 2>/dev/null || true
+    tmux new-session -d -s "$API_SESSION" -c "$DEV_TREE/backend" \
+      "LUMBERGH_DEV_SANDBOX=1 LUMBERGH_DATA_DIR='$DATA' uv run lumbergh --host 127.0.0.1 --port $PORT; exec bash"
+    for _ in $(seq 1 60); do up && break; sleep 1; done
+    up || { echo "dev backend did not come up; see: tmux attach -t $API_SESSION" >&2; exit 1; }
+    restart_ui "$PORT"
+    echo "dev backend on :$PORT (sandbox, data copy in $DATA); dev UI http://localhost:5173 now uses it"
+    ;;
+  stop)
+    tmux kill-session -t "=$API_SESSION" 2>/dev/null || true
+    restart_ui 8420
+    echo "dev backend stopped; dev UI http://localhost:5173 back on prod (:8420)"
+    ;;
+  status)
+    if up; then echo "dev backend: running on :$PORT (data: $DATA)"; else echo "dev backend: stopped"; fi
+    ;;
+  *) echo "usage: dev-backend start|stop|status" >&2; exit 2 ;;
+esac

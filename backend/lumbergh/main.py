@@ -79,10 +79,18 @@ async def lifespan(app: FastAPI):  # noqa: ARG001 - required by FastAPI
         logger.info(f"Found {len(orphaned)} stored session(s) without tmux: {orphaned}")
 
     from lumbergh import stall_watchdog
+    from lumbergh.constants import CONFIG_DIR, DEV_SANDBOX, PROD_CONFIG_DIR
+
+    if DEV_SANDBOX and CONFIG_DIR.resolve() == PROD_CONFIG_DIR.resolve():
+        # A sandbox on the real data would write prod's TinyDB: refuse outright.
+        raise SystemExit("LUMBERGH_DEV_SANDBOX=1 needs LUMBERGH_DATA_DIR pointing at a copy")
 
     _stall_beat = stall_watchdog.start()
 
-    install_session_hook()
+    if DEV_SANDBOX:
+        logger.warning("DEV SANDBOX: data in %s; no auto-actions on sessions", CONFIG_DIR)
+    else:
+        install_session_hook()
 
     from lumbergh import agent_token, session_attention
 
@@ -90,29 +98,33 @@ async def lifespan(app: FastAPI):  # noqa: ARG001 - required by FastAPI
     session_attention.load()
 
     # Start background services
+    idle_monitor.observe_only = DEV_SANDBOX
+    diff_cache.auto_fetch_enabled = not DEV_SANDBOX
     idle_monitor.start()
     diff_cache.start()
 
     from lumbergh.backup_scheduler import backup_scheduler
-
-    backup_scheduler.start()
-
-    # Fire startup telemetry (non-blocking) + periodic heartbeat
-    from lumbergh.telemetry import heartbeat_loop, send_startup
-
-    _telemetry_task = asyncio.create_task(send_startup())  # noqa: RUF006
-    _heartbeat_task = asyncio.create_task(heartbeat_loop())
-
-    # Start cloud tunnel for remote session access (if cloud is configured)
     from lumbergh.routers.settings import get_settings
     from lumbergh.tunnel import cloud_tunnel
 
-    if get_settings().get("cloudToken"):
-        cloud_tunnel.start()
+    _heartbeat_task = None
+    if not DEV_SANDBOX:
+        backup_scheduler.start()
+
+        # Fire startup telemetry (non-blocking) + periodic heartbeat
+        from lumbergh.telemetry import heartbeat_loop, send_startup
+
+        _telemetry_task = asyncio.create_task(send_startup())  # noqa: RUF006
+        _heartbeat_task = asyncio.create_task(heartbeat_loop())
+
+        # Start cloud tunnel for remote session access (if cloud is configured)
+        if get_settings().get("cloudToken"):
+            cloud_tunnel.start()
 
     yield
 
-    _heartbeat_task.cancel()
+    if _heartbeat_task:
+        _heartbeat_task.cancel()
     _stall_beat.cancel()
 
     # Stop background services
@@ -198,6 +210,14 @@ app.add_middleware(GZipMiddleware, minimum_size=1000)
 async def health_check():
     """Health check endpoint."""
     return {"status": "ok"}
+
+
+@app.get("/api/sandbox")
+async def sandbox_info():
+    """Whether this is the dev sandbox backend (the dev UI shows a banner if so)."""
+    from lumbergh.constants import CONFIG_DIR, DEV_SANDBOX
+
+    return {"sandbox": DEV_SANDBOX, "dataDir": str(CONFIG_DIR) if DEV_SANDBOX else None}
 
 
 @app.get("/api/version")

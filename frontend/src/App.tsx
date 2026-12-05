@@ -10,6 +10,7 @@ import ErrorBoundary from './components/ErrorBoundary'
 import ToastProvider from './components/ui/ToastProvider'
 import Toaster from './components/ui/Toaster'
 import DevMemoryReadout from './components/DevMemoryReadout'
+import BackendBanner from './components/BackendBanner'
 
 function App() {
   const { loading, authenticated } = useAuth()
@@ -19,13 +20,18 @@ function App() {
 
   return (
     <ToastProvider>
-      <ErrorBoundary label="Lumbergh">
-        <Routes>
-          <Route path="/" element={<Dashboard />} />
-          <Route path="/session/:name" element={<SessionDetail />} />
-          <Route path="/session/:name/term" element={<TerminalWindow />} />
-        </Routes>
-      </ErrorBoundary>
+      <div className="h-full flex flex-col">
+        <BackendBanner />
+        <div className="flex-1 min-h-0">
+          <ErrorBoundary label="Lumbergh">
+            <Routes>
+              <Route path="/" element={<Dashboard />} />
+              <Route path="/session/:name" element={<SessionDetail />} />
+              <Route path="/session/:name/term" element={<TerminalWindow />} />
+            </Routes>
+          </ErrorBoundary>
+        </div>
+      </div>
       <PWAUpdatePrompt />
       <AttentionNotifier />
       <Toaster />

@@ -12,12 +12,16 @@ the blocking call.
 """
 
 import asyncio
+import os
 import tempfile
 import threading
 import time
 from pathlib import Path
 
-LOG_PATH = Path(tempfile.gettempdir()) / "lumbergh-lag.log"
+LOG_PATH = Path(tempfile.gettempdir()) / (
+    # The dev sandbox keeps its own log so it never muddies prod's.
+    "lumbergh-dev-lag.log" if os.environ.get("LUMBERGH_DEV_SANDBOX") == "1" else "lumbergh-lag.log"
+)
 BEAT_INTERVAL = 0.05
 STALL_THRESHOLD = 0.4
 # One stack per quarter second is enough to show a long block's shape without

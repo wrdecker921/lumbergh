@@ -274,3 +274,25 @@ critical path; the script also always exits 0 within ~1.5s.
 
 Undo: remove the `hooks` block. The server falls back to the screen guess for any
 session that stops reporting (and after a server restart until the next event).
+
+## Dev sandbox backend (added 2026-12-04)
+
+`local/dev-backend start|stop|status` runs the dev worktree's backend next to prod so
+backend changes can be tried at http://localhost:5173 before shipping.
+
+- **start** copies `~/.config/lumbergh` (minus scratch/, shared/, backups, logs) to
+  `~/.local/state/lumbergh-dev-data` fresh each time, starts the backend on
+  `127.0.0.1:8421` in tmux session `lumbergh-dev-api` with `LUMBERGH_DEV_SANDBOX=1`,
+  and restarts the Vite dev server (`lumbergh-dev-ui`) proxying to it.
+- **stop** kills it and points the dev UI back at prod (`:8420`).
+- The dev UI shows a banner: amber "DEV backend" or red "PROD backend".
+
+Sandbox mode (`constants.DEV_SANDBOX`): refuses to start on prod's data dir; never
+installs the SessionStart hook into `~/.claude/settings.json`; no Bill/babysit
+nudges, no question-detector LLM calls, no git auto-fetch, no telemetry, backups
+or cloud tunnel; its own lag log (`/tmp/lumbergh-dev-lag.log`). It still reads tmux
+and still acts on a session when you click something (send, restart, Zed...), so
+treat clicks in the dev UI as real. Not started by the supervisor, not on Tailscale.
+
+Tests note: never enter `with TestClient(app)` on `lumbergh.main.app` — that runs
+the lifespan, which installs the hook into the real `~/.claude/settings.json`.

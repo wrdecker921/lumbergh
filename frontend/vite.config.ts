@@ -46,6 +46,10 @@ function redirectToFqdn(): Plugin | null {
   }
 }
 
+// The backend /api and /glasses go to: prod (:8420) by default, or the sandbox
+// dev backend when local/dev-backend starts it (it sets LUMBERGH_DEV_API_PORT).
+const devApiTarget = `http://localhost:${process.env.LUMBERGH_DEV_API_PORT || '8420'}`
+
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [
@@ -133,7 +137,7 @@ export default defineConfig({
     allowedHosts: true, // Allow all hosts (for Tailscale access)
     proxy: {
       '/api': {
-        target: 'http://localhost:8420',
+        target: devApiTarget,
         changeOrigin: true,
         ws: true,
       },
@@ -141,7 +145,7 @@ export default defineConfig({
       // so without this the SPA fallback answers /glasses/* with index.html — and
       // the HUD's ES modules come back as HTML.
       '/glasses': {
-        target: 'http://localhost:8420',
+        target: devApiTarget,
         changeOrigin: true,
       },
     },

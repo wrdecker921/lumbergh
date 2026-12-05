@@ -88,6 +88,8 @@ class DiffCache:
         self.graph_history = GraphHistory()
         # Per-repository rate limit for background origin refreshes.
         self.fetch_schedule = FetchSchedule()
+        # Off in the dev sandbox: it never runs git fetch in the user's repos.
+        self.auto_fetch_enabled = True
         self._graph_limits: dict[str, tuple[int, bool]] = {}  # session_name -> (limit, mine_only)
         self._fingerprints: dict[str, tuple] = {}  # session_name -> last fingerprint
         self._last_interest: dict[str, float] = {}  # session_name -> timestamp
@@ -185,6 +187,8 @@ class DiffCache:
         limited per repository and silently backs off, so a slow or offline
         remote costs a timeout once and then nothing.
         """
+        if not self.auto_fetch_enabled:
+            return
         from lumbergh.routers.settings import get_settings
 
         cooldown = float(get_settings().get("autoFetchMinutes", 5)) * 60
