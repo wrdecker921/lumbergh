@@ -11,9 +11,9 @@ import time
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from lumbergh import comms, hook_state, session_attention
+from lumbergh import comms, hook_state, last_reply, session_attention
 from lumbergh.activity.resolve import resolve_adapter
 from lumbergh.activity.resolve import session_meta as _meta
 from lumbergh.detect import regions
@@ -230,6 +230,8 @@ class HookEventBody(BaseModel):
 
     hook_event_name: str
     notification_type: str | None = None
+    # On Stop: Claude's last reply, which the dashboard shows as what it worked on.
+    last_message: str | None = Field(default=None, max_length=20_000)
 
 
 @router.post("/sessions/{name}/hook-event")
@@ -241,4 +243,6 @@ def hook_event(name: str, body: HookEventBody):
     result = hook_state.record(name, body.hook_event_name, body.notification_type)
     if body.hook_event_name == "UserPromptSubmit":
         idle_monitor.note_input(name)
+    if body.hook_event_name == "Stop" and body.last_message:
+        last_reply.record(name, body.last_message)
     return {"session": name, "result": result}

@@ -26,6 +26,9 @@ export interface Session extends SessionBase {
   windows: number
   status?: string | null
   statusUpdatedAt?: string | null
+  /** Claude's last reply, shortened (sessions reporting Claude Code hooks only). */
+  lastReply?: string | null
+  lastReplyAt?: string | null
   idleStateUpdatedAt?: string | null
   type?: 'direct' | 'worktree' | 'scratch'
   worktreeParentRepo?: string | null

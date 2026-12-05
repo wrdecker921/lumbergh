@@ -4,7 +4,8 @@
 Configure it for UserPromptSubmit, PostToolUse, PermissionRequest, Notification, Stop,
 SessionStart and SessionEnd (see LOCAL-SETUP.md). It reads the hook's JSON from stdin,
 works out the Lumbergh session (LUMBERGH_SESSION, else the tmux session it runs in) and
-POSTs the event name to the local Lumbergh. It never blocks or fails Claude: a short
+POSTs the event name to the local Lumbergh. On Stop it also sends Claude's last reply
+(capped), which the dashboard shows as what the session last worked on. It never blocks or fails Claude: a short
 timeout, every error swallowed, always exit 0 (exit 2 on Stop would keep Claude going).
 """
 import json, os, subprocess, sys, urllib.parse, urllib.request
@@ -13,6 +14,42 @@ from pathlib import Path
 BASE = os.environ.get("LUMBERGH_URL", "http://localhost:8420").rstrip("/")
 TIMEOUT = 1.5
 MAX_STDIN = 1_000_000
+# The reply is cut down again server-side; this only bounds what goes over the wire.
+MAX_REPLY = 4000
+# How much of the end of the transcript to read when Stop carries no last message.
+TRANSCRIPT_TAIL = 256_000
+
+
+def last_reply(payload):
+    """Claude's last reply on Stop: the hook's own field, else the transcript's tail."""
+    text = payload.get("last_assistant_message")
+    if not text and payload.get("transcript_path"):
+        text = _reply_from_transcript(Path(payload["transcript_path"]))
+    return text[:MAX_REPLY] if isinstance(text, str) and text.strip() else None
+
+
+def _reply_from_transcript(path):
+    try:
+        with path.open("rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - TRANSCRIPT_TAIL))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if entry.get("type") != "assistant":
+            continue
+        content = (entry.get("message") or {}).get("content")
+        if isinstance(content, str):
+            return content
+        texts = [c.get("text", "") for c in content or [] if isinstance(c, dict) and c.get("type") == "text"]
+        if any(t.strip() for t in texts):
+            return "\n".join(texts)
+    return None
 
 
 def session_name():
@@ -39,6 +76,10 @@ def main():
         body = {"hook_event_name": event}
         if payload.get("notification_type"):
             body["notification_type"] = payload["notification_type"]
+        if event == "Stop":
+            reply = last_reply(payload)
+            if reply:
+                body["last_message"] = reply
         req = urllib.request.Request(
             f"{BASE}/api/agent/sessions/{urllib.parse.quote(name, safe='')}/hook-event",
             data=json.dumps(body).encode(), method="POST",

@@ -88,3 +88,52 @@ def test_does_nothing_outside_a_lumbergh_session(home):
         home, json.dumps({"hook_event_name": "Stop"}), "http://127.0.0.1:9", session=None
     )
     assert proc.returncode == 0
+
+
+def _capture_post(home, hook):
+    seen = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            seen["body"] = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *_a):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.handle_request, daemon=True).start()
+    proc, _ = _run(home, json.dumps(hook), f"http://127.0.0.1:{server.server_port}")
+    server.server_close()
+    assert proc.returncode == 0
+    return seen.get("body")
+
+
+def test_stop_sends_the_last_reply(home):
+    body = _capture_post(home, {"hook_event_name": "Stop", "last_assistant_message": "All done."})
+    assert body == {"hook_event_name": "Stop", "last_message": "All done."}
+
+
+def test_stop_falls_back_to_the_transcript(home, tmp_path):
+    transcript = tmp_path / "t.jsonl"
+    lines = [
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": "Earlier."}]}},
+        {"type": "user", "message": {"content": "next"}},
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": "Final answer."}]}},
+        {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash"}]}},
+        "not json",
+    ]
+    transcript.write_text(
+        "\n".join(x if isinstance(x, str) else json.dumps(x) for x in lines) + "\n"
+    )
+    body = _capture_post(home, {"hook_event_name": "Stop", "transcript_path": str(transcript)})
+    assert body == {"hook_event_name": "Stop", "last_message": "Final answer."}
+
+
+def test_other_events_never_carry_a_reply(home):
+    body = _capture_post(
+        home, {"hook_event_name": "UserPromptSubmit", "last_assistant_message": "x"}
+    )
+    assert body == {"hook_event_name": "UserPromptSubmit"}

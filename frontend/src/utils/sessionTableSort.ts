@@ -10,6 +10,7 @@ export interface SortState {
 type Sortable = SessionBase & {
   status?: string | null
   statusUpdatedAt?: string | null
+  lastReplyAt?: string | null
   lastUsedAt?: string | null
 }
 
@@ -40,7 +41,7 @@ export function sortSessionRows<T extends { session: Sortable }>(
       case 'name':
         return (a.displayName || a.name).localeCompare(b.displayName || b.name)
       case 'worked':
-        return time(b.statusUpdatedAt) - time(a.statusUpdatedAt)
+        return time(b.lastReplyAt ?? b.statusUpdatedAt) - time(a.lastReplyAt ?? a.statusUpdatedAt)
       case 'active':
         return time(b.lastUsedAt) - time(a.lastUsedAt)
     }

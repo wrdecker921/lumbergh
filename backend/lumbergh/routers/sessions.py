@@ -22,7 +22,14 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from tinydb import Query
 
-from lumbergh import git_snapshot, quick_worktree, session_attention, todo_spawn, worktrees
+from lumbergh import (
+    git_snapshot,
+    last_reply,
+    quick_worktree,
+    session_attention,
+    todo_spawn,
+    worktrees,
+)
 from lumbergh import todos as todo_store
 from lumbergh.bill_nudge import BILL_SESSION
 from lumbergh.constants import IGNORE_DIRS, REPO_SEARCH_SKIP_DIRS, SCRATCH_DIR, TMUX_CMD
@@ -482,6 +489,7 @@ def get_session_status(name: str) -> dict:
             result["idleStateUpdatedAt"] = idle_docs[0].get("updatedAt")
     except Exception:  # noqa: S110 - idle state is optional metadata
         pass
+    result["lastReply"], result["lastReplyAt"] = last_reply.get(name)
     live = _live_monitor_state(name)
     if live is not None:
         result["idleState"], result["idleStateUpdatedAt"] = live
@@ -649,6 +657,8 @@ async def list_sessions():
                 "windows": live_info.get("windows", 0),
                 "status": status_info.get("status"),
                 "statusUpdatedAt": status_info.get("statusUpdatedAt"),
+                "lastReply": status_info.get("lastReply"),
+                "lastReplyAt": status_info.get("lastReplyAt"),
                 "idleState": status_info.get("idleState"),
                 "idleStateUpdatedAt": status_info.get("idleStateUpdatedAt"),
                 "unseen": status_info.get("unseen", False),
@@ -686,6 +696,8 @@ async def list_sessions():
                     "windows": live_info.get("windows", 0),
                     "status": status_info.get("status"),
                     "statusUpdatedAt": status_info.get("statusUpdatedAt"),
+                    "lastReply": status_info.get("lastReply"),
+                    "lastReplyAt": status_info.get("lastReplyAt"),
                     "idleState": status_info.get("idleState"),
                     "idleStateUpdatedAt": status_info.get("idleStateUpdatedAt"),
                     "unseen": status_info.get("unseen", False),

@@ -275,6 +275,13 @@ critical path; the script also always exits 0 within ~1.5s.
 Undo: remove the `hooks` block. The server falls back to the screen guess for any
 session that stops reporting (and after a server restart until the next event).
 
+On Stop the hook also sends Claude's last reply (from the hook's
+`last_assistant_message`, else the end of the transcript). The server reduces it to one
+plain line of at most 300 characters (`backend/lumbergh/last_reply.py`), keeps it in the
+session's data DB, and the desktop details view shows it in "Worked on" with its age.
+Sessions without the hook keep the AI status summary or a dash. Updating the hook
+script means re-running the `install` line above.
+
 ## Dev sandbox backend (added 2026-12-04)
 
 `local/dev-backend start|stop|status` runs the dev worktree's backend next to prod so

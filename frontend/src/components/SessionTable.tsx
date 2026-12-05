@@ -256,18 +256,21 @@ function NameCell({ session, nested }: { session: Session; nested: boolean }) {
   )
 }
 
-/** The session's latest AI status summary (what it has been working on), falling
- * back to its description; full text on hover. */
+/** What the session last worked on: Claude's last reply (from its Stop hook), else the
+ * AI status summary, else its description; full text on hover, age underneath. */
 function WorkedCell({ session, now }: { session: Session; now: number }) {
-  const text = session.status || session.description
+  const text = session.lastReply || session.status || session.description
+  const at = session.lastReply
+    ? session.lastReplyAt
+    : session.status
+      ? session.statusUpdatedAt
+      : null
   return (
     <td className={CELL + ' max-w-0'}>
-      <div className="truncate text-text-secondary" title={text ?? ''}>
+      <div className="truncate text-text-secondary" title={text ?? ''} data-testid="worked-on">
         {text || <span className="text-text-muted">—</span>}
       </div>
-      {session.status && session.statusUpdatedAt && (
-        <div className="text-[11px] text-text-tertiary">{ago(session.statusUpdatedAt, now)}</div>
-      )}
+      {text && at && <div className="text-[11px] text-text-tertiary">{ago(at, now)}</div>}
     </td>
   )
 }

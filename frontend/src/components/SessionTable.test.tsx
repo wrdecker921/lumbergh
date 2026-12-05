@@ -52,6 +52,24 @@ describe('SessionTable (desktop details view)', () => {
     expect(screen.getByText('Inactive')).toBeTruthy()
   })
 
+  it("shows Claude's last reply as what the session worked on, with its age", () => {
+    const at = new Date(Date.now() - 5 * 60_000).toISOString()
+    renderTable([
+      s('api', {
+        lastReply: 'Renamed the skill and ran the tests',
+        lastReplyAt: at,
+        status: 'old',
+      }),
+      s('quiet'),
+    ])
+    const api = screen.getByTestId('session-row-api')
+    expect(within(api).getByText('Renamed the skill and ran the tests')).toBeTruthy()
+    expect(within(api).getByText('5m ago')).toBeTruthy()
+    expect(
+      within(screen.getByTestId('session-row-quiet')).getByTestId('worked-on').textContent
+    ).toBe('—')
+  })
+
   it('keeps every card action on the row', () => {
     const h = renderTable([s('api')])
     const row = screen.getByTestId('session-row-api')
