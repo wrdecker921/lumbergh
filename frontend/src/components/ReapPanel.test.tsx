@@ -20,6 +20,15 @@ const READY: Record<string, object> = {
     dirty: 3,
     session: null,
   },
+  '/w/dev': {
+    landed: false,
+    commits: null,
+    blocker: 'unlanded',
+    processes: [{ pid: 1, cmd: 'vite' }],
+    dirty: 0,
+    session: null,
+    protected: { reason: 'a Lumbergh dev server is running from it', auto: true },
+  },
 }
 
 function setup() {
@@ -35,6 +44,7 @@ function setup() {
         worktrees: [
           { path: '/w/done', repo: 'api', branch: 'done', state: 'orphan' },
           { path: '/w/wip', repo: 'api', branch: 'wip', state: 'orphan' },
+          { path: '/w/dev', repo: 'api', branch: 'dev', state: 'orphan' },
         ],
       })
     if (u.includes('/restart-agent')) return json({ available: true, reason: null })
@@ -81,6 +91,31 @@ describe('ReapPanel', () => {
 
     await waitFor(() =>
       expect(posts(fetchMock)).toEqual([{ path: '/w/wip', force: true, rm_branch: false }])
+    )
+  })
+})
+
+describe('ReapPanel protection', () => {
+  it('shows a protected worktree with its reason and no way to select or override it', async () => {
+    setup()
+    expect(
+      await screen.findByText(/Protected: a Lumbergh dev server is running from it/)
+    ).toBeTruthy()
+    expect(screen.queryByLabelText('Select /w/dev')).toBeNull()
+    expect(screen.queryByLabelText('Override for /w/dev')).toBeNull()
+    expect(screen.queryByText('Unprotect')).toBeNull() // automatic protection can't be lifted
+  })
+
+  it('can mark another worktree protected', async () => {
+    const fetchMock = setup()
+    fireEvent.click(await screen.findByLabelText('Protect /w/done'))
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          (c) =>
+            String(c[0]).endsWith('/worktrees/protect') && JSON.parse(String(c[1]?.body)).protected
+        )
+      ).toBe(true)
     )
   })
 })

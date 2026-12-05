@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { X } from 'lucide-react'
+import { Lock, X } from 'lucide-react'
 import { getApiBase } from '../config'
 import { parseSessionsPayload } from '../utils/sessionStatus'
 import type { Readiness, Verdict } from '../utils/reapVerdict'
@@ -11,6 +11,7 @@ interface Row {
   branch: string | null
   state: string | null
   verdict: Verdict
+  protection: { reason: string; auto: boolean } | null
 }
 
 const enc = encodeURIComponent
@@ -55,11 +56,49 @@ async function scanWorktrees(): Promise<{ rows: Row[]; idle: string[] }> {
       const verdict: Verdict = r
         ? reapVerdict(r)
         : { safe: false, losses: ["couldn't check this worktree"], needsForce: true }
-      return { path, ...meta, verdict }
+      return { path, ...meta, verdict, protection: r?.protected ?? null }
     })
   )
   scanned.sort((a, b) => a.path.localeCompare(b.path))
   return { rows: scanned, idle: noAgent.sort() }
+}
+
+/** A worktree nothing here can remove: lock, reason, and (when the user set it)
+ * the way back. */
+function ProtectedRow({
+  row,
+  busy,
+  onUnprotect,
+}: {
+  row: Row
+  busy: boolean
+  onUnprotect: () => void
+}) {
+  return (
+    <div
+      className="rounded border border-border-default p-2 opacity-80"
+      data-testid="reap-row-protected"
+    >
+      <div className="flex items-start gap-2">
+        <Lock size={14} className="mt-0.5 shrink-0 text-text-tertiary" />
+        <span className="flex-1 min-w-0">
+          <span className="font-mono text-text-primary break-all">{short(row.path)}</span>
+          <span className="block text-xs text-text-tertiary">
+            Protected: {row.protection?.reason}
+          </span>
+        </span>
+        {!row.protection?.auto && (
+          <button
+            onClick={onUnprotect}
+            disabled={busy}
+            className="shrink-0 text-xs px-2 py-0.5 rounded bg-control-bg hover:bg-control-bg-hover text-text-secondary"
+          >
+            Unprotect
+          </button>
+        )}
+      </div>
+    </div>
+  )
 }
 
 export default function ReapPanel({ onClose }: { onClose: () => void }) {
@@ -90,6 +129,15 @@ export default function ReapPanel({ onClose }: { onClose: () => void }) {
     if (next.has(path)) next.delete(path)
     else next.add(path)
     return next
+  }
+
+  const setProtected = async (path: string, value: boolean) => {
+    await fetch(`${getApiBase()}/worktrees/protect`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path, protected: value }),
+    }).catch(() => {})
+    scan()
   }
 
   const remove = async () => {
@@ -162,6 +210,15 @@ export default function ReapPanel({ onClose }: { onClose: () => void }) {
             <p className="text-text-tertiary">No worktrees behind the live sessions.</p>
           )}
           {rows?.map((r) => {
+            if (r.protection)
+              return (
+                <ProtectedRow
+                  key={r.path}
+                  row={r}
+                  busy={busy}
+                  onUnprotect={() => setProtected(r.path, false)}
+                />
+              )
             const allowed = r.verdict.safe || override.has(r.path)
             return (
               <div
@@ -191,6 +248,18 @@ export default function ReapPanel({ onClose }: { onClose: () => void }) {
                   >
                     {r.verdict.safe ? 'safe' : 'at risk'}
                   </span>
+                  <button
+                    onClick={(e) => {
+                      e.preventDefault()
+                      setProtected(r.path, true)
+                    }}
+                    disabled={busy}
+                    title="Protect: never removable from here"
+                    aria-label={`Protect ${r.path}`}
+                    className="shrink-0 p-0.5 rounded text-text-tertiary hover:text-text-primary hover:bg-control-bg-hover"
+                  >
+                    <Lock size={12} />
+                  </button>
                 </label>
                 {!r.verdict.safe && (
                   <label className="mt-1 ml-6 flex items-start gap-2 text-xs text-warning">

@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 from pathlib import Path
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from lumbergh import git_utils, land, worktrees
@@ -101,12 +101,45 @@ def readiness(path: str):
     wt = Path(path).expanduser()
     facts = worktrees.reap_readiness(wt)
     session, _ = worktrees._live_session_for(wt, _live_sessions())
-    return {**facts, **worktrees.work_in_progress(wt), "session": session}
+    return {
+        **facts,
+        **worktrees.work_in_progress(wt),
+        "session": session,
+        "protected": _protection(wt, facts.get("processes") or []),
+    }
+
+
+def _protection(wt: Path, processes: list[dict]) -> dict | None:
+    from lumbergh import worktree_protection
+
+    try:
+        common = worktrees.parent_repo_of(wt) if wt.exists() else None
+    except Exception:
+        common = None
+    return worktree_protection.protection(wt, processes, common)
+
+
+class ProtectBody(BaseModel):
+    path: str
+    protected: bool
+
+
+@router.post("/protect")
+def protect(body: ProtectBody):
+    """Mark or unmark a worktree as protected from reaping (stored server-side)."""
+    from lumbergh import worktree_protection
+
+    worktree_protection.set_manual(Path(body.path).expanduser(), body.protected)
+    return {"path": body.path, "protected": body.protected}
 
 
 @router.post("/reap")
 def reap(body: ReapBody):
     path = Path(body.path).expanduser()
+    # Protected worktrees are refused outright, force or not (see worktree_protection).
+    guard = _protection(path, worktrees.processes_under(path) if path.exists() else [])
+    if guard:
+        raise HTTPException(status_code=409, detail=f"protected: {guard['reason']}")
     # Capture the worker before reap drops the registry entry. Only kill it on a
     # real removal: a refused reap (dirty/unlanded/unknown) is a stop-and-report, and its
     # worker must be left running so nothing is lost.

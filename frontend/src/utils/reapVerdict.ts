@@ -6,6 +6,8 @@ export interface Readiness {
   processes: { pid: number; cmd: string }[]
   dirty: number | null
   session: string | null
+  /** Set when the server refuses to reap it at all (see worktree_protection). */
+  protected?: { reason: string; auto: boolean } | null
 }
 
 export interface Verdict {
