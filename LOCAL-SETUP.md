@@ -317,3 +317,20 @@ printf '%s' "$HOME/.claude/statusline.sh" > ~/.claude/usage-logger.prev
 Undo: `rm ~/.claude/usage-logger.prev` (the logger goes back to its built-in line).
 On a machine without the usage logger, point `statusLine.command` at the script
 directly instead.
+
+## `todos` skill: turn what's left into a backlog (added 2026-12-04)
+
+`local/skills/todos/SKILL.md` is the counterpart of Lumbergh's `/next`: at the end of a
+stretch, "write down what's left as todos" (or `/todos`) has the session draft small,
+self-contained todos with a "done when", show them for approval, then add them with
+`lb todo add` — ready for `/next` or a babysit. It never adds push/PR/approve tasks and
+never starts the work itself.
+
+Install (per machine, only when wanted):
+
+```bash
+mkdir -p ~/.claude/skills/todos && cp local/skills/todos/SKILL.md ~/.claude/skills/todos/
+```
+
+`/next` itself ships with Lumbergh (`backend/lumbergh/agent_cli/skill.py`): `lb skill
+install` puts it in place, and starting a babysit installs it automatically.
