@@ -67,6 +67,10 @@ dev = [
     "mypy>=1.8",
 ]
 
+[tool.uv]
+# Supply-chain cooldown: never resolve packages published in the last 7 days — never remove or bypass this.
+exclude-newer = "7 days"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
