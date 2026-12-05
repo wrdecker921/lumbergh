@@ -21,7 +21,8 @@ const short = (p: string) => p.replace(/^\/home\/[^/]+\//, '~/')
 /** Every git worktree behind the live sessions, scanned read-only with the same
  * readiness check `lb worktree reap` uses. Only safe rows can be ticked; a risky row
  * needs its own override checkbox that names what removal would lose, and only then
- * is it removed with force. Branches are always kept. Sessions with no Claude running
+ * is it removed with force. A branch is deleted along with its folder only when git's
+ * safe delete allows it (its work already landed); otherwise it stays. Sessions with no Claude running
  * are listed for information only. */
 /** Read-only scan: the worktrees behind the live sessions, with verdicts, plus the
  * sessions that have no Claude running. */
@@ -175,7 +176,7 @@ export default function ReapPanel({ onClose }: { onClose: () => void }) {
     )
     if (
       !confirm(
-        `Remove ${chosen.length} worktree folder(s)? Branches are kept.\n\n${lines.join('\n')}`
+        `Remove ${chosen.length} worktree folder(s)? A branch whose work already landed is deleted too (git's safe delete); unmerged branches stay.\n\n${lines.join('\n')}`
       )
     )
       return
@@ -327,7 +328,7 @@ export default function ReapPanel({ onClose }: { onClose: () => void }) {
         </div>
         <div className="flex items-center gap-2 px-4 py-3 border-t border-border-default">
           <span className="text-xs text-text-tertiary">
-            Branches are always kept. Read-only until you remove.
+            Read-only until you remove. Landed branches go with their folder; unmerged ones stay.
           </span>
           <button
             onClick={remove}
