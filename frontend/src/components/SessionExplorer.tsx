@@ -25,6 +25,7 @@ import {
   writeKindOverride,
 } from '../utils/sessionKind'
 import { initialsFor } from '../utils/sessionInitials'
+import RestartAllIdleButton from './RestartAllIdleButton'
 import type { CommEntry, CommMark } from '../utils/sessionComms'
 import { commMarks } from '../utils/sessionComms'
 import type { ExplorerMode } from '../hooks/usePanelPrefs'
@@ -215,6 +216,7 @@ export default function SessionExplorer({ currentSessionName, mode, onModeChange
         >
           Needs you {needsTotal}
         </button>
+        <RestartAllIdleButton />
         <button
           onClick={() => onModeChange('collapsed')}
           title="Collapse to rail"
@@ -325,6 +327,20 @@ async function fetchComms(): Promise<CommEntry[]> {
   }
 }
 
+/** Claude Code installed an update this session hasn't restarted onto yet. */
+function UpdateMarker({ pending }: { pending?: boolean }) {
+  if (!pending) return null
+  return (
+    <span
+      data-testid="update-pending"
+      className="shrink-0 text-[11px] text-warning"
+      title="Claude Code update installed: restart to apply (… → Restart Claude, or the ↻ in the header for all idle sessions)"
+    >
+      ↻
+    </span>
+  )
+}
+
 /** Arrow colours, one per live conversation (CommMark.pair), cycling past the end. */
 const ARROW_COLORS = ['text-action', 'text-amber', 'text-success', 'text-purple', 'text-danger']
 
@@ -413,6 +429,7 @@ function ExplorerRowItem({
       >
         {label}
       </span>
+      <UpdateMarker pending={s.updatePending} />
       {marks && marks.length > 0 && <CommArrows marks={marks} now={now} />}
       <span className={`shrink-0 text-[11px] tabular-nums group-hover:hidden ${statusTone}`}>
         {text}

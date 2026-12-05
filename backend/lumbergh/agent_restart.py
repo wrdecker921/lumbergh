@@ -12,6 +12,7 @@ than a chat (``claude remote`` / ``claude remote-control`` -- relaunching with
 """
 
 import asyncio
+import os
 from collections.abc import Awaitable, Callable
 
 from lumbergh.targets import AGENT_COMMANDS
@@ -37,10 +38,9 @@ def _read_argv(pid: int) -> list[str]:
         return []
 
 
-def agent_argvs(ref: str) -> list[list[str]]:
-    """Command lines of the agent processes running in the window ``ref``."""
+def _agent_pids(ref: str) -> list[int]:
     children, comm = _read_process_tree()
-    found: list[list[str]] = []
+    found: list[int] = []
     seen: set[int] = set()
     stack = list(_pane_pids(ref))
     while stack:
@@ -49,9 +49,28 @@ def agent_argvs(ref: str) -> list[list[str]]:
             continue
         seen.add(pid)
         if comm.get(pid) in AGENT_COMMANDS:
-            found.append(_read_argv(pid))
+            found.append(pid)
         stack.extend(children.get(pid, []))
     return found
+
+
+def agent_binary_replaced(ref: str) -> bool:
+    """Whether the agent in ``ref`` runs a program file that has since been replaced
+    on disk -- an installed update it will only pick up after a restart. More
+    dependable than the "restart to apply" footer, which each Claude only shows
+    once it has noticed the update itself."""
+    for pid in _agent_pids(ref):
+        try:
+            if os.readlink(f"/proc/{pid}/exe").endswith(" (deleted)"):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def agent_argvs(ref: str) -> list[list[str]]:
+    """Command lines of the agent processes running in the window ``ref``."""
+    return [_read_argv(pid) for pid in _agent_pids(ref)]
 
 
 def is_remote_control(argvs: list[list[str]]) -> bool:

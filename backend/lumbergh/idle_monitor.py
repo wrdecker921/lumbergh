@@ -130,6 +130,11 @@ def tmux_ref(target: str) -> str:
     return format_target(session, window) if window else f"{session}:{{start}}"
 
 
+def update_pending_in(pane: str) -> bool:
+    """Whether a pane capture shows Claude Code's installed-update notice."""
+    return IdleMonitor.UPDATE_PENDING_TEXT in _ANSI_PATTERN.sub("", pane).lower()
+
+
 class IdleMonitor:
     """Background service that monitors tmux sessions via quiescence detection."""
 
@@ -151,6 +156,9 @@ class IdleMonitor:
     # How long a hook-reported "working" may sit on a perfectly still pane before the
     # screen wins again (an interrupted turn never sends Stop).
     HOOK_STALE_WORKING_SECONDS = 30.0
+    # Claude Code's footer after an auto-update ("✔ Update installed · restart to apply").
+    UPDATE_PENDING_TEXT = "restart to apply"
+    UPDATE_CHECK_SECONDS = 30.0
     FINGERPRINT_LINE_COUNT = 20
     # How long a session must sit continuously IDLE before we spend a cheap-LLM
     # call asking whether it is actually waiting on a human answer.
@@ -211,6 +219,9 @@ class IdleMonitor:
         # separates a worker still holding an unsubmitted brief from one merely thinking.
         # Read off the pane the monitor already captured, so it costs nothing extra.
         self._context: dict[str, tuple[float, float] | None] = {}
+        # Whether the pane shows Claude Code's "restart to apply" update notice.
+        self._update_pending: dict[str, bool] = {}
+        self._binary_checked: dict[str, tuple[float, bool]] = {}
         self._live_targets: list[str] = []
         # Babysat names found with no live agent on the last pass, so the warning and the
         # attention overlay fire on the transition rather than every two seconds.
@@ -283,6 +294,22 @@ class IdleMonitor:
     def state_since_seconds(self, session_name: str) -> float | None:
         started = self._state_since.get(session_name)
         return None if started is None else time.time() - started
+
+    async def _binary_replaced(self, session_name: str, ref: str) -> bool:
+        """Process-level update check, at most every UPDATE_CHECK_SECONDS per target."""
+        now = time.time()
+        cached = self._binary_checked.get(session_name)
+        if cached and now - cached[0] < self.UPDATE_CHECK_SECONDS:
+            return cached[1]
+        from lumbergh.agent_restart import agent_binary_replaced
+
+        loop = asyncio.get_event_loop()
+        replaced = await loop.run_in_executor(None, agent_binary_replaced, ref)
+        self._binary_checked[session_name] = (now, replaced)
+        return replaced
+
+    def update_pending(self, session_name: str) -> bool:
+        return self._update_pending.get(session_name, False)
 
     def needs_answer(self, session_name: str) -> bool:
         return session_name in self._needs_answer
@@ -433,6 +460,8 @@ class IdleMonitor:
         self._question_inflight.discard(target)
         self._exit_pending.discard(target)
         self._context.pop(target, None)
+        self._update_pending.pop(target, None)
+        self._binary_checked.pop(target, None)
         self._babysit_nudged_since.pop(target, None)
 
     async def _reap_dead_targets(self, targets: set[str], live_sessions: set[str]) -> None:
@@ -732,6 +761,9 @@ class IdleMonitor:
         geometry = await loop.run_in_executor(None, capture_pane_geometry, ref)
 
         self._context[session_name] = context_used(_ANSI_PATTERN.sub("", captures[-1]))
+        self._update_pending[session_name] = update_pending_in(
+            captures[-1]
+        ) or await self._binary_replaced(session_name, ref)
 
         if self._reshaped(session_name, geometry):
             # The pane changed shape — a viewer attached, a phone rotated — and the

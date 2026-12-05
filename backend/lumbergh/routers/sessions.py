@@ -462,6 +462,7 @@ def get_session_status(name: str) -> dict:
         "attentionState": session_attention.get(name),
         "needsAnswer": idle_monitor.needs_answer(name),
         "needsAnswerReason": idle_monitor.needs_answer_reason(name),
+        "updatePending": idle_monitor.update_pending(name),
     }
     try:
         session_db = get_session_data_db(name)
@@ -654,6 +655,7 @@ async def list_sessions():
                 "attentionState": status_info.get("attentionState"),
                 "needsAnswer": status_info.get("needsAnswer", False),
                 "needsAnswerReason": status_info.get("needsAnswerReason"),
+                "updatePending": status_info.get("updatePending", False),
                 "type": meta.get("type", "direct"),
                 "worktreeParentRepo": meta.get("worktree_parent_repo"),
                 "worktreeBranch": meta.get("worktree_branch"),
@@ -689,6 +691,7 @@ async def list_sessions():
                     "attentionState": status_info.get("attentionState"),
                     "needsAnswer": status_info.get("needsAnswer", False),
                     "needsAnswerReason": status_info.get("needsAnswerReason"),
+                    "updatePending": status_info.get("updatePending", False),
                     "type": "direct",
                     "worktreeParentRepo": None,
                     "worktreeBranch": None,

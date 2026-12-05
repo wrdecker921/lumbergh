@@ -40,3 +40,35 @@ describe('SessionExplorer attention', () => {
     expect(screen.getByText('done')).toBeTruthy()
   })
 })
+
+describe('SessionExplorer update marker', () => {
+  it('marks a session whose Claude Code shows "restart to apply"', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => ({
+        ok: true,
+        json: async () =>
+          String(url).endsWith('/comms')
+            ? { comms: [] }
+            : {
+                sessions: [
+                  {
+                    name: 'api',
+                    alive: true,
+                    displayName: null,
+                    idleState: 'idle',
+                    updatePending: true,
+                  },
+                  { name: 'web', alive: true, displayName: null, idleState: 'idle' },
+                ],
+              },
+      }))
+    )
+    render(
+      <MemoryRouter>
+        <SessionExplorer currentSessionName="web" mode="open" onModeChange={() => {}} />
+      </MemoryRouter>
+    )
+    expect(await screen.findAllByTestId('update-pending')).toHaveLength(1)
+  })
+})

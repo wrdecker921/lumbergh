@@ -16,6 +16,8 @@ export interface SessionBase {
   /** Explorer group pinned on the server; null/absent = use the name rules. Absent
    * altogether from a backend that predates the field. */
   kind?: 'coordinator' | 'code' | 'research' | 'journal' | null
+  /** The pane shows Claude Code's "restart to apply" update notice. */
+  updatePending?: boolean
 }
 
 /** The name of the running session a worker belongs to, or null if none is on
