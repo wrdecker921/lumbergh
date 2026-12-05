@@ -74,6 +74,17 @@ def ls(repo: str | None = None):
     return {"worktrees": worktrees.reconcile(Path(repo).expanduser(), _live_sessions())}
 
 
+@router.get("/scan")
+def scan_all():
+    """Every worktree of every repo Lumbergh knows about, read-only (worktree_scan):
+    stored sessions live or not, the registry, and the repo search directory."""
+    from lumbergh import worktree_scan
+
+    return worktree_scan.scan(
+        get_stored_sessions(), _live_sessions(), get_settings().get("repoSearchDir")
+    )
+
+
 @router.get("/for-session/{name}")
 def for_session(name: str):
     """The worktrees sharing this session's repo.

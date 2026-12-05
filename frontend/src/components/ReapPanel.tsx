@@ -10,6 +10,7 @@ interface Row {
   repo: string
   branch: string | null
   state: string | null
+  session: string | null
   verdict: Verdict
   protection: { reason: string; auto: boolean } | null
 }
@@ -24,28 +25,51 @@ const short = (p: string) => p.replace(/^\/home\/[^/]+\//, '~/')
  * are listed for information only. */
 /** Read-only scan: the worktrees behind the live sessions, with verdicts, plus the
  * sessions that have no Claude running. */
-async function scanWorktrees(): Promise<{ rows: Row[]; idle: string[] }> {
+async function scanWorktrees(): Promise<{ rows: Row[]; idle: string[]; note: string }> {
   const res = await fetch(`${getApiBase()}/sessions`)
   const sessions = parseSessionsPayload(await res.json()).filter((s) => s.alive)
-  const seen = new Map<string, { repo: string; branch: string | null; state: string | null }>()
+  const seen = new Map<
+    string,
+    { repo: string; branch: string | null; state: string | null; session: string | null }
+  >()
+  // Every repo Lumbergh knows (sessions live or not, the registry, the repo search
+  // directory); an older server without /worktrees/scan gets the per-session view.
+  const all = await fetch(`${getApiBase()}/worktrees/scan`)
+    .then((r) => (r.ok ? r.json() : null))
+    .catch(() => null)
+  let note = ''
+  if (all) {
+    for (const w of all.worktrees ?? [])
+      seen.set(w.path, {
+        repo: w.repo,
+        branch: w.branch ?? null,
+        state: w.state ?? null,
+        session: w.session ?? null,
+      })
+    note = `Scanned ${all.repos_scanned} repos${all.capped ? ' (search capped: some folders not looked at)' : ''}.`
+  }
   const noAgent: string[] = []
   await Promise.all(
     sessions.map(async (s) => {
-      const wt = await fetch(`${getApiBase()}/worktrees/for-session/${enc(s.name)}`)
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null)
-      for (const w of wt?.worktrees ?? [])
-        seen.set(w.path, {
-          repo: w.repo ?? wt.repo,
-          branch: w.branch ?? null,
-          state: w.state ?? null,
-        })
+      if (!all) {
+        const wt = await fetch(`${getApiBase()}/worktrees/for-session/${enc(s.name)}`)
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null)
+        for (const w of wt?.worktrees ?? [])
+          seen.set(w.path, {
+            repo: w.repo ?? wt.repo,
+            branch: w.branch ?? null,
+            state: w.state ?? null,
+            session: w.session ?? null,
+          })
+      }
       const ra = await fetch(`${getApiBase()}/sessions/${enc(s.name)}/restart-agent`)
         .then((r) => (r.ok ? r.json() : null))
         .catch(() => null)
       if (ra?.reason === 'no agent is running in this session') noAgent.push(s.name)
     })
   )
+  if (!all) note = 'Repos of live sessions only (older server).'
   const scanned = await Promise.all(
     [...seen.entries()].map(async ([path, meta]) => {
       const r: Readiness | null = await fetch(
@@ -60,7 +84,7 @@ async function scanWorktrees(): Promise<{ rows: Row[]; idle: string[] }> {
     })
   )
   scanned.sort((a, b) => a.path.localeCompare(b.path))
-  return { rows: scanned, idle: noAgent.sort() }
+  return { rows: scanned, idle: noAgent.sort(), note }
 }
 
 /** A worktree nothing here can remove: lock, reason, and (when the user set it)
@@ -108,10 +132,12 @@ export default function ReapPanel({ onClose }: { onClose: () => void }) {
   const [override, setOverride] = useState<Set<string>>(new Set())
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<string | null>(null)
+  const [note, setNote] = useState('')
 
   const scan = useCallback(() => {
     scanWorktrees()
-      .then(({ rows: found, idle: noAgent }) => {
+      .then(({ rows: found, idle: noAgent, note: scanNote }) => {
+        setNote(scanNote)
         setSelected(new Set())
         setOverride(new Set())
         setRows(found)
@@ -206,6 +232,7 @@ export default function ReapPanel({ onClose }: { onClose: () => void }) {
         </div>
         <div className="flex-1 overflow-y-auto px-4 py-3 text-sm space-y-2">
           {rows === null && <p className="text-text-tertiary">Scanning…</p>}
+          {rows !== null && note && <p className="text-xs text-text-tertiary">{note}</p>}
           {rows?.length === 0 && (
             <p className="text-text-tertiary">No worktrees behind the live sessions.</p>
           )}
@@ -238,7 +265,7 @@ export default function ReapPanel({ onClose }: { onClose: () => void }) {
                     <span className="font-mono text-text-primary break-all">{short(r.path)}</span>
                     <span className="block text-xs text-text-tertiary">
                       {r.repo} · {r.branch ?? 'detached'}
-                      {r.state ? ` · ${r.state}` : ''}
+                      {r.session ? ` · in use by session ${r.session}` : ' · no session'}
                     </span>
                   </span>
                   <span

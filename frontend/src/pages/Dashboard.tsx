@@ -4,6 +4,7 @@ import {
   Sun,
   Moon,
   Settings,
+  FolderGit2,
   Plus,
   Monitor,
   Info,
@@ -22,6 +23,7 @@ import OverseerCard from '../components/OverseerCard'
 import BillHeroCard from '../components/BillHeroCard'
 import CreateSessionModal from '../components/CreateSessionModal'
 import SettingsModal from '../components/SettingsModal'
+import ReapPanel from '../components/ReapPanel'
 import WorktreePanel from '../components/WorktreePanel'
 import type { BabysitEntry } from '../utils/babysit'
 import Button from '../components/ui/Button'
@@ -401,6 +403,7 @@ export default function Dashboard() {
   const [error, setError] = useState<string | null>(null)
   const [showCreateModal, setShowCreateModal] = useState(false)
   const [showSettingsModal, setShowSettingsModal] = useState(false)
+  const [showReap, setShowReap] = useState(false)
   const [creatingScratch, setCreatingScratch] = useState(false)
   const [summoningBill, setSummoningBill] = useState(false)
   const [harnessMissing, setHarnessMissing] = useState<HarnessMissingDetail | null>(null)
@@ -829,6 +832,14 @@ export default function Dashboard() {
             {theme === 'dark' ? <Sun size={20} /> : <Moon size={20} />}
           </button>
           <button
+            onClick={() => setShowReap(true)}
+            title="Worktrees: scan & reap"
+            data-testid="worktrees-btn"
+            className="w-8 h-8 rounded-[var(--radius-md)] bg-control-bg hover:bg-control-bg-hover flex items-center justify-center text-text-tertiary hover:text-text-primary transition-colors cursor-pointer"
+          >
+            <FolderGit2 size={20} />
+          </button>
+          <button
             onClick={() => setShowSettingsModal(true)}
             title="Settings"
             data-testid="settings-btn"
@@ -939,6 +950,7 @@ export default function Dashboard() {
 
       {/* Settings modal */}
       {showSettingsModal && <SettingsModal onClose={() => setShowSettingsModal(false)} />}
+      {showReap && <ReapPanel onClose={() => setShowReap(false)} />}
 
       <BillHarnessMissing
         detail={harnessMissing}

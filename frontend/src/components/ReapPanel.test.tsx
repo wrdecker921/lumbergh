@@ -119,3 +119,31 @@ describe('ReapPanel protection', () => {
     )
   })
 })
+
+describe('ReapPanel full scan', () => {
+  it('lists worktrees of every known repo, marking whether a session uses them', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        const u = String(url)
+        const json = (body: object) => ({ ok: true, json: async () => body })
+        if (u.endsWith('/sessions')) return json({ sessions: [] })
+        if (u.endsWith('/worktrees/scan'))
+          return json({
+            repos_scanned: 3,
+            capped: false,
+            worktrees: [
+              { path: '/w/old', repo: 'gone', branch: 'x', state: 'orphan', session: null },
+              { path: '/w/live', repo: 'api', branch: 'y', state: 'active', session: 'api-fix' },
+            ],
+          })
+        return json(READY['/w/done'])
+      })
+    )
+    render(<ReapPanel onClose={() => {}} />)
+
+    expect(await screen.findByText('Scanned 3 repos.')).toBeTruthy()
+    expect(screen.getByText(/gone · x · no session/)).toBeTruthy()
+    expect(screen.getByText(/in use by session api-fix/)).toBeTruthy()
+  })
+})
