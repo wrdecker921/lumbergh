@@ -27,7 +27,7 @@ from datetime import UTC, datetime
 
 import libtmux
 
-from lumbergh import question_detector, session_attention, session_identity
+from lumbergh import hook_state, question_detector, session_attention, session_identity
 from lumbergh.constants import TMUX_CMD
 from lumbergh.db_utils import (
     get_session_data_db,
@@ -148,6 +148,9 @@ class IdleMonitor:
     # Input sent to a session this soon before its episode started (or during it)
     # makes even a short episode real: it is the answer to something someone asked.
     INPUT_LOOKBACK_SECONDS = 10.0
+    # How long a hook-reported "working" may sit on a perfectly still pane before the
+    # screen wins again (an interrupted turn never sends Stop).
+    HOOK_STALE_WORKING_SECONDS = 30.0
     FINGERPRINT_LINE_COUNT = 20
     # How long a session must sit continuously IDLE before we spend a cheap-LLM
     # call asking whether it is actually waiting on a human answer.
@@ -419,6 +422,7 @@ class IdleMonitor:
         self._states.pop(target, None)
         self._state_since.pop(target, None)
         self._last_input.pop(target, None)
+        hook_state.forget(target)
         self._needs_answer.pop(target, None)
         self._question_checked.discard(target)
         self._question_inflight.discard(target)
@@ -690,6 +694,28 @@ class IdleMonitor:
         reshaped_at = self._reshaped_at.get(session_name)
         return reshaped_at is not None and time.time() - reshaped_at < self.RESHAPE_SETTLE_SECONDS
 
+    def _apply_hook_state(
+        self, session_name: str, screen: SessionState
+    ) -> tuple[SessionState, SessionState | None]:
+        """The state to use, and the hook-reported one if any (see lumbergh.hook_state).
+
+        A session that reports Claude Code hooks says exactly what it is doing; that
+        beats the screen guess, except for a prompt or error the screen recognised
+        outright (those come from explicit pane rules, not from movement).
+        """
+        hooked = hook_state.current(session_name)
+        if hooked is SessionState.WORKING and screen is SessionState.IDLE:
+            # Stop doesn't fire when the user interrupts (Esc), so "working" can outlive
+            # the turn. A working Claude animates its spinner every second; a pane this
+            # still is not working, whatever the last hook said.
+            quiet = time.time() - self._last_change.get(session_name, time.time())
+            if quiet >= self.HOOK_STALE_WORKING_SECONDS:
+                hook_state.forget(session_name)
+                hooked = None
+        if hooked is not None and screen not in (SessionState.BLOCKED, SessionState.ERROR):
+            return hooked, hooked
+        return screen, hooked
+
     async def _check_session(self, session_name: str) -> None:
         captures = await self._burst_capture(session_name)
         if not any(captures):
@@ -713,6 +739,7 @@ class IdleMonitor:
             self._reshaped_at[session_name] = time.time()
 
         state = self._classify_burst(session_name, captures, time.time(), osc_title)
+        state, hooked = self._apply_hook_state(session_name, state)
 
         old_state = self._states.get(session_name, SessionState.UNKNOWN)
         if logger.isEnabledFor(logging.DEBUG):
@@ -730,7 +757,8 @@ class IdleMonitor:
                 self._fingerprints.get(session_name, "")[:8],
             )
         if state != old_state:
-            real = self._episode_was_real(session_name, old_state)
+            # A hook-reported turn ending is real work by definition.
+            real = hooked is not None or self._episode_was_real(session_name, old_state)
             logger.info(f"Session {session_name} state: {old_state.value} -> {state.value}")
             self._record_state_change(session_name, state)
             await self._persist_state(session_name, state)

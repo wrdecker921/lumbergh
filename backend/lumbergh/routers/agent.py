@@ -13,7 +13,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from lumbergh import comms, session_attention
+from lumbergh import comms, hook_state, session_attention
 from lumbergh.activity.resolve import resolve_adapter
 from lumbergh.activity.resolve import session_meta as _meta
 from lumbergh.detect import regions
@@ -223,3 +223,22 @@ async def prompt(name: str, body: PromptBody):
                 break
             await asyncio.sleep(0.25)
     return {"session": name, "sent": body.text, "state": _state(name), "changed": changed}
+
+
+class HookEventBody(BaseModel):
+    """The fields lb-hook forwards from a Claude Code hook's stdin JSON."""
+
+    hook_event_name: str
+    notification_type: str | None = None
+
+
+@router.post("/sessions/{name}/hook-event")
+def hook_event(name: str, body: HookEventBody):
+    """A Claude Code hook in session `name` reports what it is doing (see hook_state).
+
+    Cheap and synchronous: it only records state for the next idle-monitor poll."""
+    _require(name)
+    result = hook_state.record(name, body.hook_event_name, body.notification_type)
+    if body.hook_event_name == "UserPromptSubmit":
+        idle_monitor.note_input(name)
+    return {"session": name, "result": result}

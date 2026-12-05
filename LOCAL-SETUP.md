@@ -242,3 +242,35 @@ Zed's own settings and keymap live on the Windows side
 (`%APPDATA%\Zed\settings.json`, `keymap.json`). If the distro mounts `C:` read-only
 (the desktop's Ubuntu-Isolated does), a Zed window opened from WSL can't save them —
 edit them from a Zed window started from the Windows Start menu.
+
+## Exact "needs you" from Claude Code hooks (added 2026-12-04)
+
+By default Lumbergh guesses each session's state from how its pane changes. A
+session can instead report exactly, through Claude Code hooks: `local/lb-hook` reads
+each hook event and POSTs it to `/api/agent/sessions/<name>/hook-event`; the server
+(`backend/lumbergh/hook_state.py`) then trusts that over the screen. Prompt
+submitted → working, permission prompt → needs you, turn ended → done. Sessions
+without the hook keep the screen guess.
+
+Install the script: `install -m755 local/lb-hook ~/.local/bin/lb-hook`
+
+Then add to a project's `.claude/settings.local.json` (one session to trial) or to
+`~/.claude/settings.json` (every session). `async: true` keeps it off Claude's
+critical path; the script also always exits 0 within ~1.5s.
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit":  [{ "hooks": [{ "type": "command", "command": "~/.local/bin/lb-hook", "async": true }] }],
+    "PostToolUse":       [{ "hooks": [{ "type": "command", "command": "~/.local/bin/lb-hook", "async": true }] }],
+    "PermissionRequest": [{ "hooks": [{ "type": "command", "command": "~/.local/bin/lb-hook", "async": true }] }],
+    "Notification":      [{ "hooks": [{ "type": "command", "command": "~/.local/bin/lb-hook", "async": true }] }],
+    "Stop":              [{ "hooks": [{ "type": "command", "command": "~/.local/bin/lb-hook", "async": true }] }],
+    "SessionStart":      [{ "hooks": [{ "type": "command", "command": "~/.local/bin/lb-hook", "async": true }] }],
+    "SessionEnd":        [{ "hooks": [{ "type": "command", "command": "~/.local/bin/lb-hook", "async": true }] }]
+  }
+}
+```
+
+Undo: remove the `hooks` block. The server falls back to the screen guess for any
+session that stops reporting (and after a server restart until the next event).
