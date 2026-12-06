@@ -282,6 +282,11 @@ session's data DB, and the desktop details view shows it in "Worked on" with its
 Sessions without the hook keep the AI status summary or a dash. Updating the hook
 script means re-running the `install` line above.
 
+While the dev sandbox runs (`local/dev-backend start`), `lb-hook` also copies every
+event to it: `dev-backend` writes its URL to `~/.config/lumbergh/hook-mirror` and `stop`
+removes the file. The copy is best-effort with a 0.5s timeout, after the prod post, so
+hooked sessions show their exact state and last reply on the dev page too.
+
 ## Dev sandbox backend (added 2026-12-04)
 
 `local/dev-backend start|stop|status` runs the dev worktree's backend next to prod so

@@ -137,3 +137,51 @@ def test_other_events_never_carry_a_reply(home):
         home, {"hook_event_name": "UserPromptSubmit", "last_assistant_message": "x"}
     )
     assert body == {"hook_event_name": "UserPromptSubmit"}
+
+
+def _one_shot_server(seen, key):
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            seen[key] = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *_a):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.handle_request, daemon=True).start()
+    return server
+
+
+def test_mirrors_each_event_to_the_dev_backend(home):
+    seen = {}
+    prod = _one_shot_server(seen, "prod")
+    dev = _one_shot_server(seen, "dev")
+    (home / ".config" / "lumbergh" / "hook-mirror").write_text(
+        f"http://127.0.0.1:{dev.server_port}\n"
+    )
+    proc, _ = _run(
+        home,
+        json.dumps({"hook_event_name": "Stop", "last_assistant_message": "Done."}),
+        f"http://127.0.0.1:{prod.server_port}",
+    )
+    prod.server_close()
+    dev.server_close()
+    assert proc.returncode == 0
+    want = {"hook_event_name": "Stop", "last_message": "Done."}
+    assert seen == {"prod": want, "dev": want}
+
+
+def test_a_dead_mirror_does_not_stop_the_main_post(home):
+    seen = {}
+    prod = _one_shot_server(seen, "prod")
+    (home / ".config" / "lumbergh" / "hook-mirror").write_text("http://127.0.0.1:9\n")
+    proc, took = _run(
+        home, json.dumps({"hook_event_name": "Stop"}), f"http://127.0.0.1:{prod.server_port}"
+    )
+    prod.server_close()
+    assert proc.returncode == 0
+    assert seen == {"prod": {"hook_event_name": "Stop"}}
+    assert took < 5

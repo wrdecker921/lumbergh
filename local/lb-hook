@@ -13,6 +13,10 @@ from pathlib import Path
 
 BASE = os.environ.get("LUMBERGH_URL", "http://localhost:8420").rstrip("/")
 TIMEOUT = 1.5
+# Extra Lumbergh backends that get a copy of every event, one URL per line: the dev
+# sandbox (local/dev-backend writes and removes this file). Best-effort and quicker.
+MIRROR_FILE = Path.home() / ".config/lumbergh/hook-mirror"
+MIRROR_TIMEOUT = 0.5
 MAX_STDIN = 1_000_000
 # The reply is cut down again server-side; this only bounds what goes over the wire.
 MAX_REPLY = 4000
@@ -65,6 +69,25 @@ def session_name():
     return None
 
 
+def mirrors():
+    try:
+        lines = MIRROR_FILE.read_text().splitlines()
+    except OSError:
+        return []
+    return [u.strip().rstrip("/") for u in lines if u.strip() and u.strip().rstrip("/") != BASE]
+
+
+def post(base, name, body, token, timeout):
+    try:
+        req = urllib.request.Request(
+            f"{base}/api/agent/sessions/{urllib.parse.quote(name, safe='')}/hook-event",
+            data=json.dumps(body).encode(), method="POST",
+            headers={"x-lumbergh-agent-token": token, "Content-Type": "application/json"})
+        urllib.request.urlopen(req, timeout=timeout).read()
+    except Exception:
+        pass
+
+
 def main():
     try:
         payload = json.loads(sys.stdin.read(MAX_STDIN) or "{}")
@@ -80,11 +103,9 @@ def main():
             reply = last_reply(payload)
             if reply:
                 body["last_message"] = reply
-        req = urllib.request.Request(
-            f"{BASE}/api/agent/sessions/{urllib.parse.quote(name, safe='')}/hook-event",
-            data=json.dumps(body).encode(), method="POST",
-            headers={"x-lumbergh-agent-token": token, "Content-Type": "application/json"})
-        urllib.request.urlopen(req, timeout=TIMEOUT).read()
+        post(BASE, name, body, token, TIMEOUT)
+        for url in mirrors():
+            post(url, name, body, token, MIRROR_TIMEOUT)
     except Exception:
         pass
 

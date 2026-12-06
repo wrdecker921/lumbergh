@@ -31,16 +31,19 @@ case "${1:-status}" in
     [ "$(realpath -m "$DATA")" = "$(realpath -m "$PROD_DATA")" ] && { echo "refusing: DATA is prod's dir" >&2; exit 1; }
     mkdir -p "$DATA"
     rsync -a --delete --exclude scratch/ --exclude shared/ --exclude 'backups*' \
-      --exclude '*.log' "$PROD_DATA/" "$DATA/"
+      --exclude '*.log' --exclude hook-mirror "$PROD_DATA/" "$DATA/"
     tmux kill-session -t "=$API_SESSION" 2>/dev/null || true
     tmux new-session -d -s "$API_SESSION" -c "$DEV_TREE/backend" \
       "LUMBERGH_DEV_SANDBOX=1 LUMBERGH_DATA_DIR='$DATA' uv run lumbergh --host 127.0.0.1 --port $PORT; exec bash"
     for _ in $(seq 1 60); do up && break; sleep 1; done
     up || { echo "dev backend did not come up; see: tmux attach -t $API_SESSION" >&2; exit 1; }
     restart_ui "$PORT"
+    # lb-hook copies every Claude hook event here too, so hooked sessions report to dev.
+    echo "http://127.0.0.1:$PORT" >"$PROD_DATA/hook-mirror"
     echo "dev backend on :$PORT (sandbox, data copy in $DATA); dev UI http://localhost:5173 now uses it"
     ;;
   stop)
+    rm -f "$PROD_DATA/hook-mirror"
     tmux kill-session -t "=$API_SESSION" 2>/dev/null || true
     restart_ui 8420
     echo "dev backend stopped; dev UI http://localhost:5173 back on prod (:8420)"
