@@ -197,3 +197,12 @@ def test_a_corrupt_file_starts_empty(tmp_path):
     path.write_text("{not json")
     hook_state.load(path)
     assert hook_state.current("s") is None
+
+
+@pytest.mark.parametrize("content", ["[]", "null", '"x"', "3", '{"s": "idle"}', '{"s": [1]}'])
+def test_a_wrongly_shaped_file_starts_empty(tmp_path, content):
+    # Valid JSON that is not {name: [state, time]} must not stop the server starting.
+    path = tmp_path / "hook_state.json"
+    path.write_text(content)
+    hook_state.load(path)
+    assert hook_state.current("s") is None

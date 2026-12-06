@@ -41,10 +41,11 @@ def load(path: Path | None = None) -> None:
     _path = path
     try:
         saved = json.loads(path.read_text())
-        for name, (state, at) in saved.items():
-            _states[name] = (SessionState(state), float(at))
-    except (OSError, ValueError, TypeError):
-        pass
+        loaded = {name: (SessionState(st), float(at)) for name, (st, at) in saved.items()}
+    except (OSError, ValueError, TypeError, AttributeError):
+        # Unreadable or not {name: [state, time]}: start empty rather than not start.
+        return
+    _states.update(loaded)
 
 
 def _save() -> None:
