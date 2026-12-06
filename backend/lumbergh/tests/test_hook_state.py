@@ -156,3 +156,44 @@ async def test_sessions_without_hooks_keep_the_screen_guess(monkeypatch):
     monitor = _monitor(monkeypatch, clock, marked, screen)
     await monitor._check_session("s")
     assert monitor.get_state("s") is SessionState.WORKING
+
+
+def test_states_survive_a_restart(tmp_path):
+    path = tmp_path / "hook_state.json"
+    hook_state.load(path)
+    hook_state.record("s", "Stop")
+    hook_state.record("t", "PermissionRequest")
+    hook_state.record("u", "Stop")
+    hook_state.record("u", "SessionEnd")
+
+    hook_state.reset()  # a new server process
+    hook_state.load(path)
+
+    assert hook_state.current("s") is SessionState.IDLE
+    assert hook_state.current("t") is SessionState.BLOCKED
+    assert hook_state.current("u") is None
+
+
+def test_only_a_change_of_state_is_written(tmp_path, monkeypatch):
+    hook_state.load(tmp_path / "hook_state.json")
+    writes = []
+    real = hook_state._save
+    monkeypatch.setattr(hook_state, "_save", lambda: writes.append(1) or real())
+    for _ in range(5):
+        hook_state.record("s", "PostToolUse")
+    hook_state.record("s", "Stop")
+    assert len(writes) == 2  # idle -> working once, then working -> idle
+
+
+def test_nothing_is_written_before_load(monkeypatch):
+    writes = []
+    monkeypatch.setattr(hook_state.Path, "write_text", lambda *a, **_k: writes.append(a))
+    hook_state.record("s", "Stop")
+    assert writes == []
+
+
+def test_a_corrupt_file_starts_empty(tmp_path):
+    path = tmp_path / "hook_state.json"
+    path.write_text("{not json")
+    hook_state.load(path)
+    assert hook_state.current("s") is None

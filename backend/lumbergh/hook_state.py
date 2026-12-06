@@ -6,11 +6,15 @@ configured with the lb-hook command hook tells us exactly instead: its prompt wa
 submitted, it ended its turn, it is waiting on a permission prompt. For those
 sessions the hook state wins; every other session keeps the screen guess.
 
-In memory only. A restarted server starts empty and falls back to the screen until
-the next hook event arrives.
+Kept in memory and, once the server has called load(), in a small JSON file, so a
+restarted server keeps trusting the last thing each session reported instead of falling
+back to the screen guess until that session's next event. (A viewer attaching or leaving
+resizes a pane and the agent repaints; the screen guess reads that as work.)
 """
 
+import json
 import time
+from pathlib import Path
 
 from lumbergh.idle_detector import SessionState
 
@@ -23,6 +27,46 @@ _ASKING_NOTIFICATIONS = frozenset(
 _RESET_EVENTS = frozenset({"SessionStart", "SessionEnd"})
 
 _states: dict[str, tuple[SessionState, float]] = {}
+# Set by load(); until then (tests, scripts) nothing is written to disk.
+_path: Path | None = None
+
+
+def load(path: Path | None = None) -> None:
+    """Read the saved states and keep saving to that file from now on."""
+    global _path
+    if path is None:
+        from lumbergh.constants import CONFIG_DIR
+
+        path = CONFIG_DIR / "hook_state.json"
+    _path = path
+    try:
+        saved = json.loads(path.read_text())
+        for name, (state, at) in saved.items():
+            _states[name] = (SessionState(state), float(at))
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+def _save() -> None:
+    if _path is None:
+        return
+    try:
+        tmp = _path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({n: [s.value, at] for n, (s, at) in _states.items()}))
+        tmp.replace(_path)
+    except OSError:
+        pass
+
+
+def _set(name: str, state: SessionState | None) -> None:
+    before = _states.get(name)
+    if state is None:
+        _states.pop(name, None)
+    else:
+        _states[name] = (state, time.time())
+    # Write only when what a session reports changes, not on every tool call.
+    if (before[0] if before else None) is not state:
+        _save()
 
 
 def interpret(event: str, notification_type: str | None = None) -> SessionState | None:
@@ -44,19 +88,19 @@ def interpret(event: str, notification_type: str | None = None) -> SessionState 
 def record(name: str, event: str, notification_type: str | None = None) -> str:
     """Apply one hook event; returns what happened ("set:<state>", "reset", "ignored")."""
     if event in _RESET_EVENTS:
-        _states.pop(name, None)
+        _set(name, None)
         return "reset"
     state = interpret(event, notification_type)
     if state is None:
         return "ignored"
-    _states[name] = (state, time.time())
+    _set(name, state)
     return f"set:{state.value}"
 
 
 def mark_waiting(name: str) -> str:
     """The turn ended by asking the user for something (see last_reply.asks_billy):
     the same "needs you" a permission prompt gives, until the next prompt."""
-    _states[name] = (SessionState.BLOCKED, time.time())
+    _set(name, SessionState.BLOCKED)
     return f"set:{SessionState.BLOCKED.value}"
 
 
@@ -66,8 +110,11 @@ def current(name: str) -> SessionState | None:
 
 
 def forget(name: str) -> None:
-    _states.pop(name, None)
+    _set(name, None)
 
 
 def reset() -> None:
+    """Forget everything and stop saving (tests)."""
+    global _path
     _states.clear()
+    _path = None
