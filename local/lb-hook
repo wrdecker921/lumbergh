@@ -57,16 +57,30 @@ def _reply_from_transcript(path):
 
 
 def session_name():
+    """The Lumbergh session this Claude is the agent of, or None.
+
+    LUMBERGH_SESSION wins. Otherwise it is this pane's tmux session, but only from the
+    session's first window: that is the agent Lumbergh watches, and a second Claude in
+    another window of the same session must not report as it.
+    """
     name = os.environ.get("LUMBERGH_SESSION", "").strip()
     if name:
         return name
-    if os.environ.get("TMUX"):
-        try:
-            return subprocess.run(["tmux", "display-message", "-p", "#S"], capture_output=True,
-                                  text=True, timeout=1).stdout.strip() or None
-        except Exception:
-            return None
-    return None
+    pane = os.environ.get("TMUX_PANE")
+    if not os.environ.get("TMUX") or not pane:
+        return None
+    try:
+        here = _tmux("display-message", "-p", "-t", pane, "#{session_name}\t#{window_index}")
+        session, _, window = here.partition("\t")
+        windows = _tmux("list-windows", "-t", f"={session}", "-F", "#{window_index}").split()
+        first = min(int(w) for w in windows)
+        return session if session and int(window) == first else None
+    except Exception:
+        return None
+
+
+def _tmux(*args):
+    return subprocess.run(["tmux", *args], capture_output=True, text=True, timeout=1).stdout.strip()
 
 
 def mirrors():

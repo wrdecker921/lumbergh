@@ -20,8 +20,9 @@ def home(tmp_path):
     return tmp_path
 
 
-def _run(home, stdin, url, session="api"):
+def _run(home, stdin, url, session="api", extra_env=None):
     env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "LUMBERGH_URL": url}
+    env.update(extra_env or {})
     if session:
         env["LUMBERGH_SESSION"] = session
     t = time.monotonic()
@@ -185,3 +186,68 @@ def test_a_dead_mirror_does_not_stop_the_main_post(home):
     assert proc.returncode == 0
     assert seen == {"prod": {"hook_event_name": "Stop"}}
     assert took < 5
+
+
+def _fake_tmux(tmp_path, window_index):
+    """A `tmux` that puts every pane in session "sess", window `window_index` of 1 and 2."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    tmux = bin_dir / "tmux"
+    tmux.write_text(
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        f"  display-message) printf 'sess\\t{window_index}\\n' ;;\n"
+        "  list-windows) printf '1\\n2\\n' ;;\n"
+        "esac\n"
+    )
+    tmux.chmod(0o755)
+    return {
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "TMUX": f"{tmp_path}/tmux.sock,1,0",
+        "TMUX_PANE": "%9",
+    }
+
+
+def _post_from_tmux(home, tmp_path, window_index):
+    seen = {}
+    server = _one_shot_server(seen, "post")
+    proc, _ = _run(
+        home,
+        json.dumps({"hook_event_name": "Stop"}),
+        f"http://127.0.0.1:{server.server_port}",
+        session=None,
+        extra_env=_fake_tmux(tmp_path, window_index),
+    )
+    server.server_close()
+    assert proc.returncode == 0
+    return seen
+
+
+def test_reports_from_the_sessions_agent_window(home, tmp_path):
+    assert _post_from_tmux(home, tmp_path, 1) == {"post": {"hook_event_name": "Stop"}}
+
+
+def test_stays_quiet_in_another_window_of_the_session(home, tmp_path):
+    # A second Claude in window 2 of a session is not the agent Lumbergh watches (its
+    # first window); reporting it as the session put its replies and state on the wrong
+    # row.
+    assert _post_from_tmux(home, tmp_path, 2) == {}
+
+
+def test_stays_quiet_without_its_own_pane(home, tmp_path):
+    # TMUX without TMUX_PANE makes `tmux display-message` describe whichever session a
+    # client last used, not this process's.
+    env = _fake_tmux(tmp_path, 1)
+    del env["TMUX_PANE"]
+    seen = {}
+    server = _one_shot_server(seen, "post")
+    proc, _ = _run(
+        home,
+        json.dumps({"hook_event_name": "Stop"}),
+        f"http://127.0.0.1:{server.server_port}",
+        session=None,
+        extra_env=env,
+    )
+    server.server_close()
+    assert proc.returncode == 0
+    assert seen == {}
