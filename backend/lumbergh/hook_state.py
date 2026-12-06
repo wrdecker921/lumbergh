@@ -53,6 +53,13 @@ def record(name: str, event: str, notification_type: str | None = None) -> str:
     return f"set:{state.value}"
 
 
+def mark_waiting(name: str) -> str:
+    """The turn ended by asking the user for something (see last_reply.asks_billy):
+    the same "needs you" a permission prompt gives, until the next prompt."""
+    _states[name] = (SessionState.BLOCKED, time.time())
+    return f"set:{SessionState.BLOCKED.value}"
+
+
 def current(name: str) -> SessionState | None:
     entry = _states.get(name)
     return entry[0] if entry else None

@@ -23,6 +23,14 @@ _LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 _LINE_MARK = re.compile(r"^\s*(#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)", re.MULTILINE)
 _INLINE_MARK = re.compile(r"(\*\*|__|`|~~)")
 
+# Billy's sessions are told (in their memory notes) to end a reply that needs his
+# decision with a "NEEDS FROM BILLY" list instead of asking in the session. A heading
+# line like that, with something under it, means the session is waiting on him.
+_NEEDS_HEADING = re.compile(
+    r"^[\s>#*_]*needs\s+from\s+billy\b[\s*_]*:?[\s*_]*(.*)$", re.IGNORECASE | re.MULTILINE
+)
+_NOTHING = re.compile(r"^(none|nothing|n/?a|no\b)", re.IGNORECASE)
+
 
 def shorten(text: str) -> str:
     """Plain text on one line, cut at a word boundary to at most MAX_CHARS."""
@@ -38,6 +46,16 @@ def shorten(text: str) -> str:
     if space > MAX_CHARS // 2:
         cut = cut[:space]
     return cut.rstrip(" ,;:-") + "…"
+
+
+def asks_billy(text: str) -> bool:
+    """Whether the reply ends its turn with a non-empty "NEEDS FROM BILLY" list."""
+    for match in _NEEDS_HEADING.finditer(text):
+        after = (match.group(1) + "\n" + text[match.end() :]).strip()
+        after = _LINE_MARK.sub("", _INLINE_MARK.sub("", after)).strip()
+        if after and not _NOTHING.match(after):
+            return True
+    return False
 
 
 def record(name: str, text: str) -> str | None:

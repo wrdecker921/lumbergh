@@ -1,10 +1,12 @@
 """Claude's last reply, sent on the Stop hook, becomes the session's "worked on" line."""
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import lumbergh.routers.agent as agent
 from lumbergh import hook_state, last_reply
+from lumbergh.idle_detector import SessionState
 from lumbergh.routers.sessions import get_session_status
 
 
@@ -69,5 +71,55 @@ def test_prompts_and_finished_turns_stamp_activity(monkeypatch):
         assert first
         client.post("/api/agent/sessions/s/hook-event", json={"hook_event_name": "Stop"})
         assert get_session_status("s")["lastActivityAt"] >= first
+    finally:
+        hook_state.reset()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Done.\n\nNEEDS FROM BILLY\n\n1. OK to merge?",
+        "Done.\n\n**NEEDS FROM BILLY:**\n- approve the push",
+        "Done.\n\n## Needs from Billy\n1. pick A or B",
+        "Done.\n\n**NEEDS FROM BILLY:** OK to delete the branch?",
+    ],
+)
+def test_a_needs_from_billy_list_is_asking(text):
+    assert last_reply.asks_billy(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "All done, tests pass. Want me to also update the docs?",
+        "Done.\n\nNEEDS FROM BILLY: nothing, all set.",
+        "Done.\n\n**NEEDS FROM BILLY:** None.",
+        "Done.\n\nNEEDS FROM BILLY\n",
+        "The coordinator reads the NEEDS FROM BILLY list at the end of a reply.",
+        # Only a line that starts with the marker counts, not one that mentions it.
+        "Done. **NEEDS FROM BILLY:** OK to delete the branch?",
+    ],
+)
+def test_other_endings_are_not_asking(text):
+    assert not last_reply.asks_billy(text)
+
+
+def test_a_needs_list_shows_needs_you_until_the_next_prompt(monkeypatch):
+    monkeypatch.setattr(agent, "_live_names", lambda: ["s"])
+    app = FastAPI()
+    app.include_router(agent.router)
+    client = TestClient(app)
+    url = "/api/agent/sessions/s/hook-event"
+    try:
+        r = client.post(
+            url,
+            json={"hook_event_name": "Stop", "last_message": "Done.\n\nNEEDS FROM BILLY\n1. OK?"},
+        )
+        assert r.json()["result"] == "set:blocked"
+        assert hook_state.current("s") is SessionState.BLOCKED
+        client.post(url, json={"hook_event_name": "UserPromptSubmit"})
+        assert hook_state.current("s") is SessionState.WORKING
+        client.post(url, json={"hook_event_name": "Stop", "last_message": "All done."})
+        assert hook_state.current("s") is SessionState.IDLE
     finally:
         hook_state.reset()

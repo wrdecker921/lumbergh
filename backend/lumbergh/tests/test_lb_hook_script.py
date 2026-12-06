@@ -251,3 +251,11 @@ def test_stays_quiet_without_its_own_pane(home, tmp_path):
     server.server_close()
     assert proc.returncode == 0
     assert seen == {}
+
+
+def test_a_long_reply_keeps_its_end(home):
+    long = "start " + "x" * 10_000 + "\n\nNEEDS FROM BILLY\n1. OK?"
+    body = _capture_post(home, {"hook_event_name": "Stop", "last_assistant_message": long})
+    assert body["last_message"].startswith("start ")
+    assert body["last_message"].endswith("NEEDS FROM BILLY\n1. OK?")
+    assert len(body["last_message"]) < 4100

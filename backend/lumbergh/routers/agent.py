@@ -247,4 +247,6 @@ def hook_event(name: str, body: HookEventBody):
         last_reply.touch_activity(name)
     if body.hook_event_name == "Stop" and body.last_message:
         last_reply.record(name, body.last_message)
+        if last_reply.asks_billy(body.last_message):
+            result = hook_state.mark_waiting(name)
     return {"session": name, "result": result}

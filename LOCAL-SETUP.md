@@ -287,6 +287,12 @@ event to it: `dev-backend` writes its URL to `~/.config/lumbergh/hook-mirror` an
 removes the file. The copy is best-effort with a 0.5s timeout, after the prod post, so
 hooked sessions show their exact state and last reply on the dev page too.
 
+A finished turn whose reply has a line starting "NEEDS FROM BILLY" with something under
+it (the marker Billy's sessions are told to end with when they need a decision, instead
+of asking in the session) counts as needs you, exactly like a permission prompt, until
+the next prompt (`last_reply.asks_billy`). A reply longer than the hook's cap keeps its
+start and its end, so a list at the end of a long reply still arrives.
+
 ## Dev sandbox backend (added 2026-12-04)
 
 `local/dev-backend start|stop|status` runs the dev worktree's backend next to prod so

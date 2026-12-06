@@ -29,7 +29,14 @@ def last_reply(payload):
     text = payload.get("last_assistant_message")
     if not text and payload.get("transcript_path"):
         text = _reply_from_transcript(Path(payload["transcript_path"]))
-    return text[:MAX_REPLY] if isinstance(text, str) and text.strip() else None
+    if not isinstance(text, str) or not text.strip():
+        return None
+    if len(text) <= MAX_REPLY:
+        return text
+    # Keep both ends: the start says what was done, the end is where a reply asks for
+    # things (a "NEEDS FROM BILLY" list).
+    half = MAX_REPLY // 2
+    return text[:half] + "\n…\n" + text[-half:]
 
 
 def _reply_from_transcript(path):
