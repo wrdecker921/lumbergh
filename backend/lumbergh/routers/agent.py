@@ -243,6 +243,8 @@ def hook_event(name: str, body: HookEventBody):
     result = hook_state.record(name, body.hook_event_name, body.notification_type)
     if body.hook_event_name == "UserPromptSubmit":
         idle_monitor.note_input(name)
+    if body.hook_event_name in ("UserPromptSubmit", "Stop"):
+        last_reply.touch_activity(name)
     if body.hook_event_name == "Stop" and body.last_message:
         last_reply.record(name, body.last_message)
     return {"session": name, "result": result}

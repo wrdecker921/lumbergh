@@ -51,3 +51,23 @@ def test_a_blank_reply_keeps_the_previous_one():
     last_reply.record("s", "First thing done.")
     assert last_reply.record("s", "```\nonly code\n```") is None
     assert last_reply.get("s")[0] == "First thing done."
+
+
+def test_prompts_and_finished_turns_stamp_activity(monkeypatch):
+    monkeypatch.setattr(agent, "_live_names", lambda: ["s"])
+    app = FastAPI()
+    app.include_router(agent.router)
+    client = TestClient(app)
+    try:
+        assert get_session_status("s")["lastActivityAt"] is None
+        client.post("/api/agent/sessions/s/hook-event", json={"hook_event_name": "PostToolUse"})
+        assert get_session_status("s")["lastActivityAt"] is None  # tool calls don't count
+        client.post(
+            "/api/agent/sessions/s/hook-event", json={"hook_event_name": "UserPromptSubmit"}
+        )
+        first = get_session_status("s")["lastActivityAt"]
+        assert first
+        client.post("/api/agent/sessions/s/hook-event", json={"hook_event_name": "Stop"})
+        assert get_session_status("s")["lastActivityAt"] >= first
+    finally:
+        hook_state.reset()

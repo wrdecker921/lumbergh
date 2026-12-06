@@ -29,6 +29,8 @@ export interface Session extends SessionBase {
   /** Claude's last reply, shortened (sessions reporting Claude Code hooks only). */
   lastReply?: string | null
   lastReplyAt?: string | null
+  /** Last prompt sent or turn finished, from Claude Code hooks (hooked sessions only). */
+  lastActivityAt?: string | null
   idleStateUpdatedAt?: string | null
   type?: 'direct' | 'worktree' | 'scratch'
   worktreeParentRepo?: string | null

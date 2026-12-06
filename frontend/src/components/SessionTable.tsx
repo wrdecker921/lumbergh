@@ -16,7 +16,12 @@ import {
 import { explorerGroups } from '../utils/sessionOrder'
 import { SESSION_KIND_LABELS, storedKindOf } from '../utils/sessionKind'
 import type { SessionKind } from '../utils/sessionKind'
-import { sortSessionRows, type SortKey, type SortState } from '../utils/sessionTableSort'
+import {
+  lastActiveAt,
+  sortSessionRows,
+  type SortKey,
+  type SortState,
+} from '../utils/sessionTableSort'
 
 interface Handlers {
   onDelete: (name: string, cleanupWorktree?: boolean) => void
@@ -189,7 +194,7 @@ function SessionRow({
       <BranchCell session={session} />
       <WorkedCell session={session} now={now} />
       <td className={CELL + ' whitespace-nowrap text-xs text-text-tertiary'}>
-        {ago(session.lastUsedAt, now)}
+        {ago(lastActiveAt(session), now)}
       </td>
       <td className={CELL} onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-end gap-2">

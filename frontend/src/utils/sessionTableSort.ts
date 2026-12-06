@@ -12,6 +12,7 @@ type Sortable = SessionBase & {
   statusUpdatedAt?: string | null
   lastReplyAt?: string | null
   lastUsedAt?: string | null
+  lastActivityAt?: string | null
 }
 
 /** Status order for sorting: what needs you first, then work in progress, then quiet. */
@@ -26,6 +27,18 @@ function statusRank(s: Sortable): number {
 }
 
 const time = (iso: string | null | undefined) => (iso ? Date.parse(iso) || 0 : 0)
+
+/** When the session was last active: the later of when it was last opened and its last
+ * hook-reported prompt or finished turn (sessions without hooks: last opened). */
+export function lastActiveAt(s: {
+  lastUsedAt?: string | null
+  lastActivityAt?: string | null
+}): string | null {
+  const used = s.lastUsedAt ?? null
+  const act = s.lastActivityAt ?? null
+  if (!used || !act) return used ?? act
+  return time(act) > time(used) ? act : used
+}
 
 /** Sort a group's rows by a column. Ascending means the natural reading: status
  * most-urgent first, names A-Z, and for times the most recent first. */
@@ -43,7 +56,7 @@ export function sortSessionRows<T extends { session: Sortable }>(
       case 'worked':
         return time(b.lastReplyAt ?? b.statusUpdatedAt) - time(a.lastReplyAt ?? a.statusUpdatedAt)
       case 'active':
-        return time(b.lastUsedAt) - time(a.lastUsedAt)
+        return time(lastActiveAt(b)) - time(lastActiveAt(a))
     }
   }
   const sign = sort.dir === 'asc' ? 1 : -1

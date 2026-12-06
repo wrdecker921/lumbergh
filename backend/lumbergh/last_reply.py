@@ -4,6 +4,9 @@ lb-hook sends that reply on Claude Code's Stop hook (see hook_state). It is redu
 to plain text, one line and a few hundred characters, and kept in the session's data DB
 so it survives a server restart. Sessions without the hook never get one, and the
 dashboard shows a dash for them.
+
+The same hooks also stamp the session's last real activity (a prompt sent, a turn
+finished), which the dashboard's "Last active" prefers over when it was last opened.
 """
 
 import re
@@ -13,6 +16,7 @@ from lumbergh.db_utils import get_session_data_db
 
 MAX_CHARS = 300
 _TABLE = "last_reply"
+_ACTIVITY_TABLE = "activity"
 
 _FENCE = re.compile(r"```.*?(```|$)", re.DOTALL)
 _LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
@@ -56,3 +60,19 @@ def get(name: str) -> tuple[str, str] | tuple[None, None]:
     if not docs:
         return None, None
     return docs[0].get("text"), docs[0].get("at")
+
+
+def touch_activity(name: str) -> None:
+    """Stamp `name` as active now (a prompt was sent or a turn finished)."""
+    table = get_session_data_db(name).table(_ACTIVITY_TABLE)
+    table.truncate()
+    table.insert({"at": datetime.now(tz=UTC).isoformat()})
+
+
+def last_activity(name: str) -> str | None:
+    """ISO time of the session's last hook-reported activity, or None."""
+    try:
+        docs = get_session_data_db(name).table(_ACTIVITY_TABLE).all()
+    except Exception:
+        return None
+    return docs[0].get("at") if docs else None
