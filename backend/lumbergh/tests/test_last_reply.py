@@ -123,3 +123,22 @@ def test_a_needs_list_shows_needs_you_until_the_next_prompt(monkeypatch):
         assert hook_state.current("s") is SessionState.IDLE
     finally:
         hook_state.reset()
+
+
+def test_a_needs_list_goes_straight_to_needs_you(monkeypatch):
+    # R4: recording the Stop as idle and then as blocked showed "done" for a poll and
+    # saved the state twice.
+    monkeypatch.setattr(agent, "_live_names", lambda: ["s"])
+    states = []
+    real = hook_state._set
+    monkeypatch.setattr(hook_state, "_set", lambda n, st: states.append(st) or real(n, st))
+    app = FastAPI()
+    app.include_router(agent.router)
+    try:
+        TestClient(app).post(
+            "/api/agent/sessions/s/hook-event",
+            json={"hook_event_name": "Stop", "last_message": "Done.\n\nNEEDS FROM BILLY\n1. OK?"},
+        )
+        assert states == [SessionState.BLOCKED]
+    finally:
+        hook_state.reset()

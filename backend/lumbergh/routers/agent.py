@@ -240,13 +240,17 @@ def hook_event(name: str, body: HookEventBody):
 
     Cheap and synchronous: it only records state for the next idle-monitor poll."""
     _require(name)
-    result = hook_state.record(name, body.hook_event_name, body.notification_type)
+    stop = body.hook_event_name == "Stop" and bool(body.last_message)
+    # A turn that ends by asking Billy goes straight to "needs you": recording the Stop
+    # as idle first would show "done" for a poll and save the state twice.
+    if stop and last_reply.asks_billy(body.last_message or ""):
+        result = hook_state.mark_waiting(name)
+    else:
+        result = hook_state.record(name, body.hook_event_name, body.notification_type)
     if body.hook_event_name == "UserPromptSubmit":
         idle_monitor.note_input(name)
     if body.hook_event_name in ("UserPromptSubmit", "Stop"):
         last_reply.touch_activity(name)
-    if body.hook_event_name == "Stop" and body.last_message:
+    if stop and body.last_message:
         last_reply.record(name, body.last_message)
-        if last_reply.asks_billy(body.last_message):
-            result = hook_state.mark_waiting(name)
     return {"session": name, "result": result}
