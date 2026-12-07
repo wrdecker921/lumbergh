@@ -13,6 +13,7 @@ resizes a pane and the agent repaints; the screen guess reads that as work.)
 """
 
 import json
+import threading
 import time
 from pathlib import Path
 
@@ -27,6 +28,9 @@ _ASKING_NOTIFICATIONS = frozenset(
 _RESET_EVENTS = frozenset({"SessionStart", "SessionEnd"})
 
 _states: dict[str, tuple[SessionState, float]] = {}
+# Hook events arrive on the server's worker threads and the idle monitor forgets states
+# from the event loop: every change and save of _states happens under this lock.
+_lock = threading.RLock()
 # Set by load(); until then (tests, scripts) nothing is written to disk.
 _path: Path | None = None
 
@@ -45,10 +49,12 @@ def load(path: Path | None = None) -> None:
     except (OSError, ValueError, TypeError, AttributeError):
         # Unreadable or not {name: [state, time]}: start empty rather than not start.
         return
-    _states.update(loaded)
+    with _lock:
+        _states.update(loaded)
 
 
 def _save() -> None:
+    """Write the states; call with _lock held."""
     if _path is None:
         return
     try:
@@ -60,14 +66,15 @@ def _save() -> None:
 
 
 def _set(name: str, state: SessionState | None) -> None:
-    before = _states.get(name)
-    if state is None:
-        _states.pop(name, None)
-    else:
-        _states[name] = (state, time.time())
-    # Write only when what a session reports changes, not on every tool call.
-    if (before[0] if before else None) is not state:
-        _save()
+    with _lock:
+        before = _states.get(name)
+        if state is None:
+            _states.pop(name, None)
+        else:
+            _states[name] = (state, time.time())
+        # Write only when what a session reports changes, not on every tool call.
+        if (before[0] if before else None) is not state:
+            _save()
 
 
 def interpret(event: str, notification_type: str | None = None) -> SessionState | None:
@@ -117,5 +124,6 @@ def forget(name: str) -> None:
 def reset() -> None:
     """Forget everything and stop saving (tests)."""
     global _path
-    _states.clear()
+    with _lock:
+        _states.clear()
     _path = None

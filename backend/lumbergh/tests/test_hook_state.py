@@ -206,3 +206,32 @@ def test_a_wrongly_shaped_file_starts_empty(tmp_path, content):
     path.write_text(content)
     hook_state.load(path)
     assert hook_state.current("s") is None
+
+
+def test_saves_happen_under_the_lock(tmp_path, monkeypatch):
+    # R1: hook events come in on worker threads while the monitor forgets states; an
+    # unlocked save iterated the dict while another thread changed it ("dictionary
+    # changed size during iteration" out of a hook POST). While a save serialises the
+    # states, no other thread may be able to take the lock.
+    import threading
+
+    hook_state.load(tmp_path / "hook_state.json")
+    seen = []
+    real_dumps = hook_state.json.dumps
+
+    def dumps(obj, *a, **k):
+        def other():
+            got = hook_state._lock.acquire(blocking=False)
+            if got:
+                hook_state._lock.release()
+            seen.append(got)
+
+        t = threading.Thread(target=other)
+        t.start()
+        t.join()
+        return real_dumps(obj, *a, **k)
+
+    monkeypatch.setattr(hook_state.json, "dumps", dumps)
+    hook_state.record("s", "Stop")
+    hook_state.forget("s")
+    assert seen == [False, False]
