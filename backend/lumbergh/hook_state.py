@@ -13,6 +13,7 @@ resizes a pane and the agent repaints; the screen guess reads that as work.)
 """
 
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -31,6 +32,20 @@ _states: dict[str, tuple[SessionState, float]] = {}
 # Hook events arrive on the server's worker threads and the idle monitor forgets states
 # from the event loop: every change and save of _states happens under this lock.
 _lock = threading.RLock()
+# A state read back at startup older than this is dropped (the screen guess applies until
+# the session's next event). While the server was down a session may have been answered
+# or have finished and its events were lost, so an old saved "needs you" would otherwise
+# stand until the next prompt. Seconds; LUMBERGH_HOOK_RESTORE_MAX_AGE overrides.
+RESTORE_MAX_AGE_DEFAULT = 3600
+
+
+def restore_max_age() -> float:
+    try:
+        return float(os.environ.get("LUMBERGH_HOOK_RESTORE_MAX_AGE", RESTORE_MAX_AGE_DEFAULT))
+    except ValueError:
+        return RESTORE_MAX_AGE_DEFAULT
+
+
 # Set by load(); until then (tests, scripts) nothing is written to disk.
 _path: Path | None = None
 
@@ -46,6 +61,8 @@ def load(path: Path | None = None) -> None:
     try:
         saved = json.loads(path.read_text())
         loaded = {name: (SessionState(st), float(at)) for name, (st, at) in saved.items()}
+        oldest = time.time() - restore_max_age()
+        loaded = {name: entry for name, entry in loaded.items() if entry[1] >= oldest}
     except (OSError, ValueError, TypeError, AttributeError):
         # Unreadable or not {name: [state, time]}: start empty rather than not start.
         return

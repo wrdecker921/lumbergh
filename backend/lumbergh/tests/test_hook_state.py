@@ -235,3 +235,22 @@ def test_saves_happen_under_the_lock(tmp_path, monkeypatch):
     hook_state.record("s", "Stop")
     hook_state.forget("s")
     assert seen == [False, False]
+
+
+def test_old_saved_states_are_dropped_at_startup(tmp_path, monkeypatch):
+    # R2: while the server was down a session may have been answered; a restored
+    # "needs you" older than the bound must not stand until the next prompt.
+    import json as _json
+    import time as _time
+
+    path = tmp_path / "hook_state.json"
+    now = _time.time()
+    path.write_text(_json.dumps({"old": ["blocked", now - 7200], "new": ["blocked", now - 60]}))
+    hook_state.load(path)
+    assert hook_state.current("old") is None
+    assert hook_state.current("new") is SessionState.BLOCKED
+
+    hook_state.reset()
+    monkeypatch.setenv("LUMBERGH_HOOK_RESTORE_MAX_AGE", "30")
+    hook_state.load(path)
+    assert hook_state.current("new") is None
