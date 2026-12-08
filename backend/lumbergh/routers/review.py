@@ -7,7 +7,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from lumbergh import agent_restart, review, review_checks
+from lumbergh import agent_restart, review, review_checks, review_loop
 from lumbergh.idle_detector import SessionState
 from lumbergh.idle_monitor import idle_monitor, tmux_ref
 from lumbergh.routers.sessions import get_session_workdir
@@ -34,6 +34,7 @@ def review_status(name: str):
         "reviewers": {k: v["label"] for k, v in review.reviewers().items()},
         "default": review.DEFAULT_REVIEWER,
         "lastReviewed": review.last_reviewed(name),
+        "loop": review_loop.as_dict(review_loop.get(name)),
     }
 
 
@@ -56,6 +57,7 @@ class StartBody(BaseModel):
 @router.post("/sessions/{name}/review")
 def start_review(name: str, body: StartBody | None = None):
     body = body or StartBody()
+    _no_loop(name)
     workdir = get_session_workdir(name)
     # The goal comes from the commit messages, never the session's latest reply, which is
     # often about something unrelated (kricanovo's review got a household to-do list).
@@ -75,9 +77,10 @@ def start_review(name: str, body: StartBody | None = None):
     return {"job": review.as_dict(job)}
 
 
-def _hand_back(key: str, session: str):
+def _hand_back(key: str, session: str, prompt: str | None = None):
     """Type the hand-back line for review ``key`` into ``session`` (one with Claude
-    running, idle). The line points at the saved review; nothing else is typed."""
+    running, idle). The line points at the saved review; nothing else is typed. A review
+    loop passes its own line (fix what you confirm) as ``prompt``."""
     job = review.get(key)
     if not job or job.state != "ready" or not job.path:
         raise HTTPException(status_code=409, detail="no finished review to send")
@@ -89,8 +92,8 @@ def _hand_back(key: str, session: str):
             status_code=409, detail=f"{session} has no Claude running to answer the review"
         )
     if idle_monitor.get_state(session) is not SessionState.IDLE:
-        raise HTTPException(status_code=409, detail="the session is busy; send it when idle")
-    if not send_text(tmux_ref(session), review.handback_prompt(job.path)):
+        raise HTTPException(status_code=409, detail=BUSY)
+    if not send_text(tmux_ref(session), prompt or review.handback_prompt(job.path)):
         raise HTTPException(status_code=500, detail=f"could not type into {session}")
     idle_monitor.note_input(session)
     if key != session:
@@ -99,9 +102,27 @@ def _hand_back(key: str, session: str):
     return {"job": review.as_dict(job)}
 
 
+BUSY = "the session is busy; send it when idle"
+
+
+def _loop_hand_back(key: str, session: str, prompt: str) -> None:
+    try:
+        _hand_back(key, session, prompt)
+    except HTTPException as e:
+        if e.detail == BUSY:
+            raise review_loop.NotIdleError(BUSY) from e
+        raise review_loop.LoopError(str(e.detail)) from e
+
+
+def _no_loop(key: str) -> None:
+    if review_loop.running(key):
+        raise HTTPException(status_code=409, detail="a review loop is running here; stop it first")
+
+
 @router.post("/sessions/{name}/review/send")
 def send_review(name: str):
     """Hand the finished review to the session: one line pointing at the saved file."""
+    _no_loop(name)
     return _hand_back(name, name)
 
 
@@ -145,6 +166,7 @@ def folder_status(path: str):
         "checks": [c.label for c in review_checks.detect(folder)],
         "recentCommits": review.recent_commits(folder),
         "lastReviewed": review.last_reviewed(key),
+        "loop": review_loop.as_dict(review_loop.get(key)),
     }
 
 
@@ -170,6 +192,7 @@ class FolderStartBody(StartBody):
 def start_folder_review(body: FolderStartBody):
     folder = _folder(body.path)
     key = review.folder_key(folder)
+    _no_loop(key)
     try:
         job = review.start(
             key,
@@ -194,7 +217,9 @@ class FolderSendBody(BaseModel):
 @router.post("/review/folder/send")
 def send_folder_review(body: FolderSendBody):
     """Hand a folder review to the session the user chose."""
-    return _hand_back(review.folder_key(_folder(body.path)), body.session)
+    key = review.folder_key(_folder(body.path))
+    _no_loop(key)
+    return _hand_back(key, body.session)
 
 
 class FolderBody(BaseModel):
@@ -208,3 +233,61 @@ def dismiss_folder_review(body: FolderBody):
     if job and job.state != "running":
         review.mark(key, "dismissed")
     return {"job": review.as_dict(review.get(key))}
+
+
+# Review loops (lumbergh.review_loop): review, the session fixes what it confirms, review
+# again, until ship or a limit. Never pushes or ships.
+
+
+class LoopBody(StartBody):
+    max_rounds: int = 2
+    cost_limit: float = 2.0
+
+
+def _start_loop(key: str, workdir: str, session: str, body: LoopBody, folder: str | None):
+    _no_loop(key)
+    if review.busy():
+        raise HTTPException(status_code=409, detail="another review is running; one at a time")
+    if session not in idle_monitor.live_targets():
+        raise HTTPException(status_code=404, detail=f"no live session named {session}")
+    loop = review_loop.Loop(
+        key=key,
+        workdir=workdir,
+        session=session,
+        max_rounds=body.max_rounds,
+        cost_limit=body.cost_limit,
+    )
+    ports = review_loop.LivePorts(
+        _loop_hand_back, folder=folder, reviewer=body.reviewer or review.DEFAULT_REVIEWER
+    )
+    try:
+        review_loop.start(loop, ports, _scope(body))
+    except review_loop.LoopError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return {"loop": review_loop.as_dict(loop)}
+
+
+@router.post("/sessions/{name}/review/loop")
+def start_loop(name: str, body: LoopBody):
+    return _start_loop(name, str(get_session_workdir(name)), name, body, None)
+
+
+@router.post("/sessions/{name}/review/loop/stop")
+def stop_loop(name: str):
+    return {"stopping": review_loop.request_stop(name)}
+
+
+class FolderLoopBody(LoopBody):
+    path: str
+    session: str
+
+
+@router.post("/review/folder/loop")
+def start_folder_loop(body: FolderLoopBody):
+    folder = _folder(body.path)
+    return _start_loop(review.folder_key(folder), folder, body.session, body, folder)
+
+
+@router.post("/review/folder/loop/stop")
+def stop_folder_loop(body: FolderBody):
+    return {"stopping": review_loop.request_stop(review.folder_key(_folder(body.path)))}

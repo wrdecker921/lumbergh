@@ -919,3 +919,78 @@ def test_docs_cannot_crowd_out_config_in_a_too_big_change(repo, monkeypatch):
     bundle = review.build_bundle(str(repo), "s", None, None, review.Scope("last_n", n=1))
     assert bundle.cut == ["digest.md"]
     assert "+[project]" in bundle.prompt
+
+
+# -- review loops through the API ----------------------------------------------------
+
+
+def _wait_loop(key):
+    from lumbergh import review_loop
+
+    for _ in range(300):
+        loop = review_loop.get(key)
+        if loop and loop.state != "running":
+            return loop
+        time.sleep(0.02)
+    raise AssertionError("loop never finished")
+
+
+@pytest.fixture
+def loops():
+    from lumbergh import review_loop
+
+    review_loop.reset()
+    yield review_loop
+    review_loop.reset()
+
+
+@pytest.mark.usefixtures("loops")
+def test_a_loop_whose_first_review_says_ship_ends_without_typing_anything(client, monkeypatch):
+    ship = "## Verdict\n**ship**\n\nNothing to fix."
+    monkeypatch.setattr(review, "run_reviewer", lambda *_a: (ship, 0.25, ["x"]))
+    typed = []
+    monkeypatch.setattr(review_router, "send_text", lambda _ref, text: typed.append(text) or True)
+
+    r = client.post("/api/sessions/s/review/loop", json={"max_rounds": 2, "cost_limit": 1})
+    assert r.status_code == 200, r.text
+    loop = _wait_loop("s")
+    assert loop.reason == "reviewer says ship after 1 round"
+    assert loop.cost == pytest.approx(0.25)
+    assert typed == []
+    status = client.get("/api/sessions/s/review").json()
+    assert status["loop"]["reason"] == loop.reason
+
+
+def test_a_loop_hands_back_its_own_line_and_holds_manual_reviews_off(client, monkeypatch, loops):
+    monkeypatch.setattr(
+        review,
+        "run_reviewer",
+        lambda *_a: ("## Verdict\n**fix first**\n\nR1. should - x", 0.1, ["x"]),
+    )
+    typed = []
+    monkeypatch.setattr(review_router, "send_text", lambda _ref, text: typed.append(text) or True)
+    monkeypatch.setattr(review_router.idle_monitor, "note_input", lambda _n: None)
+    monkeypatch.setattr(review_router.idle_monitor, "get_state", lambda _n: SessionState.IDLE)
+    monkeypatch.setattr(loops, "POLL_SECONDS", 0.01)
+
+    assert client.post("/api/sessions/s/review/loop", json={"max_rounds": 3}).status_code == 200
+    for _ in range(300):
+        if typed:
+            break
+        time.sleep(0.01)
+    assert typed
+    assert "Review loop, round 1 of at most 3" in typed[0]
+    assert "Never push" in typed[0]
+    # While the loop waits for the answer, a manual review or send is refused.
+    assert client.post("/api/sessions/s/review").status_code == 409
+    assert client.post("/api/sessions/s/review/send").status_code == 409
+    assert client.post("/api/sessions/s/review/loop/stop").json() == {"stopping": True}
+    assert _wait_loop("s").reason == "stopped by you"
+
+
+@pytest.mark.usefixtures("loops")
+def test_loop_limits_are_checked(client):
+    r = client.post("/api/sessions/s/review/loop", json={"max_rounds": 9})
+    assert r.status_code == 400
+    r = client.post("/api/sessions/s/review/loop", json={"cost_limit": 0})
+    assert r.status_code == 400

@@ -1,0 +1,365 @@
+"""Review loops: a fresh review, the session fixes what it confirms, a fresh review again,
+until the reviewer says ship or a limit the user set is reached.
+
+One round = one review (the existing path, lumbergh.review) + one hand-back that asks the
+session to verify each finding and fix only the ones it confirms, with a commit per fix.
+Round 2 onward reviews the whole change since the loop began and is told the earlier
+findings, so the same review is also the re-check (fixed, still open or worse) - no
+separate re-check run, which would double the reviewer cost.
+
+Every way out ends the loop with a plain reason, and nothing here ever pushes or ships:
+the reviewer says ship; the round limit; the cost limit (or the next round would pass
+it); the session asks for Billy's decision (NEEDS FROM BILLY), rejects every finding,
+commits nothing, or does not answer in time; the review fails; Stop. A loop running
+when the server stops comes back as interrupted.
+
+The cost limit counts the reviewer runs only - the cost Claude reports for each review.
+The working session's own turns while fixing are not included: Claude Code does not
+report a cost for an interactive turn, only tokens in its transcript. On a Max plan the
+figure is plan usage at list price, not money charged.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Protocol
+
+from lumbergh import review
+from lumbergh.last_reply import asks_billy
+
+logger = logging.getLogger(__name__)
+
+MAX_ROUNDS = 5
+MAX_COST = 20.0
+POLL_SECONDS = 3.0
+REVIEW_TIMEOUT = review.TIMEOUT_SECONDS + 300
+IDLE_TIMEOUT = 600  # waiting for the session to be idle enough to take the hand-back
+ANSWER_TIMEOUT = 1800  # waiting for the session's answer after the hand-back
+NOTE_MAX = 3000
+
+
+class LoopError(Exception):
+    pass
+
+
+class NotIdleError(Exception):
+    """The session can't take the hand-back yet (busy); try again shortly."""
+
+
+@dataclass
+class Loop:
+    key: str  # the review job key: a session name, or folder-<hash>
+    workdir: str
+    session: str  # who answers and fixes
+    max_rounds: int
+    cost_limit: float
+    state: str = "running"  # running | done | interrupted
+    reason: str | None = None
+    cost: float = 0.0
+    base: str | None = None  # where round 1's review started; later rounds review since it
+    rounds: list[dict] = field(default_factory=list)
+    started_at: str = field(default_factory=lambda: datetime.now(tz=UTC).isoformat())
+    finished_at: str | None = None
+    stop_requested: bool = False
+
+
+class Ports(Protocol):
+    def start_review(self, key: str, workdir: str, note: str | None, scope: review.Scope): ...
+    def job(self, key: str) -> review.Job | None: ...
+    def hand_back(self, key: str, session: str, prompt: str) -> None: ...
+    def response(self, job: review.Job) -> str: ...
+    def head(self, workdir: str) -> str: ...
+    def sleep(self, seconds: float) -> None: ...
+    def now(self) -> float: ...
+
+
+_loops: dict[str, Loop] = {}
+_guard = threading.Lock()
+
+
+def _dir() -> Path:
+    from lumbergh.constants import CONFIG_DIR
+
+    return CONFIG_DIR / "reviews" / "loops"
+
+
+def _save(loop: Loop) -> None:
+    try:
+        d = _dir()
+        d.mkdir(parents=True, exist_ok=True)
+        (d / f"{loop.key}.json").write_text(json.dumps(asdict(loop)))
+    except OSError:
+        logger.warning("could not save the review loop for %s", loop.key, exc_info=True)
+
+
+def get(key: str) -> Loop | None:
+    loop = _loops.get(key)
+    if loop is None:
+        try:
+            loop = Loop(**json.loads((_dir() / f"{key}.json").read_text()))
+        except (OSError, ValueError, TypeError):
+            return None
+        if loop.state == "running":  # the server stopped mid-loop
+            loop.state, loop.reason = "interrupted", "the server restarted during the loop"
+            loop.finished_at = loop.finished_at or datetime.now(tz=UTC).isoformat()
+        _loops[key] = loop
+    return loop
+
+
+def as_dict(loop: Loop | None) -> dict | None:
+    return asdict(loop) if loop else None
+
+
+def running(key: str) -> bool:
+    loop = _loops.get(key)
+    return bool(loop and loop.state == "running")
+
+
+def request_stop(key: str) -> bool:
+    loop = _loops.get(key)
+    if not loop or loop.state != "running":
+        return False
+    loop.stop_requested = True
+    return True
+
+
+def check_limits(max_rounds: int, cost_limit: float) -> None:
+    if not 1 <= max_rounds <= MAX_ROUNDS:
+        raise LoopError(f"rounds must be 1 to {MAX_ROUNDS}")
+    if not 0 < cost_limit <= MAX_COST:
+        raise LoopError(f"the cost limit must be above $0 and at most ${MAX_COST:.0f}")
+
+
+def handback_prompt(path: str, round_no: int, max_rounds: int, folder: str) -> str:
+    text = " ".join(review.template("loop_handback.md").split())
+    return (
+        text.replace("{path}", path)
+        .replace("{folder}", folder)
+        .replace("{id}", review.review_id(path))
+        .replace("{round}", str(round_no))
+        .replace("{max}", str(max_rounds))
+    )
+
+
+def _recheck_note(loop: Loop) -> str:
+    """What round N+1's reviewer is told about the earlier rounds."""
+    lines = [
+        f"This is round {len(loop.rounds) + 1} of a review loop. The session was asked to "
+        "fix only the findings it confirmed, with a commit each. Earlier findings and the "
+        "session's answers:"
+    ]
+    for r in loop.rounds:
+        answers = {a["id"]: a for a in r.get("answers", [])}
+        for f in r.get("findings", []):
+            a = answers.get(f["id"])
+            said = f" - session: {a['verdict']}, {a['evidence']}" if a else ""
+            lines.append(f"Round {r['round']} {f['id']} ({f.get('severity')}): {f['title']}{said}")
+    lines.append(
+        "For each earlier finding say whether it is now fixed, still open or worse, "
+        "then list any new issues as usual."
+    )
+    note = "\n".join(lines)
+    return note if len(note) <= NOTE_MAX else note[: NOTE_MAX - 1] + "…"
+
+
+def _wait(loop: Loop, ports: Ports, done, timeout: float) -> bool:
+    """Poll until done() or the timeout; False on timeout or a stop request."""
+    end = ports.now() + timeout
+    while True:
+        if loop.stop_requested:
+            return False
+        if done():
+            return True
+        if ports.now() >= end:
+            return False
+        ports.sleep(POLL_SECONDS)
+
+
+def drive(
+    loop: Loop,
+    ports: Ports,
+    scope: review.Scope,
+    review_timeout: float = REVIEW_TIMEOUT,
+    idle_timeout: float = IDLE_TIMEOUT,
+    answer_timeout: float = ANSWER_TIMEOUT,
+) -> Loop:
+    """Run the loop to its end (in the caller's thread). Always leaves it finished."""
+    _loops[loop.key] = loop
+    _save(loop)
+    try:
+        loop.reason = _rounds(loop, ports, scope, review_timeout, idle_timeout, answer_timeout)
+    except Exception as e:  # never leave a ghost loop running
+        logger.warning("review loop for %s failed", loop.key, exc_info=True)
+        loop.reason = f"the loop failed: {e}"
+    if loop.stop_requested and not loop.reason.startswith("reviewer says ship"):
+        loop.reason = "stopped by you"
+    loop.state = "done"
+    loop.finished_at = datetime.now(tz=UTC).isoformat()
+    _save(loop)
+    logger.info(
+        "review loop for %s ended after %d rounds: %s", loop.key, len(loop.rounds), loop.reason
+    )
+    return loop
+
+
+def _rounds(loop, ports, scope, review_timeout, idle_timeout, answer_timeout) -> str:
+    """Round after round until one returns why the loop ends."""
+    while True:
+        if loop.stop_requested:
+            return "stopped by you"
+        job, why = _review(loop, ports, scope, review_timeout)
+        if why:
+            return why
+        why = _fix(loop, ports, job, idle_timeout, answer_timeout)
+        if why:
+            return why
+
+
+def _review(loop, ports, scope, timeout) -> tuple[review.Job | None, str | None]:
+    """One fresh review; (the job, None) to go on, or (None, why the loop ends)."""
+    n = len(loop.rounds) + 1
+    if n == 1:
+        note, this_scope = None, scope
+    else:
+        note = _recheck_note(loop)
+        this_scope = review.Scope(
+            kind="since", commit=loop.base, uncommitted=scope.uncommitted, paths=scope.paths
+        )
+    ports.start_review(loop.key, loop.workdir, note, this_scope)
+    if not _wait(loop, ports, lambda: ports.job(loop.key).state != "running", timeout):
+        return None, _stopped_or(loop, "the review did not finish in time")
+    job = ports.job(loop.key)
+    if job.state != "ready":
+        return None, f"the review failed: {job.error or job.state}"
+    if n == 1:
+        loop.base = job.base
+    loop.cost += job.cost_usd or 0.0
+    verdict = review.summarize(job.review or "")["verdict"]
+    loop.rounds.append(
+        {
+            "round": n,
+            "path": job.path,
+            "verdict": verdict,
+            "cost": job.cost_usd,
+            "findings": job.findings,
+            "head": job.head,
+        }
+    )
+    _save(loop)
+    if verdict == "ship":
+        return None, f"reviewer says ship after {n} round{'s' if n > 1 else ''}"
+    if loop.stop_requested:
+        return None, "stopped by you"
+    if n >= loop.max_rounds:
+        return None, f"reached {loop.max_rounds} rounds; the last review's findings are still open"
+    if loop.cost + (job.cost_usd or 0.0) > loop.cost_limit:  # judged before any fixing
+        return None, (
+            f"cost limit: ${loop.cost:.2f} used of ${loop.cost_limit:.2f}, and another "
+            "round would pass it; the last review's findings are still open"
+        )
+    return job, None
+
+
+def _fix(loop, ports, job, idle_timeout, answer_timeout) -> str | None:
+    """Hand the review back and wait for the answer; None to go on to the next round."""
+    entry = loop.rounds[-1]
+    prompt = handback_prompt(job.path, entry["round"], loop.max_rounds, loop.workdir)
+
+    def try_send(prompt=prompt):
+        try:
+            ports.hand_back(loop.key, loop.session, prompt)
+            return True
+        except NotIdleError:
+            return False
+
+    if not _wait(loop, ports, try_send, idle_timeout):
+        return _stopped_or(loop, "the session never got idle to take the review")
+    if not _wait(loop, ports, lambda: ports.job(loop.key).state == "answered", answer_timeout):
+        return _stopped_or(loop, "no answer from the session in time")
+    job = ports.job(loop.key)
+    text = ports.response(job)
+    entry["answers"] = job.answers
+    entry["head_after"] = ports.head(loop.workdir)
+    _save(loop)
+    if asks_billy(text):
+        return "the session needs your decision (NEEDS FROM BILLY)"
+    if job.answers and all(a["verdict"] == "wrong" for a in job.answers):
+        return "the session rejected every finding; nothing to fix"
+    if entry["head_after"] == job.head:
+        return "the session made no new commits this round"
+    return None
+
+
+def _stopped_or(loop: Loop, why: str) -> str:
+    return "stopped by you" if loop.stop_requested else why
+
+
+# -- the real world ---------------------------------------------------------------
+
+
+class LivePorts:
+    """The ports wired to the real review job, tmux hand-back and git."""
+
+    def __init__(
+        self, hand_back, folder: str | None = None, reviewer: str = review.DEFAULT_REVIEWER
+    ):
+        self._hand_back = hand_back
+        self._folder = folder
+        self._reviewer = reviewer
+
+    def start_review(self, key, workdir, note, scope):
+        end = time.monotonic() + 600
+        while True:  # another review (one at a time, server-wide) may be finishing
+            try:
+                return review.start(
+                    key, workdir, None, note, self._reviewer, scope, folder=self._folder
+                )
+            except review.ReviewError as e:
+                if "one at a time" not in str(e) or time.monotonic() > end:
+                    raise
+                time.sleep(POLL_SECONDS)
+
+    def job(self, key):
+        return review.get(key)
+
+    def hand_back(self, key, session, prompt):
+        self._hand_back(key, session, prompt)
+
+    def response(self, job):
+        try:
+            return Path(job.response_path).read_text() if job.response_path else ""
+        except OSError:
+            return ""
+
+    def head(self, workdir):
+        return review._git(workdir, "rev-parse", "HEAD").strip()
+
+    def sleep(self, seconds):
+        time.sleep(seconds)
+
+    def now(self):
+        return time.monotonic()
+
+
+def start(loop: Loop, ports: Ports, scope: review.Scope) -> Loop:
+    """Begin a loop in a background thread; one per key."""
+    check_limits(loop.max_rounds, loop.cost_limit)
+    with _guard:
+        if running(loop.key):
+            raise LoopError("a review loop is already running here")
+        _loops[loop.key] = loop
+    threading.Thread(
+        target=drive, args=(loop, ports, scope), daemon=True, name=f"review-loop-{loop.key}"
+    ).start()
+    return loop
+
+
+def reset() -> None:
+    """Forget all loops (tests)."""
+    _loops.clear()
