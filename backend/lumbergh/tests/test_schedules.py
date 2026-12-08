@@ -1,5 +1,6 @@
 """What a session scheduled for itself, so a restart can skip it or ask first."""
 
+import json
 import time
 
 import pytest
@@ -26,8 +27,33 @@ def test_a_cron_job_is_recorded_and_deleted_by_id():
         {"cron": "7 * * * *", "prompt": "check the soak"},
         "Scheduled job id abc123",
     )
-    assert schedules.summary("s") == ["recurring cron 7 * * * *: check the soak"]
+    assert schedules.summary("s") == ["recurring check-in (7 * * * *): check the soak"]
     schedules.record_tool("s", "CronDelete", {"id": "abc123"})
+    assert schedules.active("s") == []
+
+
+def test_a_real_cron_create_call_from_claude_code_is_recorded_and_cancelled():
+    # Captured from a kricanovo session on 2026-12-08 (Claude Code 2.1.337): the
+    # tool input, and the structured result lb-hook forwards as JSON text.
+    tool_input = {
+        "cron": "40 21 7 12 *",
+        "prompt": "Check-in: just say hello to Billy. Nothing else.",
+        "recurring": False,
+    }
+    response = json.dumps(
+        {
+            "id": "da61bf67",
+            "humanSchedule": "40 21 7 12 *",
+            "recurring": False,
+            "durable": False,
+            "nextFireAt": 1796701200000,
+        }
+    )
+    schedules.record_tool("s", "CronCreate", tool_input, response)
+    [job] = schedules.active("s")
+    assert job["id"] == "da61bf67"
+    assert job["recurring"] is False
+    schedules.record_tool("s", "CronDelete", {"id": "da61bf67"})
     assert schedules.active("s") == []
 
 
@@ -181,3 +207,53 @@ def test_a_saved_cron_entry_missing_fields_does_not_break_prompts(tmp_path):
     schedules.load(path)
     schedules.on_prompt("s", "x")
     assert len(schedules.active("s")) == 1
+
+
+@pytest.fixture
+def _utc_evening(monkeypatch):
+    """The clock at 2026-12-08 03:30 UTC, read in UTC."""
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    monkeypatch.setattr(schedules.time, "time", lambda: 1796700600.0)
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def _create(tool_input, **result):
+    schedules.record_tool("s", "CronCreate", tool_input, json.dumps({"id": "j1", **result}))
+
+
+@pytest.mark.usefixtures("_utc_evening")
+def test_a_one_shot_check_in_reads_as_a_time_of_day():
+    _create(
+        {"cron": "40 3 8 12 *", "prompt": "say hello", "recurring": False},
+        nextFireAt=1796701200000,  # 03:40 UTC, ten minutes on
+    )
+    assert schedules.summary("s") == ["check-in at 3:40 AM today: say hello"]
+
+
+@pytest.mark.usefixtures("_utc_evening")
+def test_a_check_in_tomorrow_or_later_names_the_day():
+    _create({"cron": "x", "prompt": "a", "recurring": False}, nextFireAt=1796701200000 + 86400000)
+    _create(
+        {"cron": "y", "prompt": "b", "recurring": False}, nextFireAt=1796701200000 + 3 * 86400000
+    )
+    assert schedules.summary("s") == [
+        "check-in at 3:40 AM tomorrow: a",
+        "check-in at 3:40 AM Fri Dec 11: b",
+    ]
+
+
+@pytest.mark.usefixtures("_utc_evening")
+def test_a_recurring_check_in_gives_its_schedule_and_next_time():
+    _create({"cron": "7 * * * *", "prompt": "check the soak"}, nextFireAt=1796701620000)
+    assert schedules.summary("s") == [
+        "recurring check-in (7 * * * *), next 3:47 AM today: check the soak"
+    ]
+
+
+@pytest.mark.usefixtures("_utc_evening")
+def test_without_a_fire_time_the_cron_is_shown():
+    _create({"cron": "40 3 8 12 *", "prompt": "say hello", "recurring": False})
+    assert schedules.summary("s") == ["check-in (40 3 8 12 *): say hello"]

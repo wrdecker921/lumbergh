@@ -77,22 +77,35 @@ def _short(text: object) -> str:
     return " ".join(str(text or "").split())[:PROMPT_CHARS]
 
 
+def _result(response: object) -> dict:
+    """CronCreate's result as a dict: lb-hook sends it as JSON text."""
+    if isinstance(response, dict):
+        return response
+    try:
+        data = json.loads(str(response or ""))
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def _job_id(response: object) -> str | None:
     """CronCreate's job id, from its result (a dict with an id, or text mentioning it)."""
-    if isinstance(response, dict):
-        for key in ("id", "job_id", "jobId"):
-            if response.get(key):
-                return str(response[key])
-        response = json.dumps(response)
-    text = str(response or "")
-    try:
-        data = json.loads(text)
-        if isinstance(data, dict):
-            return _job_id(data) if any(data.get(k) for k in ("id", "job_id", "jobId")) else None
-    except ValueError:
-        pass
-    m = re.search(r"\b(?:id|ID)\b[\s\"':=]{0,6}([A-Za-z0-9_-]{4,})", text)
+    data = _result(response)
+    for key in ("id", "job_id", "jobId"):
+        if data.get(key):
+            return str(data[key])
+    if data:
+        return None
+    m = re.search(r"\b(?:id|ID)\b[\s\"':=]{0,6}([A-Za-z0-9_-]{4,})", str(response or ""))
     return m.group(1) if m else None
+
+
+def _fire_at(response: object) -> float | None:
+    """When the job next fires (epoch seconds), from the result's nextFireAt (ms)."""
+    value = _result(response).get("nextFireAt")
+    if isinstance(value, int | float) and not isinstance(value, bool) and value > 0:
+        return value / 1000
+    return None
 
 
 def record_tool(name: str, tool: str, tool_input: dict, response: object = None) -> bool:
@@ -108,6 +121,7 @@ def record_tool(name: str, tool: str, tool_input: dict, response: object = None)
                 {
                     "kind": "cron",
                     "id": _job_id(response),
+                    "fire_at": _fire_at(response),
                     "cron": _short(tool_input.get("cron")),
                     "recurring": recurring,
                     "prompt": _short(tool_input.get("prompt")),
@@ -178,12 +192,30 @@ def active(name: str) -> list[dict]:
         return [j for j in _entries.get(name, []) if j["expires"] > now]
 
 
+def _when(at: float) -> str:
+    """'9:44 PM today', '9:44 PM tomorrow' or '9:44 PM Fri Dec 11', in local time."""
+    t, now = time.localtime(at), time.localtime(time.time())
+    clock = time.strftime("%I:%M %p", t).lstrip("0")
+    days = (
+        time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 12, 0, 0, 0, 0, -1))
+        - time.mktime((now.tm_year, now.tm_mon, now.tm_mday, 12, 0, 0, 0, 0, -1))
+    ) / 86400
+    day = {0: "today", 1: "tomorrow"}.get(round(days))
+    return f"{clock} {day or time.strftime('%a %b %-d', t)}"
+
+
 def describe(job: dict) -> str:
     if job["kind"] == "loop":
         due = max(0, int((job["expires"] - LOOP_GRACE_SECONDS - time.time()) / 60))
         return f"loop wake-up in ~{due} min: {job.get('reason') or job.get('prompt')}"
-    kind = "recurring" if job.get("recurring") else "one-shot"
-    return f"{kind} cron {job.get('cron')}: {job.get('prompt')}"
+    fire_at = job.get("fire_at")
+    when = _when(fire_at) if isinstance(fire_at, int | float) and fire_at > time.time() else None
+    if job.get("recurring"):
+        nxt = f", next {when}" if when else ""
+        return f"recurring check-in ({job.get('cron')}){nxt}: {job.get('prompt')}"
+    if when:
+        return f"check-in at {when}: {job.get('prompt')}"
+    return f"check-in ({job.get('cron')}): {job.get('prompt')}"
 
 
 def summary(name: str) -> list[str]:
