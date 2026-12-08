@@ -22,6 +22,25 @@ export interface ReviewJob {
   response_path?: string | null
 }
 
+/** A review loop (backend lumbergh.review_loop): review, the session fixes what it
+ * confirms, review again, until ship or a limit. */
+export interface ReviewLoop {
+  session: string
+  max_rounds: number
+  cost_limit: number
+  state: string // running | done | interrupted
+  reason: string | null
+  cost: number
+  rounds: {
+    round: number
+    verdict: string | null
+    cost: number | null
+    findings: { id: string }[]
+    answers?: { id: string; verdict: string }[]
+    path: string | null
+  }[]
+}
+
 const enc = encodeURIComponent
 const base = (name: string) => `${getApiBase()}/sessions/${enc(name)}/review`
 
@@ -33,16 +52,30 @@ const targetLabel = (t: Target) =>
   isFolder(t) ? t.folder.replace(/^\/home\/[^/]+\//, '~/') : t.session
 const statusUrl = (t: Target) =>
   isFolder(t) ? `${getApiBase()}/review/folder?path=${enc(t.folder)}` : base(t.session)
-const startReview = (t: Target, req: object) =>
-  isFolder(t)
+const startReview = (t: Target, { loop, ...req }: StartRequest) => {
+  if (loop) {
+    const { session, ...limits } = loop
+    return isFolder(t)
+      ? call(`${getApiBase()}/review/folder/loop`, { ...req, ...limits, session, path: t.folder })
+      : call(`${base(t.session)}/loop`, { ...req, ...limits })
+  }
+  return isFolder(t)
     ? call(`${getApiBase()}/review/folder`, { ...req, path: t.folder })
     : call(base(t.session), req)
+}
+const stopLoop = (t: Target) =>
+  isFolder(t)
+    ? call(`${getApiBase()}/review/folder/loop/stop`, { path: t.folder })
+    : call(`${base(t.session)}/loop/stop`, {})
 const actOn = (t: Target, what: 'send' | 'dismiss', session?: string) =>
   isFolder(t)
     ? call(`${getApiBase()}/review/folder/${what}`, { path: t.folder, session })
     : call(`${base(t.session)}/${what}`, {})
 
-async function call(url: string, body?: object): Promise<{ job?: ReviewJob; detail?: string }> {
+async function call(
+  url: string,
+  body?: object
+): Promise<{ job?: ReviewJob; loop?: ReviewLoop | null; detail?: string }> {
   let res: Response
   try {
     res = await fetch(url, {
@@ -61,10 +94,14 @@ async function call(url: string, body?: object): Promise<{ job?: ReviewJob; deta
 /** The review of one session: polls while it runs. */
 function useReview(target: Target) {
   const [job, setJob] = useState<ReviewJob | null>(null)
+  const [loop, setLoop] = useState<ReviewLoop | null>(null)
   const refresh = useCallback(
     () =>
       call(statusUrl(target))
-        .then((d) => setJob(d.job ?? null))
+        .then((d) => {
+          setJob(d.job ?? null)
+          setLoop(d.loop ?? null)
+        })
         .catch(() => {}),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [targetLabel(target)]
@@ -72,12 +109,13 @@ function useReview(target: Target) {
   useEffect(() => {
     void refresh()
   }, [refresh])
+  const looping = loop?.state === 'running'
   useEffect(() => {
-    if (job?.state !== 'running' && job?.state !== 'sent') return
+    if (job?.state !== 'running' && job?.state !== 'sent' && !looping) return
     const id = setInterval(refresh, 3000)
     return () => clearInterval(id)
-  }, [job?.state, refresh])
-  return { job, setJob, refresh }
+  }, [job?.state, looping, refresh])
+  return { job, setJob, loop, refresh }
 }
 
 function look(job: ReviewJob | null) {
@@ -134,7 +172,7 @@ function ReviewButton({
   compact: boolean
   selected?: ReviewTarget
 }) {
-  const { job, setJob, refresh } = useReview(target)
+  const { job, setJob, loop, refresh } = useReview(target)
   const [asking, setAsking] = useState(false)
   const [open, setOpen] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -144,10 +182,20 @@ function ReviewButton({
     setError(null)
     const d = await startReview(target, req)
     if (d.detail) setError(d.detail)
+    else if (req.loop) void refresh()
     else setJob(d.job ?? null)
   }
 
-  const { running, ready, label, title } = look(job)
+  const looping = loop?.state === 'running'
+  const plain = look(job)
+  const { running, ready, label, title } = looping
+    ? {
+        running: true,
+        ready: true,
+        label: `Loop: round ${Math.max(1, loop.rounds.length)} of ${loop.max_rounds}…`,
+        title: 'A review loop is running: open it to see the rounds or stop it',
+      }
+    : plain
   const onClick = () => {
     if (ready) setOpen(true)
     else if (!running) setAsking(true)
@@ -160,7 +208,7 @@ function ReviewButton({
           e.stopPropagation()
           onClick()
         }}
-        disabled={running}
+        disabled={running && !looping}
         data-testid="review-changes"
         title={title}
         className={`inline-flex items-center gap-1 rounded text-xs ${
@@ -183,10 +231,19 @@ function ReviewButton({
         />
       )}
       {error && <ErrorToast text={error} onClose={() => setError(null)} />}
-      {open && job && (
+      {open && looping && (
+        <LoopPanel
+          target={target}
+          loop={loop}
+          onClose={() => setOpen(false)}
+          onStopped={() => void refresh()}
+        />
+      )}
+      {open && !looping && job && (
         <ReviewPanel
           target={target}
           job={job}
+          loop={loop}
           onClose={() => setOpen(false)}
           onDone={() => {
             setOpen(false)
@@ -228,6 +285,8 @@ interface StartRequest {
   scope: 'auto' | 'last_n' | 'since'
   n?: number
   commit?: string
+  /** Loop until the reviewer says ship, within these limits; a folder names who fixes. */
+  loop?: { max_rounds: number; cost_limit: number; session?: string }
 }
 
 interface Commit {
@@ -359,6 +418,7 @@ function NoteDialog({
   const [includeWip, setIncludeWip] = useState(true)
   const [onlyPaths, setOnlyPaths] = useState('')
   const [pickedCommit, setCommit] = useState<string | null>(null)
+  const loopOpts = useLoopOptions(isFolder(target))
   const scope: Choice = picked ?? (selected ? 'selected' : info?.lastReviewed ? 'auto' : 'last_n')
   const commit = pickedCommit ?? info?.commits[1]?.sha ?? ''
   const submit = () =>
@@ -371,6 +431,7 @@ function NoteDialog({
       ...(scope === 'last_n' ? { n } : {}),
       ...(scope === 'since' ? { commit } : {}),
       ...(scope === 'selected' && selected ? { commit: selected.rev } : {}),
+      ...loopOpts.request,
     })
   return (
     <Modal onClose={onCancel}>
@@ -426,6 +487,7 @@ function NoteDialog({
           aria-label="Only these paths"
           className="w-full px-2 py-1 rounded bg-bg-sunken border border-border-default text-text-primary text-xs"
         />
+        <LoopOptions {...loopOpts.props} />
         <textarea
           value={note}
           onChange={(e) => setNote(e.target.value)}
@@ -441,11 +503,11 @@ function NoteDialog({
           </button>
           <button
             onClick={submit}
-            disabled={!info}
+            disabled={!info || loopOpts.needsFixer}
             data-testid="review-start"
             className="px-3 py-1.5 rounded bg-accent text-white hover:opacity-90 disabled:opacity-50"
           >
-            Start review
+            {loopOpts.props.on ? 'Start loop' : 'Start review'}
           </button>
         </div>
       </div>
@@ -456,16 +518,19 @@ function NoteDialog({
 function ReviewPanel({
   target,
   job,
+  loop,
   onClose,
   onDone,
 }: {
   target: Target
   job: ReviewJob
+  loop?: ReviewLoop | null
   onClose: () => void
   onDone: () => void
 }) {
   const [problem, setProblem] = useState<string | null>(null)
-  const [sendTo, setSendTo] = useState('')
+  // After a loop the session that was fixing is the natural one to send to.
+  const [sendTo, setSendTo] = useState(loop?.session ?? '')
   const act = async (what: 'send' | 'dismiss') => {
     const d = await actOn(target, what, what === 'send' ? sendTo : undefined)
     if (d.detail) setProblem(d.detail)
@@ -492,6 +557,7 @@ function ReviewPanel({
         </button>
       </div>
       <div className="flex-1 overflow-y-auto px-4 py-3 text-sm" data-testid="review-panel">
+        <LoopSummary loop={loop} />
         {job.state === 'error' ? (
           <p className="text-danger">The review failed: {job.error}</p>
         ) : (
@@ -670,4 +736,204 @@ function SessionPicker({
 function areas(files: string[]): string {
   const tops = [...new Set(files.map((f) => (f.includes('/') ? f.split('/')[0] + '/' : f)))]
   return tops.slice(0, 4).join(' ')
+}
+
+/** The loop choices in the start dialog, and the part of the start request they add. */
+function useLoopOptions(folder: boolean) {
+  const [on, setOn] = useState(false)
+  const [rounds, setRounds] = useState(2)
+  const [costLimit, setCostLimit] = useState(2)
+  const [fixer, setFixer] = useState('')
+  const loop = { max_rounds: rounds, cost_limit: costLimit, ...(folder ? { session: fixer } : {}) }
+  return {
+    props: { on, setOn, rounds, setRounds, costLimit, setCostLimit, folder, fixer, setFixer },
+    request: on ? { loop } : {},
+    needsFixer: on && folder && !fixer,
+  }
+}
+
+/** The loop part of the start dialog: off by default. */
+function LoopOptions(p: {
+  on: boolean
+  setOn: (v: boolean) => void
+  rounds: number
+  setRounds: (v: number) => void
+  costLimit: number
+  setCostLimit: (v: number) => void
+  folder: boolean
+  fixer: string
+  setFixer: (v: string) => void
+}) {
+  const field =
+    'w-16 px-1 py-0.5 rounded bg-bg-sunken border border-border-default text-text-primary'
+  return (
+    <div className="space-y-2">
+      <label className="flex items-center gap-2 text-text-secondary">
+        <input
+          type="checkbox"
+          checked={p.on}
+          onChange={(e) => p.setOn(e.target.checked)}
+          data-testid="review-loop"
+        />
+        Loop until it says ship (Claude fixes what it confirms, then a fresh review)
+      </label>
+      {p.on && (
+        <div className="ml-6 space-y-1 text-xs text-text-secondary">
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="flex items-center gap-1">
+              Rounds
+              <input
+                type="number"
+                min={1}
+                max={5}
+                value={p.rounds}
+                onChange={(e) => p.setRounds(Number(e.target.value))}
+                aria-label="Rounds"
+                className={field}
+              />
+            </label>
+            <label className="flex items-center gap-1">
+              Cost limit $
+              <input
+                type="number"
+                min={0.1}
+                max={20}
+                step={0.5}
+                value={p.costLimit}
+                onChange={(e) => p.setCostLimit(Number(e.target.value))}
+                aria-label="Cost limit"
+                className={field}
+              />
+            </label>
+            {p.folder && <FixerPicker value={p.fixer} onChange={p.setFixer} />}
+          </div>
+          <p className="text-text-tertiary">
+            The limit counts the reviewer runs only, at the list price Claude reports (plan usage on
+            Max, not money charged); Claude's own fixing turns are not counted. Never pushes or
+            ships. Stops early on NEEDS FROM BILLY, no new commits, or no answer.
+          </p>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function FixerPicker({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const [names, setNames] = useState<string[]>([])
+  useEffect(() => {
+    fetch(`${getApiBase()}/sessions`)
+      .then((r) => r.json())
+      .then((d) =>
+        setNames(
+          (d.sessions ?? [])
+            .filter((x: { alive?: boolean }) => x.alive)
+            .map((x: { name: string }) => x.name)
+        )
+      )
+      .catch(() => setNames([]))
+  }, [])
+  return (
+    <select
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      aria-label="Session that fixes"
+      className="px-1 py-0.5 rounded bg-bg-sunken border border-border-default text-text-primary"
+    >
+      <option value="">Which session fixes?</option>
+      {names.map((n) => (
+        <option key={n} value={n}>
+          {n}
+        </option>
+      ))}
+    </select>
+  )
+}
+
+/** Why a finished loop ended, and its rounds, above the last review. */
+function LoopSummary({ loop }: { loop?: ReviewLoop | null }) {
+  if (!loop?.reason) return null
+  return (
+    <div
+      className="mb-3 rounded border border-border-default p-2 text-xs"
+      data-testid="review-loop-summary"
+    >
+      <p className="text-text-primary">Review loop ended: {loop.reason}</p>
+      <LoopTrail loop={loop} />
+    </div>
+  )
+}
+
+function LoopTrail({ loop }: { loop: ReviewLoop }) {
+  return (
+    <>
+      <ol className="mt-1 space-y-0.5 text-text-secondary">
+        {loop.rounds.map((r) => {
+          const confirmed = (r.answers ?? []).filter((a) => a.verdict === 'confirmed').length
+          return (
+            <li key={r.round}>
+              Round {r.round}: {r.verdict ?? 'no verdict'}, {r.findings.length} finding
+              {r.findings.length === 1 ? '' : 's'}
+              {r.answers ? `, ${confirmed} confirmed by the session` : ''}
+              {r.cost != null ? ` · ~$${r.cost.toFixed(2)}` : ''}
+            </li>
+          )
+        })}
+      </ol>
+      <p className="mt-1 text-text-tertiary">
+        Reviewer cost ~${loop.cost.toFixed(2)} of ${loop.cost_limit.toFixed(2)} · fixes go to{' '}
+        {loop.session}
+      </p>
+    </>
+  )
+}
+
+/** A running loop: its rounds so far, and Stop. */
+function LoopPanel({
+  target,
+  loop,
+  onClose,
+  onStopped,
+}: {
+  target: Target
+  loop: ReviewLoop
+  onClose: () => void
+  onStopped: () => void
+}) {
+  const [stopping, setStopping] = useState(false)
+  return (
+    <Modal onClose={onClose}>
+      <div className="p-4 space-y-2 text-sm" data-testid="review-loop-panel">
+        <h2 className="font-semibold text-text-primary">
+          Review loop on {targetLabel(target)}: round {Math.max(1, loop.rounds.length)} of{' '}
+          {loop.max_rounds}
+        </h2>
+        <div className="text-xs">
+          <LoopTrail loop={loop} />
+        </div>
+        <p className="text-xs text-text-tertiary">
+          Each review shows in the Review panel when the loop ends. Stop ends it at the next check
+          (a review already running finishes first).
+        </p>
+        <div className="flex justify-end gap-2">
+          <button
+            onClick={onClose}
+            className="px-3 py-1.5 rounded bg-control-bg hover:bg-control-bg-hover"
+          >
+            Close
+          </button>
+          <button
+            onClick={async () => {
+              setStopping(true)
+              await stopLoop(target)
+              onStopped()
+            }}
+            disabled={stopping}
+            className="px-3 py-1.5 rounded bg-danger text-white hover:opacity-90 disabled:opacity-50"
+          >
+            {stopping ? 'Stopping…' : 'Stop loop'}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  )
 }
