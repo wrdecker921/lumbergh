@@ -513,8 +513,13 @@ def build_bundle(
 
     parts = _lead_parts(cut, paths)
     parts += [
-        "## What was asked / what it says it did",
-        (goal or "(no summary available)").strip(),
+        "## What was asked",
+        (
+            goal
+            or "Judge the change against its commit messages (below) and the user's note. "
+            "The session's own latest message is deliberately not used: it is often about "
+            "something else."
+        ).strip(),
     ]
     if note:
         parts += ["## Note from the user", note.strip()]

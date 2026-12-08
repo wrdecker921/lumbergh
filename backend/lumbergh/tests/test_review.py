@@ -897,6 +897,18 @@ def test_a_too_big_change_fills_code_config_and_tests_before_docs_and_data():
     ] == [0, 0, 1, 2, 3]
 
 
+def test_the_goal_is_never_the_sessions_latest_reply(client, monkeypatch):
+    # kricanovo's review was told "what was asked" = an unrelated household to-do list.
+    seen = []
+    monkeypatch.setattr(
+        review, "run_reviewer", lambda _r, _w, p: seen.append(p) or ("ok", None, [])
+    )
+    monkeypatch.setattr(review_router, "last_reply", None, raising=False)
+    assert client.post("/api/sessions/s/review", json={}).status_code == 200
+    _wait("s")
+    assert "Judge the change against its commit messages" in seen[0]
+
+
 def test_docs_cannot_crowd_out_config_in_a_too_big_change(repo, monkeypatch):
     # chapparal: generated markdown filled the budget and pushed pyproject.toml out.
     (repo / "digest.md").write_text("d\n" * 200)

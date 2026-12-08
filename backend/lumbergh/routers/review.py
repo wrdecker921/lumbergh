@@ -7,7 +7,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from lumbergh import agent_restart, last_reply, review, review_checks
+from lumbergh import agent_restart, review, review_checks
 from lumbergh.idle_detector import SessionState
 from lumbergh.idle_monitor import idle_monitor, tmux_ref
 from lumbergh.routers.sessions import get_session_workdir
@@ -57,7 +57,9 @@ class StartBody(BaseModel):
 def start_review(name: str, body: StartBody | None = None):
     body = body or StartBody()
     workdir = get_session_workdir(name)
-    goal, _ = last_reply.get(name)
+    # The goal comes from the commit messages, never the session's latest reply, which is
+    # often about something unrelated (kricanovo's review got a household to-do list).
+    goal = None
     try:
         job = review.start(
             name,
