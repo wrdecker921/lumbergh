@@ -307,18 +307,30 @@ class LivePorts:
     """The ports wired to the real review job, tmux hand-back and git."""
 
     def __init__(
-        self, hand_back, folder: str | None = None, reviewer: str = review.DEFAULT_REVIEWER
+        self,
+        hand_back,
+        folder: str | None = None,
+        reviewer: str = review.DEFAULT_REVIEWER,
+        owner: str | None = None,
     ):
         self._hand_back = hand_back
         self._folder = folder
         self._reviewer = reviewer
+        self._owner = owner
 
     def start_review(self, key, workdir, note, scope):
         end = time.monotonic() + 600
         while True:  # another review (one at a time, server-wide) may be finishing
             try:
                 return review.start(
-                    key, workdir, None, note, self._reviewer, scope, folder=self._folder
+                    key,
+                    workdir,
+                    None,
+                    note,
+                    self._reviewer,
+                    scope,
+                    folder=self._folder,
+                    owner=self._owner,
                 )
             except review.ReviewError as e:
                 if "one at a time" not in str(e) or time.monotonic() > end:

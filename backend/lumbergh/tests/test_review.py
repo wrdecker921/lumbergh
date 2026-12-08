@@ -994,3 +994,83 @@ def test_loop_limits_are_checked(client):
     assert r.status_code == 400
     r = client.post("/api/sessions/s/review/loop", json={"cost_limit": 0})
     assert r.status_code == 400
+
+
+# -- a session's worktrees, reviewed from the session's own row ------------------------
+
+
+@pytest.fixture
+def worktree(repo, tmp_path):
+    """A hand-made worktree of the repo on its own branch, one commit ahead of main."""
+    wt = tmp_path / "proj-wt" / "stretch"
+    _git(repo, "worktree", "add", "-q", "-b", "chore/stretch", str(wt), "main")
+    _commit(wt, "b.py", "y = 1\n", "stretch it")
+    return wt
+
+
+def test_the_session_status_offers_its_repos_worktrees_without_a_session(
+    client, repo, worktree, monkeypatch, tmp_path
+):
+    other = tmp_path / "proj-wt" / "owned"
+    _git(repo, "worktree", "add", "-q", "-b", "owned", str(other), "main")
+    monkeypatch.setattr(
+        review_router,
+        "get_stored_sessions",
+        lambda: {"s": {"workdir": str(repo)}, "w": {"workdir": str(other)}},
+    )
+    # A detached checkout (e.g. a staging deploy) is nobody's work in progress.
+    detached = tmp_path / "proj-wt" / "staging"
+    _git(repo, "worktree", "add", "-q", "--detach", str(detached), "main")
+    status = client.get("/api/sessions/s/review").json()
+    assert status["worktrees"] == [{"path": str(worktree), "branch": "chore/stretch"}]
+
+
+def test_a_worktree_review_started_from_a_session_row_shows_on_that_row(
+    client, worktree, monkeypatch
+):
+    monkeypatch.setattr(review, "run_reviewer", lambda *_a: ("## Verdict\n**ship**", 0.1, ["x"]))
+    monkeypatch.setattr(review_router.Path, "home", staticmethod(lambda: worktree.parent.parent))
+    r = client.post("/api/review/folder", json={"path": str(worktree), "owner": "s"})
+    assert r.status_code == 200, r.text
+    key = review.folder_key(str(worktree))
+    _wait(key)
+    status = client.get("/api/sessions/s/review").json()
+    assert status["folder"] == str(worktree)
+    assert status["job"]["owner"] == "s"
+    assert status["job"]["base"]  # the branch's own commits: since it left main
+    assert (
+        "stretch it"
+        in subprocess.run(
+            ["git", "-C", str(worktree), "log", "--format=%s", f"{status['job']['base']}..HEAD"],
+            capture_output=True,
+            text=True,
+        ).stdout
+    )
+    # Another session's row does not show it.
+    assert client.get("/api/sessions/t/review").json().get("folder") is None
+
+
+def test_the_sessions_own_newer_review_wins_over_an_older_worktree_review(
+    client, worktree, monkeypatch
+):
+    monkeypatch.setattr(review, "run_reviewer", lambda *_a: ("## Verdict\n**ship**", 0.1, ["x"]))
+    monkeypatch.setattr(review_router.Path, "home", staticmethod(lambda: worktree.parent.parent))
+    client.post("/api/review/folder", json={"path": str(worktree), "owner": "s"})
+    _wait(review.folder_key(str(worktree)))
+    assert client.post("/api/sessions/s/review", json={}).status_code == 200
+    _wait("s")
+    status = client.get("/api/sessions/s/review").json()
+    assert status["folder"] is None
+    assert status["job"]["owner"] is None
+
+
+@pytest.mark.usefixtures("loops")
+def test_a_worktree_loop_shows_on_the_fixing_sessions_row(client, worktree, monkeypatch):
+    monkeypatch.setattr(review, "run_reviewer", lambda *_a: ("## Verdict\n**ship**", 0.1, ["x"]))
+    monkeypatch.setattr(review_router.Path, "home", staticmethod(lambda: worktree.parent.parent))
+    r = client.post("/api/review/folder/loop", json={"path": str(worktree), "session": "s"})
+    assert r.status_code == 200, r.text
+    _wait_loop(review.folder_key(str(worktree)))
+    status = client.get("/api/sessions/s/review").json()
+    assert status["folder"] == str(worktree)
+    assert status["loop"]["reason"] == "reviewer says ship after 1 round"

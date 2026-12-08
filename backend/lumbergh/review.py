@@ -173,6 +173,9 @@ class Job:
     # A folder review (no session of its own) names the session it was handed to.
     sent_to: str | None = None
     folder: str | None = None
+    # A worktree review started from a session's row: that session reviews it, gets it
+    # back, and shows it on its row.
+    owner: str | None = None
     # Files left out of the review because the change was too big (see Bundle.cut).
     cut_files: list[str] = field(default_factory=list)
     paths: list[str] = field(default_factory=list)
@@ -814,6 +817,7 @@ def start(
     scope: Scope | None = None,
     run_checks: bool = True,
     folder: str | None = None,
+    owner: str | None = None,
 ) -> Job:
     """Begin a review in a background thread; raises ReviewError if it can't start.
     ``folder`` marks a folder review (no session of its own); it is part of the job from
@@ -841,6 +845,7 @@ def start(
         paths=list(scope.paths) if scope else [],
         run_checks=run_checks,
         folder=folder,
+        owner=owner,
     )
     _jobs[name] = job
     _persist(name, job)  # a restart mid-review then shows it as interrupted, not gone
@@ -933,6 +938,41 @@ def folder_key(path: str) -> str:
 
     resolved = str(Path(path).resolve())
     return "folder-" + hashlib.sha1(resolved.encode(), usedforsecurity=False).hexdigest()[:12]
+
+
+def worktrees(workdir: str) -> list[dict]:
+    """The repo's other git worktrees on a branch (not ``workdir`` itself)."""
+    try:
+        out = _git(workdir, "worktree", "list", "--porcelain")
+    except ReviewError:
+        return []
+    here = str(Path(workdir).resolve())
+    found, path, branch = [], None, None
+    for line in [*out.splitlines(), ""]:
+        if line.startswith("worktree "):
+            path, branch = line[len("worktree ") :], None
+        elif line.startswith("branch "):
+            branch = line[len("branch ") :].removeprefix("refs/heads/")
+        elif not line and path:
+            # Only branches: a detached checkout (a staging deploy) is nobody's work.
+            if branch and str(Path(path).resolve()) != here and Path(path).is_dir():
+                found.append({"path": path, "branch": branch})
+            path = None
+    return found
+
+
+def owned(session: str) -> tuple[str, Job] | None:
+    """The newest worktree review started from ``session``'s row, if any."""
+    best = None
+    try:
+        files = list((CONFIG_DIR / "reviews" / "jobs").glob("folder-*.json"))
+    except OSError:
+        return None
+    for f in files:
+        job = get(f.stem)
+        if job and job.owner == session and (best is None or job.started_at > best[1].started_at):
+            best = (f.stem, job)
+    return best
 
 
 def _sent_to(session: str) -> list[tuple[str, Job]]:

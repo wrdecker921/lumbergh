@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from lumbergh import agent_restart, review, review_checks, review_loop
 from lumbergh.idle_detector import SessionState
 from lumbergh.idle_monitor import idle_monitor, tmux_ref
-from lumbergh.routers.sessions import get_session_workdir
+from lumbergh.routers.sessions import get_session_workdir, get_stored_sessions
 from lumbergh.tmux_pty import send_text
 
 router = APIRouter(prefix="/api", tags=["review"])
@@ -19,23 +19,39 @@ router = APIRouter(prefix="/api", tags=["review"])
 @router.get("/sessions/{name}/review")
 def review_status(name: str):
     try:
-        commits = review.recent_commits(str(get_session_workdir(name)))
-    except (HTTPException, review.ReviewError):
-        commits = []
-    try:
-        checks = [c.label for c in review_checks.detect(str(get_session_workdir(name)))]
+        workdir = str(get_session_workdir(name))
     except HTTPException:
-        checks = []
+        workdir = None
+    commits = review.recent_commits(workdir) if workdir else []
+    checks = [c.label for c in review_checks.detect(workdir)] if workdir else []
+    # What this row shows: the session's own review, or a newer one of a worktree that was
+    # started from this row (the session built it there, so it gets the review).
+    key, job, folder = name, review.get(name), None
+    mine = review.owned(name)
+    if mine and (job is None or mine[1].started_at > job.started_at):
+        key, job = mine
+        folder = job.folder
     return {
         "checks": checks,
         "recentCommits": commits,
-        "job": review.as_dict(review.get(name)),
+        "job": review.as_dict(job),
+        "folder": folder,
         "busy": review.busy(),
         "reviewers": {k: v["label"] for k, v in review.reviewers().items()},
         "default": review.DEFAULT_REVIEWER,
         "lastReviewed": review.last_reviewed(name),
-        "loop": review_loop.as_dict(review_loop.get(name)),
+        "loop": review_loop.as_dict(review_loop.get(key)),
+        "worktrees": _unowned_worktrees(workdir) if workdir else [],
     }
+
+
+def _unowned_worktrees(workdir: str) -> list[dict]:
+    """The repo's other worktrees that no session works in (those have their own row)."""
+    taken = set()
+    for s in get_stored_sessions().values():
+        if s.get("workdir"):
+            taken.add(str(Path(s["workdir"]).expanduser().resolve()))
+    return [w for w in review.worktrees(workdir) if str(Path(w["path"]).resolve()) not in taken]
 
 
 class StartBody(BaseModel):
@@ -186,6 +202,8 @@ def _scope(body: StartBody) -> review.Scope:
 
 class FolderStartBody(StartBody):
     path: str
+    # Started from this session's row: it is the one that built the change there.
+    owner: str | None = Field(default=None, max_length=200)
 
 
 @router.post("/review/folder")
@@ -203,6 +221,7 @@ def start_folder_review(body: FolderStartBody):
             _scope(body),
             run_checks=body.run_checks,
             folder=folder,
+            owner=body.owner,
         )
     except review.ReviewError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
@@ -258,7 +277,10 @@ def _start_loop(key: str, workdir: str, session: str, body: LoopBody, folder: st
         cost_limit=body.cost_limit,
     )
     ports = review_loop.LivePorts(
-        _loop_hand_back, folder=folder, reviewer=body.reviewer or review.DEFAULT_REVIEWER
+        _loop_hand_back,
+        folder=folder,
+        reviewer=body.reviewer or review.DEFAULT_REVIEWER,
+        owner=session if folder else None,  # the fixing session's row shows the loop
     )
     try:
         review_loop.start(loop, ports, _scope(body))

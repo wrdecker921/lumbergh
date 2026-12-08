@@ -20,6 +20,9 @@ export interface ReviewJob {
   answers?: { id: string; verdict: string; evidence: string }[]
   feedback?: string | null
   response_path?: string | null
+  /** A worktree review started from a session's row: that session. */
+  owner?: string | null
+  folder?: string | null
 }
 
 /** A review loop (backend lumbergh.review_loop): review, the session fixes what it
@@ -52,7 +55,7 @@ const targetLabel = (t: Target) =>
   isFolder(t) ? t.folder.replace(/^\/home\/[^/]+\//, '~/') : t.session
 const statusUrl = (t: Target) =>
   isFolder(t) ? `${getApiBase()}/review/folder?path=${enc(t.folder)}` : base(t.session)
-const startReview = (t: Target, { loop, ...req }: StartRequest) => {
+const startReview = (t: Target, { loop, where: _where, ...req }: StartRequest) => {
   if (loop) {
     const { session, ...limits } = loop
     return isFolder(t)
@@ -75,7 +78,13 @@ const actOn = (t: Target, what: 'send' | 'dismiss', session?: string) =>
 async function call(
   url: string,
   body?: object
-): Promise<{ job?: ReviewJob; loop?: ReviewLoop | null; detail?: string }> {
+): Promise<{
+  job?: ReviewJob
+  loop?: ReviewLoop | null
+  folder?: string | null
+  worktrees?: Worktree[]
+  detail?: string
+}> {
   let res: Response
   try {
     res = await fetch(url, {
@@ -91,16 +100,27 @@ async function call(
   return data
 }
 
+/** Another worktree of a session's repo, with no session of its own. */
+export interface Worktree {
+  path: string
+  branch: string | null
+}
+
 /** The review of one session: polls while it runs. */
 function useReview(target: Target) {
   const [job, setJob] = useState<ReviewJob | null>(null)
   const [loop, setLoop] = useState<ReviewLoop | null>(null)
+  // A session's row can be showing a review of one of its worktrees (folder).
+  const [folder, setFolder] = useState<string | null>(null)
+  const [worktrees, setWorktrees] = useState<Worktree[]>([])
   const refresh = useCallback(
     () =>
       call(statusUrl(target))
         .then((d) => {
           setJob(d.job ?? null)
           setLoop(d.loop ?? null)
+          setFolder(d.folder ?? null)
+          setWorktrees(d.worktrees ?? [])
         })
         .catch(() => {}),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -115,7 +135,27 @@ function useReview(target: Target) {
     const id = setInterval(refresh, 3000)
     return () => clearInterval(id)
   }, [job?.state, looping, refresh])
-  return { job, setJob, loop, refresh }
+  return { job, loop, folder, worktrees, refresh }
+}
+
+function loopLook(loop: ReviewLoop) {
+  return {
+    running: true,
+    ready: true,
+    label: `Loop: round ${Math.max(1, loop.rounds.length)} of ${loop.max_rounds}…`,
+    title: 'A review loop is running: open it to see the rounds or stop it',
+  }
+}
+
+/** Start what the dialog asked for. A worktree picked on a session's row is reviewed as
+ * that folder, owned by the session, which also does any fixing. */
+function startFrom(target: Target, req: StartRequest) {
+  if (!req.where || isFolder(target)) return startReview(target, req)
+  const session = target.session
+  return startReview(
+    { folder: req.where },
+    { ...req, owner: session, loop: req.loop && { ...req.loop, session } }
+  )
 }
 
 function look(job: ReviewJob | null) {
@@ -172,7 +212,9 @@ function ReviewButton({
   compact: boolean
   selected?: ReviewTarget
 }) {
-  const { job, setJob, loop, refresh } = useReview(target)
+  const { job, loop, folder, worktrees, refresh } = useReview(target)
+  // The review this row shows may be of one of the session's worktrees.
+  const active: Target = folder ? { folder } : target
   const [asking, setAsking] = useState(false)
   const [open, setOpen] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -180,22 +222,13 @@ function ReviewButton({
   const start = async (req: StartRequest) => {
     setAsking(false)
     setError(null)
-    const d = await startReview(target, req)
+    const d = await startFrom(target, req)
     if (d.detail) setError(d.detail)
-    else if (req.loop) void refresh()
-    else setJob(d.job ?? null)
+    else void refresh()
   }
 
   const looping = loop?.state === 'running'
-  const plain = look(job)
-  const { running, ready, label, title } = looping
-    ? {
-        running: true,
-        ready: true,
-        label: `Loop: round ${Math.max(1, loop.rounds.length)} of ${loop.max_rounds}…`,
-        title: 'A review loop is running: open it to see the rounds or stop it',
-      }
-    : plain
+  const { running, ready, label, title } = looping ? loopLook(loop) : look(job)
   const onClick = () => {
     if (ready) setOpen(true)
     else if (!running) setAsking(true)
@@ -228,30 +261,53 @@ function ReviewButton({
           onStart={start}
           target={target}
           selected={selected}
+          worktrees={worktrees}
         />
       )}
       {error && <ErrorToast text={error} onClose={() => setError(null)} />}
-      {open && looping && (
-        <LoopPanel
-          target={target}
-          loop={loop}
-          onClose={() => setOpen(false)}
-          onStopped={() => void refresh()}
-        />
-      )}
-      {open && !looping && job && (
-        <ReviewPanel
-          target={target}
+      {open && (
+        <OpenReview
+          target={active}
           job={job}
           loop={loop}
           onClose={() => setOpen(false)}
-          onDone={() => {
-            setOpen(false)
-            void refresh()
-          }}
+          refresh={refresh}
         />
       )}
     </>
+  )
+}
+
+/** What the button opens: a running loop's trail, or the review itself. */
+function OpenReview({
+  target,
+  job,
+  loop,
+  onClose,
+  refresh,
+}: {
+  target: Target
+  job: ReviewJob | null
+  loop: ReviewLoop | null
+  onClose: () => void
+  refresh: () => Promise<void>
+}) {
+  if (loop?.state === 'running')
+    return (
+      <LoopPanel target={target} loop={loop} onClose={onClose} onStopped={() => void refresh()} />
+    )
+  if (!job) return null
+  return (
+    <ReviewPanel
+      target={target}
+      job={job}
+      loop={loop}
+      onClose={onClose}
+      onDone={() => {
+        onClose()
+        void refresh()
+      }}
+    />
   )
 }
 
@@ -287,6 +343,9 @@ interface StartRequest {
   commit?: string
   /** Loop until the reviewer says ship, within these limits; a folder names who fixes. */
   loop?: { max_rounds: number; cost_limit: number; session?: string }
+  /** From a session's row: review this worktree of its repo instead of its own folder. */
+  where?: string
+  owner?: string
 }
 
 interface Commit {
@@ -320,6 +379,7 @@ function useScopeInfo(target: Target) {
 }
 
 function ScopePicker({
+  branchWork,
   selected,
   info,
   scope,
@@ -329,6 +389,8 @@ function ScopePicker({
   commit,
   setCommit,
 }: {
+  /** A worktree: offer (and default to) its branch's own commits. */
+  branchWork: boolean
   selected?: ReviewTarget
   info: { commits: Commit[]; lastReviewed: string | null; checks: string[] }
   scope: Choice
@@ -353,6 +415,7 @@ function ScopePicker({
     <fieldset className="space-y-1.5 text-text-secondary" data-testid="review-scope">
       {selected && radio('selected', selected.label)}
       {info.lastReviewed && radio('auto', 'Since the last review')}
+      {!info.lastReviewed && branchWork && radio('auto', "The branch's own commits")}
       {radio(
         'last_n',
         <span className="flex items-center gap-1">
@@ -399,18 +462,38 @@ function ScopePicker({
 
 type Choice = StartRequest['scope'] | 'selected'
 
+function defaultScope(
+  selected: ReviewTarget | undefined,
+  lastReviewed: string | null | undefined,
+  worktree: boolean
+): Choice {
+  if (selected) return 'selected'
+  // "auto": since the last review, else the branch's own work (backend choose_base).
+  return lastReviewed || worktree ? 'auto' : 'last_n'
+}
+
+function scopeRequest(scope: Choice, n: number, commit: string, selected?: ReviewTarget) {
+  if (scope === 'selected') return { scope: 'since' as const, commit: selected?.rev }
+  if (scope === 'last_n') return { scope, n }
+  if (scope === 'since') return { scope, commit }
+  return { scope }
+}
+
 function NoteDialog({
   target,
   onCancel,
   onStart,
   selected,
+  worktrees = [],
 }: {
   target: Target
   onCancel: () => void
   onStart: (req: StartRequest) => void
   selected?: ReviewTarget
+  worktrees?: Worktree[]
 }) {
-  const info = useScopeInfo(target)
+  const [where, setWhere] = useState('')
+  const info = useScopeInfo(where ? { folder: where } : target)
   const [note, setNote] = useState('')
   const [picked, setScope] = useState<Choice | null>(null)
   const [n, setN] = useState(5)
@@ -419,7 +502,7 @@ function NoteDialog({
   const [onlyPaths, setOnlyPaths] = useState('')
   const [pickedCommit, setCommit] = useState<string | null>(null)
   const loopOpts = useLoopOptions(isFolder(target))
-  const scope: Choice = picked ?? (selected ? 'selected' : info?.lastReviewed ? 'auto' : 'last_n')
+  const scope: Choice = picked ?? defaultScope(selected, info?.lastReviewed, Boolean(where))
   const commit = pickedCommit ?? info?.commits[1]?.sha ?? ''
   const submit = () =>
     onStart({
@@ -427,22 +510,22 @@ function NoteDialog({
       run_checks: runChecks,
       uncommitted: includeWip,
       ...(onlyPaths.trim() ? { paths: onlyPaths.trim().split(/[\s,]+/) } : {}),
-      scope: scope === 'selected' ? 'since' : scope,
-      ...(scope === 'last_n' ? { n } : {}),
-      ...(scope === 'since' ? { commit } : {}),
-      ...(scope === 'selected' && selected ? { commit: selected.rev } : {}),
+      ...scopeRequest(scope, n, commit, selected),
       ...loopOpts.request,
+      ...(where ? { where } : {}),
     })
   return (
     <Modal onClose={onCancel}>
       <div className="p-4 space-y-3 text-sm" data-testid="review-note-dialog">
         <h2 className="font-semibold text-text-primary">Review changes in {targetLabel(target)}</h2>
+        <WherePicker target={target} worktrees={worktrees} where={where} setWhere={setWhere} />
         <p className="text-text-tertiary text-xs">
           A fresh Claude (it has not seen this session's conversation) reads the changes and answers
           in a fixed format. It can read files but not change them.
         </p>
         {info ? (
           <ScopePicker
+            branchWork={Boolean(where)}
             selected={selected}
             info={info}
             scope={scope}
@@ -530,7 +613,7 @@ function ReviewPanel({
 }) {
   const [problem, setProblem] = useState<string | null>(null)
   // After a loop the session that was fixing is the natural one to send to.
-  const [sendTo, setSendTo] = useState(loop?.session ?? '')
+  const [sendTo, setSendTo] = useState(loop?.session ?? job.owner ?? '')
   const act = async (what: 'send' | 'dismiss') => {
     const d = await actOn(target, what, what === 'send' ? sendTo : undefined)
     if (d.detail) setProblem(d.detail)
@@ -935,5 +1018,40 @@ function LoopPanel({
         </div>
       </div>
     </Modal>
+  )
+}
+
+/** On a session's row: review its own folder, or one of its repo's other worktrees that
+ * has no session of its own (the session built it there). */
+function WherePicker({
+  target,
+  worktrees,
+  where,
+  setWhere,
+}: {
+  target: Target
+  worktrees: Worktree[]
+  where: string
+  setWhere: (v: string) => void
+}) {
+  if (isFolder(target) || !worktrees.length) return null
+  return (
+    <label className="flex items-center gap-2 text-text-secondary">
+      What
+      <select
+        value={where}
+        onChange={(e) => setWhere(e.target.value)}
+        aria-label="What to review"
+        className="flex-1 min-w-0 px-2 py-1 rounded bg-bg-sunken border border-border-default text-text-primary"
+      >
+        <option value="">This session's folder</option>
+        {worktrees.map((w) => (
+          <option key={w.path} value={w.path}>
+            {targetLabel({ folder: w.path }).replace(/^~\/projects\//, '')} (
+            {w.branch ?? 'detached'})
+          </option>
+        ))}
+      </select>
+    </label>
   )
 }
