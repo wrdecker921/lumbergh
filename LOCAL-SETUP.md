@@ -316,6 +316,15 @@ treat clicks in the dev UI as real. Not started by the supervisor, not on Tailsc
 Tests note: never enter `with TestClient(app)` on `lumbergh.main.app` — that runs
 the lifespan, which installs the hook into the real `~/.claude/settings.json`.
 
+The dev servers run on their own tmux server (`tmux -L lumbergh-dev`), so they never
+appear in Lumbergh's sidebar or get flagged when restarted. Look at their output with
+`tmux -L lumbergh-dev attach -t lumbergh-dev-api` (or `-t lumbergh-dev-ui`);
+`local/dev-backend status` prints the same hint. The dev backend itself is started with
+TMUX unset so it still watches the default tmux server (your sessions); if it inherited
+the dev socket it would find none of them and recreate one when a page opened it.
+It starts with `uv run --no-sync`, and keeps its own reviews, review config, hook state
+and schedules across restarts (they are not copied over from prod's data).
+
 ## Status line (added 2026-12-04)
 
 `local/statusline` prints one line under each Claude session:
