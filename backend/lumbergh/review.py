@@ -298,6 +298,21 @@ def is_test_file(path: str) -> bool:
     return bool(_TEST_PATH.search(path))
 
 
+_DOC_EXT = (".md", ".rst", ".txt", ".adoc", ".html")
+_DATA_EXT = (".csv", ".tsv", ".jsonl", ".parquet", ".xlsx", ".ndjson", ".log")
+
+
+def fill_rank(path: str) -> int:
+    """Order in which files go into a too-big review: code and config first, then tests,
+    then docs, then data (so generated markdown can't crowd out pyproject.toml)."""
+    low = path.lower()
+    if low.endswith(_DATA_EXT):
+        return 3
+    if low.endswith(_DOC_EXT):
+        return 2
+    return 1 if is_test_file(path) else 0
+
+
 def _fit_diff(diff: str) -> tuple[str, list[str]]:
     """Whole files' diffs, source before tests, up to DIFF_MAX_CHARS; returns the diff
     and the files that did not fit (left out whole, never cut mid-file)."""
@@ -307,9 +322,7 @@ def _fit_diff(diff: str) -> tuple[str, list[str]]:
             continue
         m = re.match(r"diff --git a/(.+?) b/", block)
         blocks.append((m.group(1) if m else "?", block))
-    ordered = [b for b in blocks if not is_test_file(b[0])] + [
-        b for b in blocks if is_test_file(b[0])
-    ]
+    ordered = sorted(blocks, key=lambda b: fill_rank(b[0]))  # stable within a rank
     kept: list[str] = []
     cut: list[str] = []
     size = 0
@@ -433,7 +446,7 @@ def _lead_parts(cut: list[str], paths: list[str]) -> list[str]:
             f"## NOT IN THIS REVIEW: {len(cut)} file(s) did not fit and are left out whole",
             "\n".join(cut),
             "Their changes are not shown below. Do not review them from guesses; list them "
-            "under Not checked. (Source files come first; tests are left out before source.)",
+            "under Not checked. (Code and config go in first, then tests, docs, data.)",
         ]
     if paths:
         parts += ["## Scope", "Only these paths: " + ", ".join(paths)]

@@ -888,3 +888,22 @@ def test_the_shared_fixture_never_runs_real_checks(repo, monkeypatch):
     review.start("s", str(repo), None, None, "claude")
     _wait("s")
     assert "(checks stubbed)" in seen[0]
+
+
+def test_a_too_big_change_fills_code_config_and_tests_before_docs_and_data():
+    assert [
+        review.fill_rank(p)
+        for p in ["a.py", "pyproject.toml", "tests/test_a.py", "README.md", "x.csv"]
+    ] == [0, 0, 1, 2, 3]
+
+
+def test_docs_cannot_crowd_out_config_in_a_too_big_change(repo, monkeypatch):
+    # chapparal: generated markdown filled the budget and pushed pyproject.toml out.
+    (repo / "digest.md").write_text("d\n" * 200)
+    (repo / "pyproject.toml").write_text("[project]\nname = 'x'\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "run")
+    monkeypatch.setattr(review, "DIFF_MAX_CHARS", 400)
+    bundle = review.build_bundle(str(repo), "s", None, None, review.Scope("last_n", n=1))
+    assert bundle.cut == ["digest.md"]
+    assert "+[project]" in bundle.prompt
