@@ -189,3 +189,22 @@ def test_lint_errors_lead_the_results_too(tmp_path):
     ]
     assert "**Failing checks:**" in text
     assert "ruff check (.): chapparal/family.py:640:1: E402" in text
+
+
+def test_a_configured_check_can_opt_into_the_real_home(tmp_path, monkeypatch):
+    repo = tmp_path / "k"
+    _stub(repo / "scripts" / "status.sh", 'echo "HOME=$HOME"')
+    _config(
+        tmp_path,
+        monkeypatch,
+        {
+            str(repo): [
+                {"label": "status", "argv": ["scripts/status.sh"], "real_home": True},
+                {"label": "plain", "argv": ["scripts/status.sh"]},
+            ]
+        },
+    )
+    text, _ = review_checks.run(str(repo))
+    real, temp = [line for line in text.splitlines() if line.startswith("HOME=")]
+    assert real == f"HOME={Path.home()}"
+    assert "lumbergh-review-home-" in temp

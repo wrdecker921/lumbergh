@@ -384,7 +384,10 @@ A repo can add its own checks in `~/.config/lumbergh/review/checks.json`, keyed 
 repo's folder (e.g. anki-card-manager's offline `.venv/bin/ankicards validate`). The
 list is Lumbergh's config, not a file in the repo, so a session working in the repo
 can't add commands for the server to run; commands run as argument lists, never
-through a shell, and the review dialog lists every check before it runs.
+through a shell, and the review dialog lists every check before it runs. An entry may add
+`"real_home": true` when the command only works with the real HOME (kricanovo's read-only
+`scripts/deploy.sh status`, which finds the prod clone under ~/deploy, is the one example):
+use it only for commands confirmed read-only.
 
 After Send to Claude, the session's next finished turn (via the Stop hook) is taken
 as its answer if it starts with lines like "R1: confirmed - <evidence>" (or wrong /

@@ -18,6 +18,9 @@ Lumbergh's config, ``CONFIG_DIR/review/checks.json``, keyed by the repo's folder
     {"/home/me/projects/anki": [{"label": "validate decks",
                                  "argv": [".venv/bin/ankicards", "validate"]}]}
 
+An entry may add "real_home": true when the command needs the real HOME to find
+things (only for commands confirmed read-only).
+
 The list lives in Lumbergh's config, not in the repo, on purpose: a file inside the repo
 naming commands for the server to run is something any session working there could
 edit. Commands run as an argument list (never through a shell), from the repo folder,
@@ -51,6 +54,10 @@ class Check:
     label: str
     cwd: Path
     argv: list[str]
+    # A configured check that only works with the user's real HOME (e.g. kricanovo's
+    # deploy.sh status, which finds the prod clone under ~/deploy). Opt-in per entry, for
+    # commands confirmed read-only; tests and linters always get a throwaway HOME.
+    real_home: bool = False
 
 
 def _candidates(root: Path) -> list[Path]:
@@ -89,7 +96,14 @@ def configured(workdir: str) -> list[Check]:
             if not resolved.is_relative_to(root) or not resolved.exists():
                 continue  # a relative program must exist inside the repo
             argv = [str(resolved), *argv[1:]]
-        checks.append(Check(str(e.get("label") or " ".join(argv[:2])), root, argv))
+        checks.append(
+            Check(
+                str(e.get("label") or " ".join(argv[:2])),
+                root,
+                argv,
+                real_home=e.get("real_home") is True,
+            )
+        )
     return checks
 
 
@@ -220,7 +234,7 @@ def run(workdir: str) -> tuple[str, list[dict]]:
                 r = subprocess.run(
                     c.argv,
                     cwd=c.cwd,
-                    env=_env(home),
+                    env=_env(str(Path.home()) if c.real_home else home),
                     capture_output=True,
                     text=True,
                     errors="replace",
