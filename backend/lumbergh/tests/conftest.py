@@ -2,12 +2,34 @@
 Shared pytest fixtures for Lumbergh backend tests.
 """
 
+import os
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
 import pytest
 from tinydb import TinyDB
+
+# Before anything imports lumbergh: the whole suite gets a throwaway data folder and a
+# private tmux server. CONFIG_DIR is fixed when lumbergh.constants is first imported,
+# so this has to happen here, not in a fixture. Without it a test that stored a
+# session wrote into the real sessions.json (fork3 on the live dashboard), and the
+# tmux integration tests made lbtest-* sessions on the user's own tmux server, which
+# the live backend then tracked. See test_suite_isolation.py.
+_SUITE_DIR = Path(tempfile.mkdtemp(prefix="lumbergh-suite-"))
+os.environ["LUMBERGH_DATA_DIR"] = str(_SUITE_DIR / "data")
+(_SUITE_DIR / "tmux").mkdir()
+os.environ["TMUX_TMPDIR"] = str(_SUITE_DIR / "tmux")
+for _var in ("TMUX", "TMUX_PANE"):  # set inside tmux, and it would win over TMUX_TMPDIR
+    os.environ.pop(_var, None)
+
+
+def pytest_sessionfinish():
+    """Stop the suite's private tmux server (by its own socket path) and drop the folder."""
+    for sock in (_SUITE_DIR / "tmux").glob("tmux-*/*"):
+        subprocess.run(["tmux", "-S", str(sock), "kill-server"], capture_output=True)
+    shutil.rmtree(_SUITE_DIR, ignore_errors=True)
 
 
 @pytest.fixture
