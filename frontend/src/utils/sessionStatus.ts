@@ -18,6 +18,8 @@ export interface SessionBase {
   kind?: 'coordinator' | 'code' | 'research' | 'journal' | null
   /** The pane shows Claude Code's "restart to apply" update notice. */
   updatePending?: boolean
+  /** Work this Claude scheduled for itself (soak check-ins); a restart cancels it. */
+  scheduled?: string[]
 }
 
 /** The name of the running session a worker belongs to, or null if none is on

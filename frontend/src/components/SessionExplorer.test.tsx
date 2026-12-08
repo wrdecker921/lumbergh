@@ -72,3 +72,37 @@ describe('SessionExplorer update marker', () => {
     expect(await screen.findAllByTestId('update-pending')).toHaveLength(1)
   })
 })
+
+describe('SessionExplorer scheduled clock', () => {
+  it('shows a clock on a session that scheduled work for itself', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => ({
+        ok: true,
+        json: async () =>
+          String(url).endsWith('/comms')
+            ? { comms: [] }
+            : {
+                sessions: [
+                  {
+                    name: 'api',
+                    alive: true,
+                    displayName: null,
+                    idleState: 'idle',
+                    scheduled: ['check-in at 9:40 PM today: say hello'],
+                  },
+                  { name: 'web', alive: true, displayName: null, idleState: 'idle', scheduled: [] },
+                ],
+              },
+      }))
+    )
+    render(
+      <MemoryRouter>
+        <SessionExplorer currentSessionName="web" mode="open" onModeChange={() => {}} />
+      </MemoryRouter>
+    )
+    const clocks = await screen.findAllByTestId('scheduled-clock')
+    expect(clocks).toHaveLength(1)
+    expect(clocks[0].getAttribute('title')).toContain('say hello')
+  })
+})

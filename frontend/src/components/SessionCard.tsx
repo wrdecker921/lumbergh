@@ -12,6 +12,7 @@ import {
   MessageCircleQuestion,
 } from 'lucide-react'
 import BabysitToggle from './BabysitToggle'
+import ScheduledClock from './ScheduledClock'
 import SessionCardEditForm from './SessionCardEditForm'
 import SessionCardActions from './SessionCardActions'
 import SessionCardBadges from './SessionCardBadges'
@@ -33,8 +34,6 @@ export interface Session extends SessionBase {
   lastActivityAt?: string | null
   /** A "Review changes" run for this session: running / ready / error / sent / dismissed. */
   reviewState?: string | null
-  /** Work this Claude scheduled for itself (soak check-ins); a restart cancels it. */
-  scheduled?: string[]
   idleStateUpdatedAt?: string | null
   type?: 'direct' | 'worktree' | 'scratch'
   worktreeParentRepo?: string | null
@@ -212,7 +211,10 @@ export default function SessionCard({
             title={status.label}
           />
           <div className="flex-1 min-w-0">
-            <h3 className="font-semibold text-text-primary truncate">{displayTitle}</h3>
+            <h3 className="font-semibold text-text-primary truncate flex items-center gap-1.5">
+              <span className="truncate">{displayTitle}</span>
+              <ScheduledClock jobs={session.scheduled} />
+            </h3>
             {showOriginalName && <p className="text-xs text-text-muted truncate">{session.name}</p>}
           </div>
         </div>

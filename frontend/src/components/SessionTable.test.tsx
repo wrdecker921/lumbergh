@@ -118,7 +118,7 @@ describe('SessionTable branch column', () => {
 
 describe('SessionTable scheduled work', () => {
   it('shows a clock on a session with scheduled work', () => {
-    renderTable([s('soak', { scheduled: ['recurring cron 7 * * * *: check'] }), s('api')])
+    renderTable([s('soak', { scheduled: ['recurring check-in (7 * * * *): check'] }), s('api')])
     expect(screen.getByTestId('scheduled-clock').getAttribute('title')).toContain('check')
     expect(screen.getAllByTestId('scheduled-clock')).toHaveLength(1)
   })

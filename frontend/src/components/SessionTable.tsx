@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { ComponentProps } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ChevronDown, ChevronRight, ChevronUp, Clock } from 'lucide-react'
+import { ChevronDown, ChevronRight, ChevronUp } from 'lucide-react'
+import ScheduledClock from './ScheduledClock'
 import type { Session } from './SessionCard'
 import SessionCard, { SessionCardFooter } from './SessionCard'
 import SessionCardActions from './SessionCardActions'
@@ -256,15 +257,7 @@ function NameCell({ session, nested }: { session: Session; nested: boolean }) {
       <div className={`truncate font-medium text-text-primary ${indent}`} title={title}>
         {nested && <span className="text-text-muted mr-1">└</span>}
         {session.theOne && <span className="text-amber mr-1">★</span>}
-        {(session.scheduled?.length ?? 0) > 0 && (
-          <span
-            className="mr-1 inline-flex align-middle text-text-tertiary"
-            title={`Scheduled (a restart would cancel it):\n${session.scheduled?.join('\n')}`}
-            data-testid="scheduled-clock"
-          >
-            <Clock size={12} />
-          </span>
-        )}
+        <ScheduledClock jobs={session.scheduled} className="mr-1" />
         {title}
       </div>
       <div

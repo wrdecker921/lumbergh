@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { ChevronsLeft, ChevronsRight, MoreHorizontal, Trash2, UserRoundCog } from 'lucide-react'
 import { getApiBase } from '../config'
 import type { SessionBase } from '../utils/sessionStatus'
+import ScheduledClock from './ScheduledClock'
 import {
   explorerStatusText,
   getSessionStatus,
@@ -441,6 +442,7 @@ function ExplorerRowItem({
         {label}
       </span>
       <UpdateMarker pending={s.updatePending} />
+      <ScheduledClock jobs={s.scheduled} size={11} />
       {marks && marks.length > 0 && <CommArrows marks={marks} now={now} />}
       <span className={`shrink-0 text-[11px] tabular-nums group-hover:hidden ${statusTone}`}>
         {text}
