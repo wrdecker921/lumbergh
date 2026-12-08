@@ -20,6 +20,9 @@ MIRROR_TIMEOUT = 0.5
 MAX_STDIN = 1_000_000
 # The reply is cut down again server-side; this only bounds what goes over the wire.
 MAX_REPLY = 4000
+# Claude Code's in-session scheduling tools (Lumbergh keeps a record; see schedules.py).
+SCHEDULING_TOOLS = ("CronCreate", "CronDelete", "ScheduleWakeup")
+PROMPT_PREFIX = 200
 # How much of the end of the transcript to read when Stop carries no last message.
 TRANSCRIPT_TAIL = 256_000
 
@@ -130,6 +133,21 @@ def main():
         body = {"hook_event_name": event}
         if payload.get("notification_type"):
             body["notification_type"] = payload["notification_type"]
+        if event == "PostToolUse" and payload.get("tool_name") in SCHEDULING_TOOLS:
+            # What the session scheduled for itself, so a restart can skip or warn.
+            body["tool_name"] = payload["tool_name"]
+            body["tool_input"] = payload.get("tool_input") or {}
+            response = payload.get("tool_response") or ""
+            if not isinstance(response, str):
+                response = json.dumps(response)  # real JSON, so the job id can be read
+            body["tool_response"] = response[:2000]
+        if event == "UserPromptSubmit" and payload.get("prompt"):
+            # Only the start, to recognise a one-shot job firing; mirrors get it too.
+            body["prompt"] = str(payload["prompt"])[:PROMPT_PREFIX]
+        if event == "SessionStart" and payload.get("source"):
+            # startup/resume = a new Claude process (scheduled jobs are gone);
+            # compact/clear = the same process (they live on).
+            body["source"] = str(payload["source"])[:20]
         if event == "Stop":
             reply = last_reply(payload)
             if reply:

@@ -27,6 +27,7 @@ from lumbergh import (
     last_reply,
     quick_worktree,
     review,
+    schedules,
     session_attention,
     todo_spawn,
     worktrees,
@@ -461,7 +462,7 @@ def get_session_status(name: str) -> dict:
     """Get status info for a session from its data DB."""
     from lumbergh.idle_monitor import idle_monitor
 
-    result = {
+    result: dict = {
         "status": None,
         "statusUpdatedAt": None,
         "idleState": None,
@@ -495,6 +496,7 @@ def get_session_status(name: str) -> dict:
     job = review.get(name)
     result["reviewState"] = job.state if job else None
     live = _live_monitor_state(name)
+    result["scheduled"] = schedules.summary(name)
     if live is not None:
         result["idleState"], result["idleStateUpdatedAt"] = live
     if result["idleState"] is None:
@@ -665,6 +667,7 @@ async def list_sessions():
                 "lastReplyAt": status_info.get("lastReplyAt"),
                 "lastActivityAt": status_info.get("lastActivityAt"),
                 "reviewState": status_info.get("reviewState"),
+                "scheduled": status_info.get("scheduled") or [],
                 "idleState": status_info.get("idleState"),
                 "idleStateUpdatedAt": status_info.get("idleStateUpdatedAt"),
                 "unseen": status_info.get("unseen", False),
@@ -706,6 +709,7 @@ async def list_sessions():
                     "lastReplyAt": status_info.get("lastReplyAt"),
                     "lastActivityAt": status_info.get("lastActivityAt"),
                     "reviewState": status_info.get("reviewState"),
+                    "scheduled": status_info.get("scheduled") or [],
                     "idleState": status_info.get("idleState"),
                     "idleStateUpdatedAt": status_info.get("idleStateUpdatedAt"),
                     "unseen": status_info.get("unseen", False),
@@ -1155,11 +1159,16 @@ def restart_agent_status(name: str):
     if name not in get_live_sessions():
         return {"available": False, "reason": "session is not running"}
     reason = agent_restart.restart_blocker(tmux_ref(name))
-    return {"available": reason is None, "reason": reason}
+    return {
+        "available": reason is None,
+        "reason": reason,
+        # Work this Claude has scheduled for itself; a restart would cancel it.
+        "scheduled": schedules.summary(name),
+    }
 
 
 @router.post("/{name}/restart-agent")
-async def restart_agent(name: str):
+async def restart_agent(name: str, confirm: bool = False):
     """Light restart: /exit the agent, wait for the shell, relaunch with --continue.
 
     Only the agent window is touched (unlike reset). Refuses unless the session is
@@ -1171,6 +1180,12 @@ async def restart_agent(name: str):
 
     if name not in get_live_sessions():
         raise HTTPException(status_code=404, detail=f"Session '{name}' is not running")
+    pending = schedules.summary(name)
+    if pending and not confirm:
+        raise HTTPException(
+            status_code=409,
+            detail="restarting would cancel work this session scheduled: " + "; ".join(pending),
+        )
     if idle_monitor.get_state(name) is not SessionState.IDLE:
         raise HTTPException(
             status_code=409, detail="Only an idle session can be restarted; let it finish first"

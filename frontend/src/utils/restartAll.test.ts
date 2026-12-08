@@ -31,3 +31,16 @@ describe('planRestartAll', () => {
     ])
   })
 })
+
+describe('planRestartAll with scheduled work', () => {
+  it('skips a session that scheduled check-ins for itself and says what', () => {
+    const plan = planRestartAll([s('soak', 'idle'), s('api', 'idle')], {
+      soak: { ...ok, scheduled: ['recurring cron 7 * * * *: check the soak'] },
+      api: ok,
+    })
+    expect(plan.restart).toEqual(['api'])
+    expect(plan.skipped).toEqual([
+      { name: 'soak', why: 'has scheduled work: recurring cron 7 * * * *: check the soak' },
+    ])
+  })
+})

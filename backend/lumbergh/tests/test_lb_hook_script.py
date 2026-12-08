@@ -289,3 +289,44 @@ def test_a_mirror_spelled_differently_from_the_main_url_is_not_posted_twice(home
         server.server_close()
     assert proc.returncode == 0
     assert len(posts) == 1
+
+
+def test_scheduling_tool_calls_and_prompts_are_forwarded(home):
+    body = _capture_post(
+        home,
+        {
+            "hook_event_name": "PostToolUse",
+            "tool_name": "CronCreate",
+            "tool_input": {"cron": "7 * * * *", "prompt": "check"},
+            "tool_response": {"id": "j1"},
+        },
+    )
+    assert body["tool_name"] == "CronCreate"
+    assert body["tool_input"] == {"cron": "7 * * * *", "prompt": "check"}
+    assert "j1" in body["tool_response"]
+    plain = _capture_post(
+        home,
+        {"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}},
+    )
+    assert plain == {"hook_event_name": "PostToolUse"}  # other tools: nothing extra
+    prompt = _capture_post(
+        home, {"hook_event_name": "UserPromptSubmit", "prompt": "check the soak"}
+    )
+    assert prompt == {"hook_event_name": "UserPromptSubmit", "prompt": "check the soak"}
+
+
+def test_a_dict_tool_response_is_sent_as_json_and_prompts_only_as_a_prefix(home):
+    body = _capture_post(
+        home,
+        {
+            "hook_event_name": "PostToolUse",
+            "tool_name": "CronCreate",
+            "tool_input": {},
+            "tool_response": {"id": "j1"},
+        },
+    )
+    assert body["tool_response"] == '{"id": "j1"}'
+    long = _capture_post(home, {"hook_event_name": "UserPromptSubmit", "prompt": "p" * 5000})
+    assert len(long["prompt"]) == 200
+    start = _capture_post(home, {"hook_event_name": "SessionStart", "source": "compact"})
+    assert start == {"hook_event_name": "SessionStart", "source": "compact"}

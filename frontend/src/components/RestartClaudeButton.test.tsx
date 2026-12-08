@@ -49,3 +49,24 @@ describe('Restart Claude', () => {
     expect(screen.queryByTestId('restart-claude')).toBeNull()
   })
 })
+
+describe('Restart Claude with scheduled work', () => {
+  it('names what a restart would cancel and only then restarts', async () => {
+    const fetchMock = stub({
+      available: true,
+      reason: null,
+      scheduled: ['loop wake-up in ~5 min: watch CI'],
+    })
+    const asked: string[] = []
+    vi.stubGlobal('confirm', (m: string) => asked.push(m) > 0)
+    render(<RestartClaudeButton sessionName="soak" onDone={() => {}} />)
+    fireEvent.click(await screen.findByTestId('restart-claude'))
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some((c) => c[1]?.method === 'POST')).toBe(true)
+    )
+    expect(asked[0]).toContain('would CANCEL')
+    expect(asked[0]).toContain('watch CI')
+    const post = fetchMock.mock.calls.find((c) => c[1]?.method === 'POST')!
+    expect(String(post[0])).toMatch(/restart-agent\?confirm=true$/)
+  })
+})

@@ -16,7 +16,11 @@ export default function RestartClaudeButton({
   sessionName: string
   onDone: () => void
 }) {
-  const [status, setStatus] = useState<{ available: boolean; reason: string | null } | null>(null)
+  const [status, setStatus] = useState<{
+    available: boolean
+    reason: string | null
+    scheduled: string[]
+  } | null>(null)
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
@@ -25,7 +29,12 @@ export default function RestartClaudeButton({
     fetch(`${getApiBase()}/sessions/${encodeURIComponent(sessionName)}/restart-agent`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (!cancelled && data) setStatus({ available: !!data.available, reason: data.reason })
+        if (!cancelled && data)
+          setStatus({
+            available: !!data.available,
+            reason: data.reason,
+            scheduled: data.scheduled ?? [],
+          })
       })
       .catch(() => {})
     return () => {
@@ -36,16 +45,25 @@ export default function RestartClaudeButton({
   if (!SHOWN_CONTROLS.restartClaudeButton || !status) return null
 
   const onClick = async () => {
+    const pending = status.scheduled
+    const warning = pending.length
+      ? `\n\nThis session has scheduled work that a restart would CANCEL:\n${pending
+          .map((p) => `  - ${p}`)
+          .join('\n')}\n\nAsk it to schedule them again afterwards if you still want them.`
+      : ''
     if (
       !confirm(
-        'Restart Claude in this session?\n\nIt quits and resumes the same conversation (picks up an installed update). Other windows keep running.'
+        'Restart Claude in this session?\n\nIt quits and resumes the same conversation (picks up an installed update). Other windows keep running.' +
+          warning
       )
     )
       return
     setBusy(true)
     try {
       const res = await fetch(
-        `${getApiBase()}/sessions/${encodeURIComponent(sessionName)}/restart-agent`,
+        `${getApiBase()}/sessions/${encodeURIComponent(sessionName)}/restart-agent${
+          pending.length ? '?confirm=true' : ''
+        }`,
         { method: 'POST' }
       )
       if (!res.ok) {

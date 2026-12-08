@@ -235,6 +235,33 @@ class HookEventBody(BaseModel):
     notification_type: str | None = None
     # On Stop: Claude's last reply, which the dashboard shows as what it worked on.
     last_message: str | None = Field(default=None, max_length=20_000)
+    # On PostToolUse of a scheduling tool (CronCreate, CronDelete, ScheduleWakeup): what
+    # the session scheduled (see lumbergh.schedules). On UserPromptSubmit: the prompt's
+    # start, to notice a one-shot job firing. Not stored beyond that.
+    tool_name: str | None = Field(default=None, max_length=100)
+    tool_input: dict | None = None
+    tool_response: str | None = Field(default=None, max_length=2_000)
+    prompt: str | None = Field(default=None, max_length=2_000)
+    # On SessionStart: startup / resume (a new Claude process) or compact / clear (same).
+    source: str | None = Field(default=None, max_length=20)
+
+
+_SCHEDULING_TOOLS = frozenset({"CronCreate", "CronDelete", "ScheduleWakeup"})
+
+
+def _track_schedules(name: str, body: HookEventBody) -> None:
+    """Keep lumbergh.schedules current from the hook events that touch scheduled work."""
+    from lumbergh import schedules
+
+    event = body.hook_event_name
+    # Scheduled jobs live as long as the Claude process: a new one (startup, resume, or an
+    # older hook that doesn't say) holds none; /compact and /clear keep the same process.
+    if event == "SessionStart" and body.source not in ("compact", "clear"):
+        schedules.clear(name)
+    elif event == "PostToolUse" and body.tool_name in _SCHEDULING_TOOLS:
+        schedules.record_tool(name, body.tool_name, body.tool_input or {}, body.tool_response)
+    elif event == "UserPromptSubmit" and body.prompt:
+        schedules.on_prompt(name, body.prompt)
 
 
 @router.post("/sessions/{name}/hook-event")
@@ -252,6 +279,7 @@ def hook_event(name: str, body: HookEventBody):
         result = hook_state.record(name, body.hook_event_name, body.notification_type)
     if body.hook_event_name == "UserPromptSubmit":
         idle_monitor.note_input(name)
+    _track_schedules(name, body)
     if body.hook_event_name in ("UserPromptSubmit", "Stop"):
         last_reply.touch_activity(name)
     if stop and body.last_message:

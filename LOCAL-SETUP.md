@@ -401,3 +401,21 @@ A folder that is not a session's own (e.g. the dev worktree) can be reviewed fro
 Worktrees panel: each row has a review button. The same review runs in that folder; its
 answer goes to a session you pick in the panel (never guessed), or you copy the review's
 path. Send to Claude refuses a session with no Claude running (a shell window).
+
+## Soak guard: scheduled work survives "Restart all idle" (added 2026-12-07)
+
+A session asked to check back later schedules it with Claude Code's own tools
+(CronCreate, or a /loop's ScheduleWakeup), and those live only in that Claude process:
+any restart cancels them. lb-hook forwards those tool calls (and the first 200 characters of each prompt, to
+notice a one-shot job firing; a hook-mirror, i.e. the local dev sandbox, receives them
+too) and Lumbergh keeps a small record per session
+(`backend/lumbergh/schedules.py`, `~/.config/lumbergh/schedules.json`). The row shows a
+clock with what's scheduled; Restart all idle skips those sessions and says why; Restart
+Claude on one asks first, naming what it would cancel.
+
+Not perfect, by choice: it sees only what a hooked session schedules after the hooks were
+on, not background shells, Monitors or anything typed by hand; a one-shot job is forgotten
+when its prompt comes back or after a week, a recurring one after Claude Code's 30-day
+limit, a loop wake-up a few minutes after it was due unless the loop schedules the next.
+A reboot still cancels everything. The record is cleared when a new Claude process
+starts (SessionStart startup/resume), not on /compact or /clear, which keep the process.

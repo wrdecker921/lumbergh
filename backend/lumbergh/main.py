@@ -93,11 +93,12 @@ async def lifespan(app: FastAPI):  # noqa: ARG001 - required by FastAPI
     else:
         install_session_hook()
 
-    from lumbergh import agent_token, hook_state, session_attention
+    from lumbergh import agent_token, hook_state, schedules, session_attention
 
     agent_token.ensure_token()
     session_attention.load()
     hook_state.load()
+    schedules.load()
 
     # Start background services
     idle_monitor.observe_only = DEV_SANDBOX

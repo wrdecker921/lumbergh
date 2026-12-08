@@ -33,6 +33,8 @@ export interface Session extends SessionBase {
   lastActivityAt?: string | null
   /** A "Review changes" run for this session: running / ready / error / sent / dismissed. */
   reviewState?: string | null
+  /** Work this Claude scheduled for itself (soak check-ins); a restart cancels it. */
+  scheduled?: string[]
   idleStateUpdatedAt?: string | null
   type?: 'direct' | 'worktree' | 'scratch'
   worktreeParentRepo?: string | null
