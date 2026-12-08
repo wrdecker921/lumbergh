@@ -51,8 +51,12 @@ def test_observe_only_never_asks_the_question_llm(monkeypatch):
     assert monitor._question_tasks == set()
 
 
-def test_prod_reports_it_is_not_the_sandbox():
+def test_prod_reports_it_is_not_the_sandbox(monkeypatch):
+    from lumbergh import constants
     from lumbergh.main import app
+
+    # Whatever environment the suite runs in (e.g. under the dev sandbox itself).
+    monkeypatch.setattr(constants, "DEV_SANDBOX", False)
 
     # No `with`: entering the client would run the app's lifespan, which installs the
     # SessionStart hook into the real ~/.claude/settings.json.

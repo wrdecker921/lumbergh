@@ -18,7 +18,12 @@ def babysit(tmp_path, monkeypatch):
     from lumbergh import babysit as mod
 
     reload(mod)
-    return mod
+    yield mod
+    # Put constants (and babysit) back on the real environment, so later tests don't
+    # inherit this throwaway CONFIG_DIR.
+    monkeypatch.undo()
+    reload(constants)
+    reload(mod)
 
 
 def _repo_with_config(tmp_path, body: str):
