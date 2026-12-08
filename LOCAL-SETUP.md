@@ -296,7 +296,7 @@ start and its end, so a list at the end of a long reply still arrives.
 
 ## Dev sandbox backend (added 2026-12-04)
 
-`local/dev-backend start|stop|status` runs the dev worktree's backend next to prod so
+`local/dev-backend start|stop|restart|status` runs the dev worktree's backend next to prod so
 backend changes can be tried at http://localhost:5173 before shipping.
 
 - **start** copies `~/.config/lumbergh` (minus scratch/, shared/, backups, logs) to
@@ -304,6 +304,9 @@ backend changes can be tried at http://localhost:5173 before shipping.
   `127.0.0.1:8421` in tmux session `lumbergh-dev-api` with `LUMBERGH_DEV_SANDBOX=1`,
   and restarts the Vite dev server (`lumbergh-dev-ui`) proxying to it.
 - **stop** kills it and points the dev UI back at prod (`:8420`).
+- **restart** reloads the backend's code only: same data, and the dev UI keeps running.
+  Use it after a backend change. `stop` then `start` restarts Vite twice, and the dev
+  page answers nothing (ERR_EMPTY_RESPONSE) until it is back.
 - The dev UI shows a banner: amber "DEV backend" or red "PROD backend".
 
 Sandbox mode (`constants.DEV_SANDBOX`): refuses to start on prod's data dir; never

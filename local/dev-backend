@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dev-backend start|stop|status — a sandbox Lumbergh backend for trying changes
+# dev-backend start|stop|restart|status — a sandbox Lumbergh backend for trying changes
 # from the dev worktree before shipping them, side by side with prod.
 #
 # start: copies prod's data (~/.config/lumbergh, minus scratch/shared/backups/logs)
@@ -7,6 +7,8 @@
 #        127.0.0.1:$PORT with LUMBERGH_DEV_SANDBOX=1 (no auto-actions on sessions,
 #        see backend/lumbergh/constants.py), and points the dev UI (:5173) at it.
 # stop:  stops it and points the dev UI back at prod (:8420).
+# restart: reloads the backend's code only - same data, and the dev UI is left running
+#        (start + stop restart Vite too, and the dev page answers nothing meanwhile).
 # Never started by the supervisor; localhost only (not on Tailscale).
 set -euo pipefail
 
@@ -32,6 +34,14 @@ restart_ui() {  # $1 = backend port the dev UI should proxy to
     "LUMBERGH_DEV_API_PORT=$1 npx vite --host 0.0.0.0 --port 5173 --strictPort; exec bash"
 }
 
+start_api() {
+  "${DTMUX[@]}" kill-session -t "=$API_SESSION" 2>/dev/null || true
+  "${DTMUX[@]}" new-session -d -s "$API_SESSION" -c "$DEV_TREE/backend" \
+    "env -u TMUX -u TMUX_PANE LUMBERGH_DEV_SANDBOX=1 LUMBERGH_DATA_DIR='$DATA' uv run --no-sync lumbergh --host 127.0.0.1 --port $PORT; exec bash"
+  for _ in $(seq 1 60); do up && break; sleep 1; done
+  up || { echo "dev backend did not come up; see: tmux -L lumbergh-dev attach -t $API_SESSION" >&2; exit 1; }
+}
+
 case "${1:-status}" in
   start)
     if up; then echo "dev backend already running on :$PORT"; exit 0; fi
@@ -41,11 +51,7 @@ case "${1:-status}" in
       --exclude '*.log' --exclude hook-mirror \
       --exclude reviews/ --exclude review/ --exclude hook_state.json --exclude schedules.json \
       "$PROD_DATA/" "$DATA/"
-    "${DTMUX[@]}" kill-session -t "=$API_SESSION" 2>/dev/null || true
-    "${DTMUX[@]}" new-session -d -s "$API_SESSION" -c "$DEV_TREE/backend" \
-      "env -u TMUX -u TMUX_PANE LUMBERGH_DEV_SANDBOX=1 LUMBERGH_DATA_DIR='$DATA' uv run --no-sync lumbergh --host 127.0.0.1 --port $PORT; exec bash"
-    for _ in $(seq 1 60); do up && break; sleep 1; done
-    up || { echo "dev backend did not come up; see: tmux -L lumbergh-dev attach -t $API_SESSION" >&2; exit 1; }
+    start_api
     restart_ui "$PORT"
     # lb-hook copies every Claude hook event here too, so hooked sessions report to dev.
     echo "http://127.0.0.1:$PORT" >"$PROD_DATA/hook-mirror"
@@ -57,9 +63,14 @@ case "${1:-status}" in
     restart_ui 8420
     echo "dev backend stopped; dev UI http://localhost:5173 back on prod (:8420)"
     ;;
+  restart)
+    up || { echo "dev backend is not running; use start" >&2; exit 1; }
+    start_api
+    echo "dev backend reloaded on :$PORT (same data; dev UI left running)"
+    ;;
   status)
     if up; then echo "dev backend: running on :$PORT (data: $DATA)"; else echo "dev backend: stopped"; fi
     echo "logs: tmux -L lumbergh-dev attach -t $API_SESSION   (UI: -t $UI_SESSION)"
     ;;
-  *) echo "usage: dev-backend start|stop|status" >&2; exit 2 ;;
+  *) echo "usage: dev-backend start|stop|restart|status" >&2; exit 2 ;;
 esac
