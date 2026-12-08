@@ -90,12 +90,22 @@ def _tmux(*args):
     return subprocess.run(["tmux", *args], capture_output=True, text=True, timeout=1).stdout.strip()
 
 
+def _same(url):
+    """A URL in comparable form: localhost and 127.0.0.1 are one host (review R7)."""
+    return url.strip().rstrip("/").replace("://localhost", "://127.0.0.1")
+
+
 def mirrors():
     try:
         lines = MIRROR_FILE.read_text().splitlines()
     except OSError:
         return []
-    return [u.strip().rstrip("/") for u in lines if u.strip() and u.strip().rstrip("/") != BASE]
+    seen, out = {_same(BASE)}, []
+    for line in lines:
+        if line.strip() and _same(line) not in seen:
+            seen.add(_same(line))
+            out.append(line.strip().rstrip("/"))
+    return out
 
 
 def post(base, name, body, token, timeout):

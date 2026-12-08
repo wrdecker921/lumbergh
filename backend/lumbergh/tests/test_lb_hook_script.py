@@ -259,3 +259,33 @@ def test_a_long_reply_keeps_its_end(home):
     assert body["last_message"].startswith("start ")
     assert body["last_message"].endswith("NEEDS FROM BILLY\n1. OK?")
     assert len(body["last_message"]) < 4100
+
+
+def test_a_mirror_spelled_differently_from_the_main_url_is_not_posted_twice(home):
+    # R7: http://localhost:N and http://127.0.0.1:N are the same backend.
+    posts = []
+
+    class Counter(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            posts.append(1)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *_a):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Counter)
+    port = server.server_port
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    (home / ".config" / "lumbergh" / "hook-mirror").write_text(
+        f"http://localhost:{port}/\nhttp://127.0.0.1:{port}\n"
+    )
+    try:
+        proc, _ = _run(home, json.dumps({"hook_event_name": "Stop"}), f"http://127.0.0.1:{port}")
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert proc.returncode == 0
+    assert len(posts) == 1
