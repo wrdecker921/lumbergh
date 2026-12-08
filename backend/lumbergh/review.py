@@ -1,0 +1,1003 @@
+"""Review changes: a second, fresh agent reviews what a session just did.
+
+One click on a session builds a review request (what was asked, what changed, the
+repo's rules), hands it to a reviewer that has not seen the session's conversation,
+and keeps the answer, in a fixed format, for the user to send back to the session.
+
+Reviewers are named entries (see reviewers()) so other backends (an OpenAI-compatible
+model, Ollama, Zed) can be added later. Only one kind exists now: ``claude_cli``,
+Claude Code run headless (``claude -p``) in the session's folder. It runs outside
+tmux with hooks disabled and nothing saved to the session history, so it never
+reports as the session, never shows up as one, and never becomes what the session's
+own ``claude --continue`` resumes. It may read files and run read-only git commands,
+nothing else.
+
+One review at a time across the server, one click = one review, and a timeout.
+Reviews are saved as markdown under CONFIG_DIR/reviews/<repo>/, each logged in
+CONFIG_DIR/reviews/log.jsonl. The reviewer prompt, the answer format and the hand-back
+line are plain files in review_templates/; a copy in CONFIG_DIR/review/ overrides one.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import subprocess
+import threading
+import time
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+
+from lumbergh import review_checks
+from lumbergh.constants import CONFIG_DIR
+from lumbergh.db_utils import get_session_data_db
+
+logger = logging.getLogger(__name__)
+
+# The diff handed to the reviewer is cut here, and the request says so.
+DIFF_MAX_CHARS = 80_000
+# More unreviewed branch commits than this and the first review covers only the last
+# FALLBACK_COMMITS (a long-lived branch such as a fork's local-changes branch).
+BRANCH_MAX_COMMITS = 30
+FALLBACK_COMMITS = 10
+TIMEOUT_SECONDS = 1200
+# A runaway guard on the reviewer's own estimate; on a subscription login it is plan
+# usage, not a bill, but a review should never get anywhere near this.
+MAX_BUDGET_USD = 10.0
+GIT_TIMEOUT = 10
+
+# A reviewer is a named list of passes, each one run of a model over the review
+# request; a later "filter" step would merge and prune their findings. Only single-pass
+# claude_cli reviewers are implemented. CONFIG_DIR/review/reviewers.json replaces this.
+DEFAULT_REVIEWERS: dict[str, dict] = {
+    "claude": {
+        "label": "Claude (fresh, Sonnet)",
+        "passes": [{"kind": "claude_cli", "model": "sonnet", "prompt": "reviewer.md"}],
+        "filter": None,
+    },
+}
+DEFAULT_REVIEWER = "claude"
+_TEMPLATES = Path(__file__).parent / "review_templates"
+
+
+def _override_dir() -> Path:
+    return CONFIG_DIR / "review"
+
+
+def template(name: str) -> str:
+    """A review text file: CONFIG_DIR/review/<name> if the user edited one, else ours."""
+    custom = _override_dir() / name
+    return (custom if custom.is_file() else _TEMPLATES / name).read_text()
+
+
+def reviewers() -> dict[str, dict]:
+    try:
+        return json.loads((_override_dir() / "reviewers.json").read_text())
+    except (OSError, ValueError):
+        return DEFAULT_REVIEWERS
+
+
+READ_ONLY_TOOLS = (
+    "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*),"
+    "Bash(git status:*),Bash(git blame:*),Bash(git grep:*),Bash(git ls-files:*)"
+)
+BLOCKED_TOOLS = "Edit,Write,NotebookEdit,WebFetch,WebSearch,Task"
+# Drop everything that ties a process to a tmux pane or a Lumbergh session, so the
+# reviewer's (disabled anyway) hooks could never report as the session.
+_STRIP_ENV = ("TMUX", "TMUX_PANE", "LUMBERGH_SESSION")
+
+
+# Generated files left out of the diff (listed by name, never hidden).
+LOCK_FILES = frozenset(
+    {
+        "uv.lock",
+        "package-lock.json",
+        "npm-shrinkwrap.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+        "bun.lockb",
+        "bun.lock",
+        "poetry.lock",
+        "Pipfile.lock",
+        "pdm.lock",
+        "Cargo.lock",
+        "Gemfile.lock",
+        "composer.lock",
+        "go.sum",
+        "flake.lock",
+    }
+)
+MAX_LAST_N = 50
+
+
+# Where the results of the project's own checks go in the request; filled in when the
+# review runs, since running them takes minutes.
+CHECKS_SLOT = "<<CHECK RESULTS>>"
+
+
+@dataclass
+class Scope:
+    """What to review. ``auto``: since the last review, else the branch's own work, else
+    the last FALLBACK_COMMITS. ``last_n``: the last ``n`` commits. ``since``: everything
+    after ``commit``. Uncommitted work is always included."""
+
+    kind: str = "auto"
+    n: int | None = None
+    commit: str | None = None
+    # False: committed changes only (base..HEAD), nothing uncommitted or untracked.
+    uncommitted: bool = True
+    # Only these repo-relative paths (e.g. ["frontend/"]); empty means the whole repo.
+    paths: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Bundle:
+    base: str
+    head: str
+    prompt: str
+    files: list[str]
+    truncated: bool
+    commits: list[str]
+    omitted: list[str] = field(default_factory=list)
+    # Files whose diff did not fit under DIFF_MAX_CHARS and was left out whole.
+    cut: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Job:
+    state: str  # running | ready | error | sent | answered | dismissed
+    reviewer: str
+    started_at: str
+    finished_at: str | None = None
+    path: str | None = None
+    review: str | None = None
+    error: str | None = None
+    findings: list[dict] = field(default_factory=list)
+    raw: list[str] = field(default_factory=list)
+    run_checks: bool = True
+    checks: list[dict] = field(default_factory=list)
+    # Files the review left in the working folder (git status changed): a bug if not empty.
+    left_behind: list[str] = field(default_factory=list)
+    cost_usd: float | None = None
+    duration_s: float | None = None
+    head: str | None = None
+    base: str | None = None
+    files: list[str] = field(default_factory=list)
+    # The reviewed session's answer, captured from its next finished turn after Send.
+    answers: list[dict] = field(default_factory=list)
+    feedback: str | None = None
+    response_path: str | None = None
+    # A folder review (no session of its own) names the session it was handed to.
+    sent_to: str | None = None
+    folder: str | None = None
+    # Files left out of the review because the change was too big (see Bundle.cut).
+    cut_files: list[str] = field(default_factory=list)
+    paths: list[str] = field(default_factory=list)
+
+
+_jobs: dict[str, Job] = {}
+_lock = threading.Lock()  # one review at a time, server-wide
+
+
+class ReviewError(Exception):
+    pass
+
+
+def _git(workdir: str, *args: str) -> str:
+    r = subprocess.run(
+        ["git", "-C", workdir, *args],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=GIT_TIMEOUT,
+    )
+    if r.returncode != 0:
+        raise ReviewError(f"git {' '.join(args[:2])} failed: {r.stderr.strip()[:200]}")
+    return r.stdout
+
+
+def _git_ok(workdir: str, *args: str) -> bool:
+    try:
+        _git(workdir, *args)
+        return True
+    except (ReviewError, subprocess.TimeoutExpired):
+        return False
+
+
+def _default_branch(workdir: str) -> str | None:
+    try:
+        ref = _git(workdir, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").strip()
+        if ref:
+            return ref
+    except ReviewError:
+        pass
+    for name in ("main", "master"):
+        if _git_ok(workdir, "rev-parse", "--verify", "--quiet", name):
+            return name
+    return None
+
+
+def last_reviewed(name: str) -> str | None:
+    docs = get_session_data_db(name).table("review").all()
+    return docs[0].get("head") if docs else None
+
+
+def _remember_reviewed(name: str, head: str) -> None:
+    table = get_session_data_db(name).table("review")
+    table.truncate()
+    table.insert({"head": head, "at": datetime.now(tz=UTC).isoformat()})
+
+
+def _empty_tree(workdir: str) -> str:
+    return _git(workdir, "hash-object", "-t", "tree", "/dev/null").strip()
+
+
+def _last_n_base(workdir: str, n: int) -> str:
+    count = len(_git(workdir, "rev-list", "HEAD").split())
+    if n < count:
+        return _git(workdir, "rev-parse", f"HEAD~{n}").strip()
+    # The whole history: review everything from the empty tree.
+    return _empty_tree(workdir)
+
+
+def choose_base(workdir: str, name: str, scope: Scope | None = None) -> str:
+    """Where the review starts (see Scope)."""
+    scope = scope or Scope()
+    head = _git(workdir, "rev-parse", "HEAD").strip()
+    if scope.kind == "last_n":
+        n = scope.n or 0
+        if not 1 <= n <= MAX_LAST_N:
+            raise ReviewError(f"last N commits takes 1 to {MAX_LAST_N}")
+        return _last_n_base(workdir, n)
+    if scope.kind == "since":
+        commit = (scope.commit or "").strip()
+        if not commit or not _git_ok(workdir, "merge-base", "--is-ancestor", commit, head):
+            raise ReviewError(f"{commit or 'no commit'} is not an earlier commit on this branch")
+        return _git(workdir, "rev-parse", commit).strip()
+    if scope.kind != "auto":
+        raise ReviewError(f"unknown scope {scope.kind!r}")
+    last = last_reviewed(name)
+    if last and _git_ok(workdir, "merge-base", "--is-ancestor", last, head):
+        return last
+    default = _default_branch(workdir)
+    if default:
+        ahead = _git(workdir, "rev-list", f"{default}..HEAD").split()
+        if 0 < len(ahead) <= BRANCH_MAX_COMMITS:
+            return _git(workdir, "merge-base", default, "HEAD").strip()
+    return _last_n_base(workdir, FALLBACK_COMMITS)
+
+
+def recent_commits(workdir: str, count: int = 20) -> list[dict]:
+    """The last commits, for the dialog's "since commit" picker."""
+    out = _git(workdir, "log", f"-{count}", "--format=%H%x09%h%x09%s")
+    rows = [line.split("\t", 2) for line in out.splitlines() if line]
+    return [{"sha": r[0], "short": r[1], "subject": r[2]} for r in rows if len(r) == 3]
+
+
+def _is_lock(path: str) -> bool:
+    return Path(path).name in LOCK_FILES
+
+
+def _excludes(paths: list[str] | None = None) -> list[str]:
+    return [
+        "--",
+        *(paths or ["."]),
+        *(f":(glob,exclude)**/{name}" for name in sorted(LOCK_FILES)),
+    ]
+
+
+_TEST_PATH = re.compile(
+    r"(^|/)(tests?|__tests__)/|(^|/)test_[^/]*$|_test\.[^/]+$|\.(test|spec)\.[^/]+$"
+)
+
+
+def is_test_file(path: str) -> bool:
+    return bool(_TEST_PATH.search(path))
+
+
+def _fit_diff(diff: str) -> tuple[str, list[str]]:
+    """Whole files' diffs, source before tests, up to DIFF_MAX_CHARS; returns the diff
+    and the files that did not fit (left out whole, never cut mid-file)."""
+    blocks: list[tuple[str, str]] = []
+    for block in re.split(r"(?m)^(?=diff --git )", diff):
+        if not block.strip():
+            continue
+        m = re.match(r"diff --git a/(.+?) b/", block)
+        blocks.append((m.group(1) if m else "?", block))
+    ordered = [b for b in blocks if not is_test_file(b[0])] + [
+        b for b in blocks if is_test_file(b[0])
+    ]
+    kept: list[str] = []
+    cut: list[str] = []
+    size = 0
+    for path, block in ordered:
+        if size + len(block) <= DIFF_MAX_CHARS:
+            kept.append(block)
+            size += len(block)
+        elif not kept:
+            # A single file bigger than the whole budget: show its start, and say so.
+            kept.append(block[:DIFF_MAX_CHARS])
+            size += DIFF_MAX_CHARS
+            cut.append(f"{path} (only its first {DIFF_MAX_CHARS} characters are shown)")
+        else:
+            cut.append(path)
+    return "".join(kept), cut
+
+
+def _where(workdir: str, sha: str) -> str:
+    """Deploy status of a commit, read-only: which remote branches already contain it."""
+    try:
+        remotes = [
+            b.strip()
+            for b in _git(workdir, "branch", "-r", "--contains", sha).splitlines()
+            if b.strip() and "->" not in b
+        ]
+    except (ReviewError, subprocess.TimeoutExpired):
+        return "status unknown"
+    if not remotes:
+        return "local only, not pushed"
+    return "pushed: " + ", ".join(remotes[:3]) + (" ..." if len(remotes) > 3 else "")
+
+
+_NAME_LINE = re.compile(r'^[ +-]\s*(?:name\s*=\s*"([^"]+)"|"(?:node_modules/)?([^"]+)":\s*\{)')
+_VERSION_LINE = re.compile(r'^([+-])\s*"?version"?\s*[=:]\s*"([^"]+)"')
+LOCK_SUMMARY_MAX = 40
+COMMIT_BODIES_MAX_CHARS = 6000
+
+
+def lock_version_changes(workdir: str, base: str, lock_files: list[str]) -> str:
+    """What a lock file's diff changed in package versions, as "name: old -> new" lines,
+    so the reviewer needn't guess about a lock file it isn't shown."""
+    lines: list[str] = []
+    for lock in lock_files:
+        try:
+            diff = _git(workdir, "diff", "-U8", base, "--", lock)
+        except (ReviewError, subprocess.TimeoutExpired):
+            lines.append(f"{lock}: could not read its diff")
+            continue
+        name = "?"
+        old: dict[str, str] = {}
+        changes: list[str] = []
+        for raw in diff.splitlines():
+            if raw.startswith(("@@", "+++", "---")):
+                continue
+            m = _NAME_LINE.match(raw)
+            if m:
+                name = m.group(1) or m.group(2)
+                continue
+            v = _VERSION_LINE.match(raw)
+            if not v:
+                continue
+            if v.group(1) == "-":
+                old[name] = v.group(2)
+            else:
+                changes.append(f"{name}: {old.pop(name, '(new)')} -> {v.group(2)}")
+        changes += [f"{n}: {ver} -> (removed)" for n, ver in old.items()]
+        if not changes:
+            lines.append(f"{lock}: no package versions changed")
+        else:
+            lines.append(f"{lock}: {len(changes)} version change(s)")
+            lines += ["  " + c for c in changes[:LOCK_SUMMARY_MAX]]
+            if len(changes) > LOCK_SUMMARY_MAX:
+                lines.append(f"  ... and {len(changes) - LOCK_SUMMARY_MAX} more")
+    return "\n".join(lines)
+
+
+def commit_bodies(workdir: str, base: str) -> str:
+    """The full messages of the commits under review: they often already answer what a
+    diff alone would leave the reviewer guessing about."""
+    out = _git(workdir, "log", "--format=### %h %s%n%b", f"{base}..HEAD").strip()
+    if len(out) > COMMIT_BODIES_MAX_CHARS:
+        out = out[:COMMIT_BODIES_MAX_CHARS] + "\n... (cut)"
+    return out
+
+
+PACKAGE_FILES = frozenset({"pyproject.toml", "uv.lock"})
+LOCK_CHECK_TIMEOUT = 30
+
+
+def lock_check(workdir: str, changed: list[str]) -> str | None:
+    """When the range touches Python package files, whether uv.lock still matches
+    pyproject.toml: `uv lock --check --offline`, which writes nothing and never goes to
+    the network. None when no package file changed or the repo has no uv.lock."""
+    if not any(Path(f).name in PACKAGE_FILES for f in changed):
+        return None
+    if not (Path(workdir) / "uv.lock").is_file():
+        return None
+    try:
+        r = subprocess.run(
+            ["uv", "lock", "--check", "--offline"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            cwd=workdir,
+            env=_reviewer_env(),
+            timeout=LOCK_CHECK_TIMEOUT,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"could not run `uv lock --check --offline`: {e}"
+    tail = (r.stderr or r.stdout).strip().splitlines()[-1:] or [""]
+    if r.returncode == 0:
+        return "`uv lock --check --offline`: uv.lock matches pyproject.toml."
+    return f"`uv lock --check --offline` failed (exit {r.returncode}): {tail[0][:300]}"
+
+
+def _lead_parts(cut: list[str], paths: list[str]) -> list[str]:
+    """What the reviewer must know first: files left out, and a narrowed scope."""
+    parts: list[str] = []
+    if cut:
+        parts += [
+            f"## NOT IN THIS REVIEW: {len(cut)} file(s) did not fit and are left out whole",
+            "\n".join(cut),
+            "Their changes are not shown below. Do not review them from guesses; list them "
+            "under Not checked. (Source files come first; tests are left out before source.)",
+        ]
+    if paths:
+        parts += ["## Scope", "Only these paths: " + ", ".join(paths)]
+    return parts
+
+
+def _uncommitted_files(workdir: str, base: str, paths: list[str] | None = None) -> list[str]:
+    """Uncommitted and untracked files, each marked when it was last changed before the
+    first commit under review (most likely the user's own unrelated work in progress)."""
+    names = _git(workdir, "diff", "--name-only", "HEAD").splitlines()
+    names += _git(workdir, "ls-files", "--others", "--exclude-standard").splitlines()
+    first = _git(workdir, "log", "--reverse", "--format=%ct", f"{base}..HEAD").split()
+    since = float(first[0]) if first else None
+    out = []
+    keep = [p.strip().removeprefix("./").rstrip("/") for p in paths or []]
+    names = [
+        n
+        for n in names
+        if not keep or any(k in ("", ".") or n == k or n.startswith(k + "/") for k in keep)
+    ]
+    for name in dict.fromkeys(n for n in names if n and not _is_lock(n)):
+        try:
+            old = since is not None and (Path(workdir) / name).stat().st_mtime < since
+        except OSError:
+            old = False
+        out.append(f"{name} (older than these commits)" if old else name)
+    return out
+
+
+def build_bundle(
+    workdir: str, name: str, goal: str | None, note: str | None, scope: Scope | None = None
+) -> Bundle:
+    head = _git(workdir, "rev-parse", "HEAD").strip()
+    base = choose_base(workdir, name, scope)
+    paths = list(scope.paths) if scope else []
+    only = ["--", *paths] if paths else []
+    commits = [
+        f"{c} [{_where(workdir, c.split(' ', 1)[0])}]"
+        for c in _git(workdir, "log", "--format=%h %s", f"{base}..HEAD", *only).splitlines()
+        if c
+    ]
+    with_wip = scope.uncommitted if scope else True
+    target = [base] if with_wip else [base, "HEAD"]
+    changed = [f for f in _git(workdir, "diff", "--name-only", *target, *only).splitlines() if f]
+    untracked = (
+        [
+            f
+            for f in _git(workdir, "ls-files", "--others", "--exclude-standard", *only).splitlines()
+            if f
+        ]
+        if with_wip
+        else []
+    )
+    omitted = [f for f in changed + untracked if _is_lock(f)]
+    files = [f for f in changed if not _is_lock(f)]
+    untracked = [f for f in untracked if not _is_lock(f)]
+    wip = _uncommitted_files(workdir, base, paths) if with_wip else []
+    stat = _git(workdir, "diff", "--stat", *target, *_excludes(paths)).strip()
+    diff, cut = _fit_diff(_git(workdir, "diff", *target, *_excludes(paths)))
+    truncated = bool(cut)
+    if not diff.strip() and not untracked:
+        what = "only lock files changed" if omitted else "no changes in that range"
+        raise ReviewError(f"nothing to review: {what}")
+
+    parts = _lead_parts(cut, paths)
+    parts += [
+        "## What was asked / what it says it did",
+        (goal or "(no summary available)").strip(),
+    ]
+    if note:
+        parts += ["## Note from the user", note.strip()]
+    parts += [
+        "## Commits under review"
+        if commits
+        else "## Commits under review\n(none: uncommitted work only)",
+        "\n".join(commits),
+        "## Commit messages (full)" if commits else "",
+        commit_bodies(workdir, base) if commits else "",
+        f"## Changed files (git diff --stat {' '.join(t[:12] for t in target)}"
+        + (", includes uncommitted work)" if with_wip else ", committed changes only)"),
+        stat or "(none)",
+    ]
+    if wip:
+        parts += [
+            "## Uncommitted work (not committed yet; may be the user's unrelated work in progress)",
+            "\n".join(wip),
+            "Judge whether each of these belongs to the change under review. Do not count a "
+            "clearly unrelated one as part of it (findings, PR shape); say so under Not checked "
+            "instead. Files marked (older than these commits) were already changed before the "
+            "first commit under review was made.",
+        ]
+    if untracked:
+        parts += ["## New untracked files (contents not included; read them)", "\n".join(untracked)]
+    if omitted:
+        parts += [
+            "## Changed but omitted (lock files; their diff is not shown)",
+            "\n".join(omitted),
+            "Package versions those lock files change (from their diff):",
+            lock_version_changes(workdir, base, [f for f in omitted if f in changed])
+            or "(new files)",
+        ]
+    lock = lock_check(workdir, changed + untracked)
+    if lock:
+        parts += ["## Lock consistency (checked by Lumbergh, read-only)", lock]
+    parts += [f"## Diff (git diff {base[:12]})", "```diff\n" + diff + "\n```"]
+    if truncated:
+        parts.append(
+            f"NOTE: {len(cut)} file(s) were left out to stay under {DIFF_MAX_CHARS} "
+            "characters (listed at the top). You may read one with "
+            f"`git diff {base[:12]} -- <file>` if a finding depends on it; otherwise list "
+            "them under Not checked."
+        )
+    parts.append(CHECKS_SLOT)
+    parts.append(template("format.md"))
+    return Bundle(
+        base=base,
+        head=head,
+        prompt="\n\n".join(p for p in parts if p),
+        files=files + untracked,
+        truncated=truncated,
+        commits=commits,
+        omitted=omitted,
+        cut=cut,
+    )
+
+
+def claude_command(model: str) -> list[str]:
+    return [
+        "claude",
+        "-p",
+        "--model",
+        model,
+        "--output-format",
+        "json",
+        "--no-session-persistence",
+        "--permission-mode",
+        "dontAsk",
+        "--max-budget-usd",
+        str(MAX_BUDGET_USD),
+        "--settings",
+        json.dumps({"disableAllHooks": True}),
+        "--allowedTools",
+        READ_ONLY_TOOLS,
+        "--disallowedTools",
+        BLOCKED_TOOLS,
+    ]
+
+
+def _reviewer_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k not in _STRIP_ENV}
+
+
+def run_reviewer(reviewer: str, workdir: str, request: str) -> tuple[str, float | None, list[str]]:
+    """Run the reviewer's passes; returns (review, total cost if known, each pass's raw output).
+
+    Each pass is its prompt file followed by the request. A pass with ``"input":
+    "previous"`` also gets the previous pass's answer (a finder feeding a verifier), and
+    when the last pass is chained its answer is the review; otherwise the answers are
+    joined under headings until a filter step exists to merge them.
+    """
+    spec = reviewers()[reviewer]
+    if spec.get("filter"):
+        raise ReviewError("reviewer filter steps are not implemented yet")
+    raws: list[str] = []
+    total: float | None = None
+    for step in spec["passes"]:
+        prompt = template(step["prompt"]).strip() + "\n\n" + request
+        if step.get("input") == "previous" and raws:
+            prompt += "\n\n## Previous pass's answer\n\n" + raws[-1]
+        text, cost = _run_pass(step, workdir, prompt)
+        raws.append(text)
+        if cost is not None:
+            total = (total or 0.0) + cost
+    passes = spec["passes"]
+    if len(raws) == 1 or passes[-1].get("input") == "previous":
+        return raws[-1], total, raws
+    return "\n\n".join(f"# Pass {i + 1}\n\n{t}" for i, t in enumerate(raws)), total, raws
+
+
+def _run_pass(step: dict, workdir: str, prompt: str) -> tuple[str, float | None]:
+    if step.get("kind") != "claude_cli":
+        raise ReviewError(f"reviewer kind {step.get('kind')} is not implemented")
+    try:
+        r = subprocess.run(
+            claude_command(step.get("model", "sonnet")),
+            input=prompt,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            cwd=workdir,
+            env=_reviewer_env(),
+            timeout=TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired as e:
+        raise ReviewError(f"the reviewer took longer than {TIMEOUT_SECONDS}s") from e
+    except OSError as e:
+        raise ReviewError(f"could not run claude: {e}") from e
+    try:
+        out = json.loads(r.stdout)
+    except ValueError as e:
+        detail = (r.stderr or r.stdout).strip()[:300]
+        raise ReviewError(f"claude exited {r.returncode}: {detail}") from e
+    if out.get("is_error") or not out.get("result"):
+        raise ReviewError(f"the reviewer failed: {str(out.get('result') or out)[:300]}")
+    return str(out["result"]).strip(), out.get("total_cost_usd")
+
+
+_VERDICT = re.compile(r"##\s*Verdict\s*\n+\W*(ship|fix first|rethink)", re.IGNORECASE)
+_ITEM = r"^\s*(?:R)?(\d+)[.):]"
+_SEVERITY = re.compile(_ITEM + r"\s*\W*(blocker|should|verify|nit)\b", re.IGNORECASE | re.MULTILINE)
+
+
+_FINDING = re.compile(
+    _ITEM + r"\s*(.+?)(?=^\s*(?:R)?\d+[.):]\s|^##\s|\Z)", re.MULTILINE | re.DOTALL | re.IGNORECASE
+)
+
+
+def parse_findings(review_text: str) -> list[dict]:
+    """The Findings section as items with stable ids (R1, R2, ...) and a severity."""
+    m = re.search(r"^##\s*Findings\s*$(.*?)(?=^##\s|\Z)", review_text, re.MULTILINE | re.DOTALL)
+    if not m:
+        return []
+    items = []
+    for f in _FINDING.finditer(m.group(1)):
+        body = " ".join(f.group(2).split())
+        sev = re.match(r"\W*(blocker|should|verify|nit)\b", body, re.IGNORECASE)
+        items.append(
+            {
+                "id": f"R{f.group(1)}",
+                "severity": sev.group(1).lower() if sev else None,
+                "text": body,
+            }
+        )
+    return items
+
+
+def summarize(review_text: str) -> dict:
+    """Verdict and finding counts by severity, read back from the review's markdown."""
+    verdict = _VERDICT.search(review_text)
+    counts = {"blocker": 0, "should": 0, "verify": 0, "nit": 0}
+    for m in _SEVERITY.finditer(review_text):
+        counts[m.group(2).lower()] += 1
+    return {"verdict": verdict.group(1).lower() if verdict else None, "findings": counts}
+
+
+def _append_log(entry: dict) -> None:
+    try:
+        directory = CONFIG_DIR / "reviews"
+        directory.mkdir(parents=True, exist_ok=True)
+        with (directory / "log.jsonl").open("a") as f:
+            f.write(json.dumps(entry) + "\n")
+    except OSError:
+        logger.warning("could not write the review log", exc_info=True)
+
+
+def _log(name: str, workdir: str, job: Job, state: str) -> None:
+    """One line per review in CONFIG_DIR/reviews/log.jsonl, to judge later whether
+    reviews earn their keep. `accepted` is filled in later (per finding: agreed/fixed)."""
+    entry = {
+        "at": job.finished_at,
+        "session": name,
+        "repo": _repo_name(workdir),
+        "reviewer": job.reviewer,
+        "state": state,
+        "range": f"{(job.base or '')[:12]}..{(job.head or '')[:12]}",
+        "files": len(job.files),
+        "duration_s": round(job.duration_s or 0, 1),
+        "cost_usd": job.cost_usd,
+        "path": job.path,
+        "error": job.error,
+        "accepted": None,
+        "checks": job.checks,
+        "left_behind": job.left_behind,
+        "finding_ids": [f["id"] for f in job.findings],
+        **(summarize(job.review) if job.review else {"verdict": None, "findings": None}),
+    }
+    _append_log(entry)
+
+
+def _repo_name(workdir: str) -> str:
+    try:
+        return Path(_git(workdir, "rev-parse", "--show-toplevel").strip()).name
+    except (ReviewError, subprocess.TimeoutExpired, OSError):
+        return Path(workdir).name
+
+
+def review_label(name: str, job: Job) -> str:
+    """What a review is of, for people: the session's name, or the folder's name."""
+    return Path(job.folder).name if job.folder else name
+
+
+def _save(workdir: str, name: str, job: Job, bundle: Bundle) -> Path:
+    stamp = datetime.now(tz=UTC).strftime("%Y-%m-%dT%H%M%SZ")
+    directory = CONFIG_DIR / "reviews" / _repo_name(workdir)
+    directory.mkdir(parents=True, exist_ok=True)
+    label = review_label(name, job)
+    path = directory / f"{stamp}-{label}.md"
+    cost = f"${job.cost_usd:.2f} (list-price estimate)" if job.cost_usd is not None else "n/a"
+    header = (
+        f"# Review of {label}{' (folder ' + str(job.folder) + ')' if job.folder else ''}\n\n"
+        f"- Reviewer: {reviewers()[job.reviewer]['label']}\n"
+        f"- Range: {bundle.base[:12]}..{bundle.head[:12]} (plus uncommitted work)\n"
+        f"- Files: {len(bundle.files)}"
+        f"{f'; NOT REVIEWED (too big, left out whole): {len(bundle.cut)} - ' + ', '.join(bundle.cut) if bundle.cut else ''}"
+        f"{'; only paths: ' + ', '.join(job.paths) if job.paths else ''}"
+        f"{f'; lock files left out: {len(bundle.omitted)}' if bundle.omitted else ''}\n"
+        f"- Took: {job.duration_s:.0f}s, cost {cost}\n\n"
+    )
+    raw = ""
+    if len(job.raw) > 1:
+        raw = "\n\n---\n\n# Raw pass outputs\n\n" + "\n\n".join(
+            f"## Pass {i + 1}\n\n{t}" for i, t in enumerate(job.raw)
+        )
+    path.write_text(header + (job.review or "") + raw + "\n")
+    return path
+
+
+def _job_file(name: str) -> Path:
+    return CONFIG_DIR / "reviews" / "jobs" / f"{name}.json"
+
+
+def _persist(name: str, job: Job) -> None:
+    """Keep a finished review's job on disk, so a restart doesn't lose Send to Claude."""
+    try:
+        path = _job_file(name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(asdict(job)))
+    except OSError:
+        logger.warning("could not save the review job for %s", name, exc_info=True)
+
+
+def get(name: str) -> Job | None:
+    job = _jobs.get(name)
+    if job is None:
+        try:
+            data = json.loads(_job_file(name).read_text())
+            job = Job(**data)
+        except (OSError, ValueError, TypeError):
+            return None
+        if job.state == "running":  # the server stopped mid-review
+            job.state, job.error = "error", "interrupted: the server restarted during the review"
+        _jobs[name] = job
+    return job
+
+
+def as_dict(job: Job | None) -> dict | None:
+    return asdict(job) if job else None
+
+
+def busy() -> bool:
+    return _lock.locked()
+
+
+def start(
+    name: str,
+    workdir: str,
+    goal: str | None,
+    note: str | None,
+    reviewer: str,
+    scope: Scope | None = None,
+    run_checks: bool = True,
+    folder: str | None = None,
+) -> Job:
+    """Begin a review in a background thread; raises ReviewError if it can't start.
+    ``folder`` marks a folder review (no session of its own); it is part of the job from
+    its first save, so a review interrupted by a restart still knows its folder."""
+    if reviewer not in reviewers():
+        raise ReviewError(f"unknown reviewer {reviewer!r}")
+    job = get(name)
+    if job and job.state == "running":
+        raise ReviewError("a review of this session is already running")
+    if not _lock.acquire(blocking=False):
+        raise ReviewError("another review is running; one at a time")
+    try:
+        bundle = build_bundle(workdir, name, goal, note, scope)
+    except Exception:
+        _lock.release()
+        raise
+    job = Job(
+        state="running",
+        reviewer=reviewer,
+        started_at=datetime.now(tz=UTC).isoformat(),
+        head=bundle.head,
+        base=bundle.base,
+        files=bundle.files,
+        cut_files=bundle.cut,
+        paths=list(scope.paths) if scope else [],
+        run_checks=run_checks,
+        folder=folder,
+    )
+    _jobs[name] = job
+    _persist(name, job)  # a restart mid-review then shows it as interrupted, not gone
+    threading.Thread(
+        target=_run, args=(name, workdir, job, bundle), daemon=True, name=f"review-{name}"
+    ).start()
+    return job
+
+
+def _run(name: str, workdir: str, job: Job, bundle: Bundle) -> None:
+    t0 = time.monotonic()
+    final = "error"
+    before = review_checks.snapshot(workdir)
+    try:
+        if job.run_checks:
+            results, job.checks = review_checks.run(workdir)
+            section = (
+                "## Check results (run by Lumbergh just now, in this folder, before your review)\n\n"
+                + results
+            )
+        else:
+            section = "## Check results\n\nNot run: the user asked for a quick read-only review."
+        prompt = bundle.prompt.replace(CHECKS_SLOT, section)
+        job.review, job.cost_usd, job.raw = run_reviewer(job.reviewer, workdir, prompt)
+        job.duration_s = time.monotonic() - t0
+        # Save the review before anything else touches it, so a later failure can't lose it.
+        job.path = str(_save(workdir, name, job, bundle))
+        try:
+            job.findings = parse_findings(job.review)
+        except Exception:
+            logger.warning("could not parse the findings of %s's review", name, exc_info=True)
+        _remember_reviewed(name, bundle.head)
+        final = "ready"
+        logger.info("review of %s ready in %.0fs: %s", name, job.duration_s, job.path)
+    except Exception as e:
+        job.duration_s = time.monotonic() - t0
+        job.error = str(e)
+        logger.warning("review of %s failed: %s", name, e)
+    finally:
+        job.left_behind = review_checks.touched(before, review_checks.snapshot(workdir))
+        if job.left_behind:
+            logger.warning("review of %s changed the working folder: %s", name, job.left_behind)
+        job.finished_at = datetime.now(tz=UTC).isoformat()
+        # Log and save before the job shows as finished, so whoever sees it finished
+        # finds the log line and the saved job already there. Whatever goes wrong in the
+        # bookkeeping, the job still finishes and the server-wide lock is always released.
+        try:
+            _log(name, workdir, job, final)
+        except Exception:
+            logger.warning("could not log %s's review", name, exc_info=True)
+        finally:
+            job.state = final
+            try:
+                _persist(name, job)
+            except Exception:
+                logger.warning("could not save %s's review job", name, exc_info=True)
+            finally:
+                _lock.release()
+
+
+_ANSWER = re.compile(
+    r"^\W*R(\d+)\W+(confirmed|wrong|unsure)\b\W*(.*)$", re.IGNORECASE | re.MULTILINE
+)
+_FEEDBACK = re.compile(r"^\W*Review feedback\W+(.+)$", re.IGNORECASE | re.MULTILINE)
+RESPONSE_MAX_CHARS = 20_000
+
+
+def parse_answers(text: str) -> tuple[list[dict], str | None]:
+    """The session's per-finding verdicts ("R1: confirmed - evidence") and its feedback
+    line, read as plain data. Only the first verdict per finding counts."""
+    answers: dict[str, dict] = {}
+    for m in _ANSWER.finditer(text):
+        fid = f"R{m.group(1)}"
+        if fid not in answers:
+            answers[fid] = {
+                "id": fid,
+                "verdict": m.group(2).lower(),
+                "evidence": m.group(3).strip(" -:")[:300],
+            }
+    fb = _FEEDBACK.search(text)
+    feedback = fb.group(1).strip()[:1000] if fb else None
+    if feedback and feedback.lower().rstrip(".") in ("none", "nothing", "n/a"):
+        feedback = None
+    return sorted(answers.values(), key=lambda a: int(a["id"][1:])), feedback
+
+
+def folder_key(path: str) -> str:
+    """The job key for reviewing a folder that is not a session's (e.g. a dev worktree)."""
+    import hashlib
+
+    resolved = str(Path(path).resolve())
+    return "folder-" + hashlib.sha1(resolved.encode(), usedforsecurity=False).hexdigest()[:12]
+
+
+def _sent_to(session: str) -> list[tuple[str, Job]]:
+    """Folder reviews that were handed to ``session`` and await its answer."""
+    found = []
+    try:
+        files = sorted((CONFIG_DIR / "reviews" / "jobs").glob("folder-*.json"))
+    except OSError:
+        return []
+    for f in files:
+        job = get(f.stem)
+        if job and job.state == "sent" and job.sent_to == session:
+            found.append((f.stem, job))
+    return found
+
+
+def capture_response(name: str, text: str) -> bool:
+    """Record the session's answer to a review it was sent: its first finished turn after
+    Send to Claude. Saved next to the review, logged, never executed. True if captured.
+    Covers the session's own review and any folder review handed to it."""
+    own = get(name)
+    candidates = [(name, own)] if own else []
+    candidates += _sent_to(name)
+    return any(_capture(key, job, text) for key, job in candidates)
+
+
+def _capture(name: str, job: Job, text: str) -> bool:
+    if job.state != "sent" or not job.path:
+        return False
+    # Only a reply that names this review counts: a later turn that merely mentions
+    # "R1: confirmed" (another review, an aside) must not be taken as the answer.
+    if f"answer to review {review_id(job.path)}".lower() not in text.lower():
+        return False
+    answers, feedback = parse_answers(text)
+    if not answers:
+        return False  # a turn that isn't the answer (e.g. a quick aside): keep waiting
+    job.answers, job.feedback = answers, feedback
+    response = Path(job.path).with_suffix(".response.md")
+    try:
+        response.write_text(text[:RESPONSE_MAX_CHARS] + "\n")
+        job.response_path = str(response)
+    except OSError:
+        logger.warning("could not save %s's answer to its review", name, exc_info=True)
+    job.state = "answered"
+    _persist(name, job)
+    counts = {
+        v: sum(1 for a in answers if a["verdict"] == v) for v in ("confirmed", "wrong", "unsure")
+    }
+    _append_log(
+        {
+            "at": datetime.now(tz=UTC).isoformat(),
+            "event": "answered",
+            "session": name,
+            "path": job.path,
+            "accepted": counts,
+            "answers": answers,
+            "unanswered": [
+                f["id"] for f in job.findings if f["id"] not in {a["id"] for a in answers}
+            ],
+            "feedback": feedback,
+        }
+    )
+    return True
+
+
+def review_id(path: str) -> str:
+    """A review's id: its file name without .md (a timestamp and the session's name)."""
+    return Path(path).stem
+
+
+def handback_prompt(path: str) -> str:
+    """The one line typed into the session: where the review is and what to do with it."""
+    text = " ".join(template("handback.md").split())
+    return text.replace("{path}", path).replace("{id}", review_id(path))
+
+
+def mark(name: str, state: str) -> None:
+    job = get(name)
+    if job:
+        job.state = state
+        _persist(name, job)
+
+
+def reset() -> None:
+    """Forget all jobs (tests)."""
+    _jobs.clear()

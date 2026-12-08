@@ -353,3 +353,48 @@ mkdir -p ~/.claude/skills/todos && cp local/skills/todos/SKILL.md ~/.claude/skil
 
 `/next` itself ships with Lumbergh (`backend/lumbergh/agent_cli/skill.py`): `lb skill
 install` puts it in place, and starting a babysit installs it automatically.
+
+## Review changes (prototype, added 2026-12-06)
+
+A "Review changes" button (Git panel header, and each row of the desktop details view)
+has a fresh, headless Claude (`claude -p`, Sonnet, read-only tools, hooks disabled, no
+session saved) review what the session changed since its last review: the commits,
+the uncommitted work, the session's last reply as the goal, plus an optional note. The
+answer opens in a panel; "Send to Claude" types one line into the session (only when
+idle) pointing at the saved review. Code: `backend/lumbergh/review.py`,
+`routers/review.py`, `frontend/src/components/ReviewChanges.tsx`.
+
+Everything the design will change is data, not code: the reviewer prompt, the answer
+format and the hand-back line are files in `backend/lumbergh/review_templates/` (a copy
+in `~/.config/lumbergh/review/` overrides one), and reviewers are entries in
+`~/.config/lumbergh/review/reviewers.json`, each a list of passes (`"input":
+"previous"` chains a pass onto the one before, e.g. finder → verifier). Reviews are
+saved under `~/.config/lumbergh/reviews/<repo>/`, and each is a line in
+`reviews/log.jsonl` (verdict, findings by severity with ids R1.., cost, time,
+`accepted` left for later). One review at a time, 20-minute timeout, $10 budget cap
+(a runaway guard on Claude's own list-price estimate; on the Max login it is plan usage).
+
+With "Run the project's tests and linters first" ticked (the default), Lumbergh, not
+the reviewer, runs the checks it finds (`review_checks.py`: pytest and `ruff check
+--no-cache` through a project's own `.venv`, `npx --no-install vitest run` where vitest
+is installed) with a throwaway HOME, no bytecode, no cache, no sync, offline flags,
+and hands the results to the reviewer, which stays read-only. `git status` is compared
+before and after every review; anything left behind is shown and logged as a bug.
+A repo can add its own checks in `~/.config/lumbergh/review/checks.json`, keyed by the
+repo's folder (e.g. anki-card-manager's offline `.venv/bin/ankicards validate`). The
+list is Lumbergh's config, not a file in the repo, so a session working in the repo
+can't add commands for the server to run; commands run as argument lists, never
+through a shell, and the review dialog lists every check before it runs.
+
+After Send to Claude, the session's next finished turn (via the Stop hook) is taken
+as its answer if it starts with lines like "R1: confirmed - <evidence>" (or wrong /
+unsure) and "Review feedback: ...", as the hand-back asks. Lumbergh saves it next to
+the review as `<review>.response.md`, shows the verdicts in the review panel, and
+logs an `answered` line (confirmed / wrong / unsure counts, unanswered ids, feedback)
+in `reviews/log.jsonl`. Lumbergh writes the file, not the session, so no extra
+permissions are needed; the text is parsed as data only.
+
+A folder that is not a session's own (e.g. the dev worktree) can be reviewed from the
+Worktrees panel: each row has a review button. The same review runs in that folder; its
+answer goes to a session you pick in the panel (never guessed), or you copy the review's
+path. Send to Claude refuses a session with no Claude running (a shell window).

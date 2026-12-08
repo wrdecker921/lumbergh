@@ -48,6 +48,7 @@ from lumbergh.routers import bill as bill_router
 from lumbergh.routers import comms as comms_router
 from lumbergh.routers import editor as editor_router
 from lumbergh.routers import glasses as glasses_router
+from lumbergh.routers import review as review_router
 from lumbergh.routers import worktrees as worktrees_router
 
 configure_logging()
@@ -185,6 +186,7 @@ app.include_router(bill_router.router)
 app.include_router(glasses_router.router)
 app.include_router(comms_router.router)
 app.include_router(editor_router.router)
+app.include_router(review_router.router)
 
 # Project root (parent of backend/)
 PROJECT_ROOT = Path(__file__).parent.parent.parent

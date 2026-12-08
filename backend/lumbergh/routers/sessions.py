@@ -26,6 +26,7 @@ from lumbergh import (
     git_snapshot,
     last_reply,
     quick_worktree,
+    review,
     session_attention,
     todo_spawn,
     worktrees,
@@ -491,6 +492,8 @@ def get_session_status(name: str) -> dict:
         pass
     result["lastReply"], result["lastReplyAt"] = last_reply.get(name)
     result["lastActivityAt"] = last_reply.last_activity(name)
+    job = review.get(name)
+    result["reviewState"] = job.state if job else None
     live = _live_monitor_state(name)
     if live is not None:
         result["idleState"], result["idleStateUpdatedAt"] = live
@@ -661,6 +664,7 @@ async def list_sessions():
                 "lastReply": status_info.get("lastReply"),
                 "lastReplyAt": status_info.get("lastReplyAt"),
                 "lastActivityAt": status_info.get("lastActivityAt"),
+                "reviewState": status_info.get("reviewState"),
                 "idleState": status_info.get("idleState"),
                 "idleStateUpdatedAt": status_info.get("idleStateUpdatedAt"),
                 "unseen": status_info.get("unseen", False),
@@ -701,6 +705,7 @@ async def list_sessions():
                     "lastReply": status_info.get("lastReply"),
                     "lastReplyAt": status_info.get("lastReplyAt"),
                     "lastActivityAt": status_info.get("lastActivityAt"),
+                    "reviewState": status_info.get("reviewState"),
                     "idleState": status_info.get("idleState"),
                     "idleStateUpdatedAt": status_info.get("idleStateUpdatedAt"),
                     "unseen": status_info.get("unseen", False),

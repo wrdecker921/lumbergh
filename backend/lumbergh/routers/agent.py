@@ -6,6 +6,7 @@ the activity adapters, and pane/send via tmux. Auth is enforced by AuthMiddlewar
 """
 
 import asyncio
+import logging
 import re
 import time
 from pathlib import Path
@@ -19,6 +20,8 @@ from lumbergh.activity.resolve import session_meta as _meta
 from lumbergh.detect import regions
 from lumbergh.idle_monitor import idle_monitor, tmux_ref
 from lumbergh.tmux_pty import capture_pane_text, send_text
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/agent")
 
@@ -253,4 +256,10 @@ def hook_event(name: str, body: HookEventBody):
         last_reply.touch_activity(name)
     if stop and body.last_message:
         last_reply.record(name, body.last_message)
+        try:
+            from lumbergh import review
+
+            review.capture_response(name, body.last_message)
+        except Exception:
+            logger.warning("could not record %s's review answer", name, exc_info=True)
     return {"session": name, "result": result}

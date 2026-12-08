@@ -1,0 +1,176 @@
+"""The project's own checks run before a review: found, isolated, reported."""
+
+import os
+from pathlib import Path
+
+from lumbergh import review_checks
+
+
+def _stub(path: Path, body: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/sh\n" + body + "\n")
+    path.chmod(0o755)
+
+
+def _python_project(
+    root: Path, pytest_body: str = 'echo "HOME=$HOME PYC=$PYTHONDONTWRITEBYTECODE"'
+) -> None:
+    (root / "pyproject.toml").write_text("[project]\nname='x'\n")
+    # The venv's python is a stub that ignores "-m pytest ..." and runs the body.
+    _stub(root / ".venv" / "bin" / "python", pytest_body)
+    _stub(root / ".venv" / "bin" / "pytest", "exit 0")
+    _stub(root / ".venv" / "bin" / "ruff", 'echo "ruff $*"; exit 1')
+
+
+def test_finds_python_checks_here_and_a_frontend_one_level_down(tmp_path):
+    _python_project(tmp_path)
+    fe = tmp_path / "frontend"
+    fe.mkdir()
+    (fe / "package.json").write_text('{"devDependencies": {"vitest": "^3"}}')
+    _stub(fe / "node_modules" / ".bin" / "vitest", "exit 0")
+    labels = [c.label for c in review_checks.detect(str(tmp_path))]
+    assert labels == ["pytest (.)", "ruff check (.)", "vitest (frontend)"]
+    argv = {c.label: c.argv for c in review_checks.detect(str(tmp_path))}
+    assert argv["pytest (.)"][1:] == ["-m", "pytest", "-q", "-p", "no:cacheprovider"]
+    assert argv["ruff check (.)"][1:] == ["check", "--no-cache", "."]
+    assert argv["vitest (frontend)"] == ["npx", "--no-install", "vitest", "run"]
+
+
+def test_no_venv_means_no_python_checks(tmp_path):
+    (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\n")
+    assert review_checks.detect(str(tmp_path)) == []
+    text, results = review_checks.run(str(tmp_path))
+    assert "No tests or linters found" in text
+    assert results == []
+
+
+def test_checks_run_with_a_throwaway_home_and_report_failures(tmp_path):
+    _python_project(tmp_path)
+    text, results = review_checks.run(str(tmp_path))
+    assert [r["result"] for r in results] == ["passed", "FAILED (exit 1)"]
+    home = text.split("HOME=", 1)[1].split()[0]
+    assert home != os.environ.get("HOME")
+    assert "lumbergh-review-home-" in home
+    assert not Path(home).exists()  # cleaned up afterwards
+    assert "PYC=1" in text
+    assert "ruff check --no-cache ." in text
+
+
+def test_a_hung_check_is_stopped(tmp_path, monkeypatch):
+    monkeypatch.setattr(review_checks, "CHECK_TIMEOUT", 1)
+    _python_project(tmp_path, pytest_body="sleep 5")
+    _, results = review_checks.run(str(tmp_path))
+    assert results[0]["result"] == "FAILED (exit timeout)"
+
+
+def _config(tmp_path, monkeypatch, data):
+    cfg = tmp_path / "cfg"
+    (cfg / "review").mkdir(parents=True)
+    (cfg / "review" / "checks.json").write_text(__import__("json").dumps(data))
+    monkeypatch.setattr(review_checks, "CONFIG_DIR", cfg)
+
+
+def test_a_repo_can_add_its_own_checks_from_lumberghs_config(tmp_path, monkeypatch):
+    repo = tmp_path / "anki"
+    _stub(repo / ".venv" / "bin" / "ankicards", 'echo "validated $*"')
+    _config(
+        tmp_path,
+        monkeypatch,
+        {str(repo): [{"label": "validate decks", "argv": [".venv/bin/ankicards", "validate"]}]},
+    )
+    checks = review_checks.detect(str(repo))
+    assert [c.label for c in checks] == ["validate decks"]
+    assert checks[0].argv == [str(repo / ".venv" / "bin" / "ankicards"), "validate"]
+    text, results = review_checks.run(str(repo))
+    assert results[0]["result"] == "passed"
+    assert "validated validate" in text
+
+
+def test_other_repos_and_escaping_programs_get_nothing(tmp_path, monkeypatch):
+    repo = tmp_path / "anki"
+    repo.mkdir()
+    _stub(tmp_path / "outside.sh", "echo hi")
+    _config(
+        tmp_path,
+        monkeypatch,
+        {
+            str(repo): [
+                {"label": "escape", "argv": ["../outside.sh"]},
+                {"label": "missing", "argv": [".venv/bin/nope"]},
+                {"label": "bad", "argv": "rm -rf /"},
+            ],
+            str(tmp_path / "other"): [{"label": "x", "argv": ["true"]}],
+        },
+    )
+    assert review_checks.detect(str(repo)) == []
+
+
+def test_configured_commands_never_go_through_a_shell(tmp_path, monkeypatch):
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _config(
+        tmp_path,
+        monkeypatch,
+        {str(repo): [{"label": "echo", "argv": ["echo", "a;", "touch", "x"]}]},
+    )
+    text, _ = review_checks.run(str(repo))
+    assert "a; touch x" in text  # printed as words, not run as a second command
+    assert not (repo / "x").exists()
+
+
+def test_lumberghs_own_environment_never_reaches_the_checks(tmp_path, monkeypatch):
+    # R3: the dev sandbox's LUMBERGH_DEV_SANDBOX / LUMBERGH_DATA_DIR leaked into
+    # Lumbergh's own test run and failed a test.
+    monkeypatch.setenv("LUMBERGH_DEV_SANDBOX", "1")
+    monkeypatch.setenv("LUMBERGH_DATA_DIR", "/somewhere")
+    _python_project(
+        tmp_path, pytest_body='echo "SB=[$LUMBERGH_DEV_SANDBOX] DD=[$LUMBERGH_DATA_DIR]"'
+    )
+    text, _ = review_checks.run(str(tmp_path))
+    assert "SB=[] DD=[]" in text
+
+
+def test_failing_test_names_lead_the_results(tmp_path):
+    _python_project(
+        tmp_path,
+        pytest_body=(
+            'echo "FAILED tests/test_a.py::test_one - assert 1 == 2"; '
+            'echo "ERROR tests/test_b.py::test_two"; echo "1 failed"; exit 1'
+        ),
+    )
+    text, results = review_checks.run(str(tmp_path))
+    assert text.startswith(
+        "**Failing tests:** pytest (.): FAILED tests/test_a.py::test_one - assert 1 == 2; "
+        "pytest (.): ERROR tests/test_b.py::test_two"
+    )
+    assert results[0]["failed"] == [
+        "FAILED tests/test_a.py::test_one - assert 1 == 2",
+        "ERROR tests/test_b.py::test_two",
+    ]
+
+
+def test_checks_come_from_the_repo_root_not_the_session_folder(tmp_path):
+    import subprocess as sp
+
+    _python_project(tmp_path)
+    (tmp_path / "frontend").mkdir()
+    sp.run(["git", "-C", str(tmp_path), "init", "-q"], check=True)
+    labels = [c.label for c in review_checks.detect(str(tmp_path / "frontend"))]
+    assert labels[:2] == ["pytest (.)", "ruff check (.)"]
+
+
+def test_big_files_are_compared_without_reading_them(tmp_path, monkeypatch):
+    # Re-review C-R4: hashing a large untracked file on every review was slow.
+    import subprocess as sp
+
+    sp.run(["git", "-C", str(tmp_path), "init", "-q"], check=True)
+    big = tmp_path / "big.bin"
+    big.write_bytes(b"x" * 100)
+    monkeypatch.setattr(review_checks, "HASH_MAX_BYTES", 10)
+    reads = []
+    real = Path.read_bytes
+    monkeypatch.setattr(Path, "read_bytes", lambda self: reads.append(self.name) or real(self))
+    before = review_checks.snapshot(str(tmp_path))
+    assert "big.bin" not in reads
+    big.write_bytes(b"y" * 120)
+    assert review_checks.touched(before, review_checks.snapshot(str(tmp_path))) == ["big.bin"]
