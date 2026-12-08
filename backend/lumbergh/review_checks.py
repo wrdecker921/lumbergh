@@ -109,12 +109,16 @@ def _repo_root(workdir: str) -> str:
         return workdir
 
 
-_FAILED_LINE = re.compile(r"^(?:FAILED|ERROR) \S.*|^\s*(?:FAIL|\u00d7)\s+\S.*", re.MULTILINE)
+_FAILED_LINE = re.compile(
+    r"^(?:FAILED|ERROR) \S.*|^\s*(?:FAIL|\u00d7)\s+\S.*|^\S+:\d+:\d+: [A-Z]+\d+ .*",
+    re.MULTILINE,
+)
 FAILED_NAMES_MAX = 20
 
 
 def failing_names(output: str) -> list[str]:
-    """Test names a failed run reports (pytest's FAILED/ERROR lines, vitest's FAIL lines)."""
+    """What a failed run reports: pytest's FAILED/ERROR lines, vitest's FAIL lines, and
+    linter errors (ruff's concise "file:line:col: CODE message")."""
     seen: list[str] = []
     for m in _FAILED_LINE.finditer(output):
         line = m.group(0).strip()[:200]
@@ -148,7 +152,13 @@ def _found(workdir: str) -> list[Check]:
                     Check(
                         f"ruff check ({rel})",
                         d,
-                        [str(venv_bin / "ruff"), "check", "--no-cache", "."],
+                        [
+                            str(venv_bin / "ruff"),
+                            "check",
+                            "--no-cache",
+                            "--output-format=concise",
+                            ".",
+                        ],
                     )
                 )
         pkg = d / "package.json"
@@ -236,7 +246,7 @@ def run(workdir: str) -> tuple[str, list[dict]]:
                 f" in `{c.cwd}`\n```\n{tail}\n```"
             )
     failing = [f"{r['check']}: {n}" for r in results for n in r.get("failed", [])]
-    head = ("**Failing tests:** " + "; ".join(failing) + "\n\n") if failing else ""
+    head = ("**Failing checks:** " + "; ".join(failing) + "\n\n") if failing else ""
     return head + "\n\n".join(parts), results
 
 

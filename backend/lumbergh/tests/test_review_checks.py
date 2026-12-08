@@ -32,7 +32,7 @@ def test_finds_python_checks_here_and_a_frontend_one_level_down(tmp_path):
     assert labels == ["pytest (.)", "ruff check (.)", "vitest (frontend)"]
     argv = {c.label: c.argv for c in review_checks.detect(str(tmp_path))}
     assert argv["pytest (.)"][1:] == ["-m", "pytest", "-q", "-p", "no:cacheprovider"]
-    assert argv["ruff check (.)"][1:] == ["check", "--no-cache", "."]
+    assert argv["ruff check (.)"][1:] == ["check", "--no-cache", "--output-format=concise", "."]
     assert argv["vitest (frontend)"] == ["npx", "--no-install", "vitest", "run"]
 
 
@@ -53,7 +53,7 @@ def test_checks_run_with_a_throwaway_home_and_report_failures(tmp_path):
     assert "lumbergh-review-home-" in home
     assert not Path(home).exists()  # cleaned up afterwards
     assert "PYC=1" in text
-    assert "ruff check --no-cache ." in text
+    assert "ruff check --no-cache --output-format=concise ." in text
 
 
 def test_a_hung_check_is_stopped(tmp_path, monkeypatch):
@@ -140,7 +140,7 @@ def test_failing_test_names_lead_the_results(tmp_path):
     )
     text, results = review_checks.run(str(tmp_path))
     assert text.startswith(
-        "**Failing tests:** pytest (.): FAILED tests/test_a.py::test_one - assert 1 == 2; "
+        "**Failing checks:** pytest (.): FAILED tests/test_a.py::test_one - assert 1 == 2; "
         "pytest (.): ERROR tests/test_b.py::test_two"
     )
     assert results[0]["failed"] == [
@@ -174,3 +174,18 @@ def test_big_files_are_compared_without_reading_them(tmp_path, monkeypatch):
     assert "big.bin" not in reads
     big.write_bytes(b"y" * 120)
     assert review_checks.touched(before, review_checks.snapshot(str(tmp_path))) == ["big.bin"]
+
+
+def test_lint_errors_lead_the_results_too(tmp_path):
+    # chapparal's review saw "ruff check FAILED" but not which rule or line.
+    _python_project(tmp_path)
+    _stub(
+        tmp_path / ".venv" / "bin" / "ruff",
+        'echo "chapparal/family.py:640:1: E402 Module level import not at top of file"; exit 1',
+    )
+    text, results = review_checks.run(str(tmp_path))
+    assert results[1]["failed"] == [
+        "chapparal/family.py:640:1: E402 Module level import not at top of file"
+    ]
+    assert "**Failing checks:**" in text
+    assert "ruff check (.): chapparal/family.py:640:1: E402" in text
