@@ -4,6 +4,7 @@ import { getApiBase } from '../config'
 import { parseSessionsPayload } from '../utils/sessionStatus'
 import type { Readiness, Verdict } from '../utils/reapVerdict'
 import { reapVerdict } from '../utils/reapVerdict'
+import ReviewChangesButton from './ReviewChanges'
 
 interface Row {
   path: string
@@ -112,6 +113,7 @@ function ProtectedRow({
             Protected: {row.protection?.reason}
           </span>
         </span>
+        <ReviewChangesButton folder={row.path} compact />
         {!row.protection?.auto && (
           <button
             onClick={onUnprotect}
@@ -276,6 +278,7 @@ export default function ReapPanel({ onClose }: { onClose: () => void }) {
                   >
                     {r.verdict.safe ? 'safe' : 'at risk'}
                   </span>
+                  <ReviewChangesButton folder={r.path} compact />
                   <button
                     onClick={(e) => {
                       e.preventDefault()

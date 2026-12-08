@@ -4,6 +4,7 @@ import { relativeDate } from '../../utils/relativeDate'
 import type { DiffData } from './types'
 import type { DiffHeader } from './utils'
 import BranchSelector from './BranchSelector'
+import ReviewChangesButton from '../ReviewChanges'
 import BranchActions from './BranchActions'
 
 interface RemoteStatus {
@@ -92,6 +93,21 @@ function reviewPrompt(commit: DiffHeader): string {
     `Review commit ${commit.shortHash}: "${commit.message}"\n` +
     `Run \`git show ${commit.hash}\` to see the full diff.`
   )
+}
+
+/** With a commit or a compare range open, the review defaults to starting there. */
+function reviewTarget(commit: Props['commit']) {
+  if (!commit) return undefined
+  const { compare } = commit
+  if (compare)
+    return {
+      rev: compare.from.hash,
+      label: `Everything after ${compare.from.shortHash} up to now (covers this range and anything newer)`,
+    }
+  return {
+    rev: `${commit.hash}~1`,
+    label: `${commit.shortHash} and everything after it, up to now`,
+  }
 }
 
 function CommitInfo({
@@ -208,6 +224,7 @@ const FileListHeader = memo(function FileListHeader({
             isPulling={isPulling}
           />
         )}
+        <ReviewChangesButton sessionName={sessionName} selected={reviewTarget(commit)} />
         <button
           onClick={onRefresh}
           className="px-2 py-1 bg-control-bg hover:bg-control-bg-hover rounded text-sm"

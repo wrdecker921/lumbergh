@@ -31,6 +31,8 @@ export interface Session extends SessionBase {
   lastReplyAt?: string | null
   /** Last prompt sent or turn finished, from Claude Code hooks (hooked sessions only). */
   lastActivityAt?: string | null
+  /** A "Review changes" run for this session: running / ready / error / sent / dismissed. */
+  reviewState?: string | null
   idleStateUpdatedAt?: string | null
   type?: 'direct' | 'worktree' | 'scratch'
   worktreeParentRepo?: string | null

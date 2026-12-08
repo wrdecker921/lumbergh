@@ -6,6 +6,7 @@ import type { Session } from './SessionCard'
 import SessionCard, { SessionCardFooter } from './SessionCard'
 import SessionCardActions from './SessionCardActions'
 import SessionCardEditForm from './SessionCardEditForm'
+import ReviewChangesButton from './ReviewChanges'
 import { useSessionActions } from '../hooks/useSessionActions'
 import {
   explorerStatusText,
@@ -198,6 +199,9 @@ function SessionRow({
       </td>
       <td className={CELL} onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-end gap-2">
+          {session.alive && session.workdir && (
+            <ReviewChangesButton sessionName={session.name} compact />
+          )}
           <SessionCardFooter
             session={session}
             cloudAtLimit={cloudAtLimit}
@@ -236,6 +240,9 @@ function StatusCell({ session, now }: { session: Session; now: number }) {
       <span className="inline-flex items-center gap-2">
         <span className={`w-2 h-2 rounded-full ${colors.dot}`} title={status.label} />
         <span className={`text-xs ${colors.text}`}>{explorerStatusText(session, now)}</span>
+        {session.reviewState === 'running' && (
+          <span className="text-xs text-accent">reviewing…</span>
+        )}
       </span>
     </td>
   )
