@@ -94,6 +94,8 @@ def test_a_needs_from_billy_list_is_asking(text):
         "All done, tests pass. Want me to also update the docs?",
         "Done.\n\nNEEDS FROM BILLY: nothing, all set.",
         "Done.\n\n**NEEDS FROM BILLY:** None.",
+        "Done.\n\nNEEDS FROM BILLY (none)",
+        "Done.\n\nNEEDS FROM BILLY: - nothing this time",
         "Done.\n\nNEEDS FROM BILLY\n",
         "The coordinator reads the NEEDS FROM BILLY list at the end of a reply.",
         # Only a line that starts with the marker counts, not one that mentions it.

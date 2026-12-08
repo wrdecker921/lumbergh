@@ -53,7 +53,8 @@ def asks_billy(text: str) -> bool:
     for match in _NEEDS_HEADING.finditer(text):
         after = (match.group(1) + "\n" + text[match.end() :]).strip()
         after = _LINE_MARK.sub("", _INLINE_MARK.sub("", after)).strip()
-        if after and not _NOTHING.match(after):
+        # "(none)", "- none", "— nothing": punctuation before the word still means none.
+        if after and not _NOTHING.match(after.lstrip("([{-:*_ \u2013\u2014")):
             return True
     return False
 
