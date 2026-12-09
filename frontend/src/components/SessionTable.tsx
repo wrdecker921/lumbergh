@@ -3,6 +3,7 @@ import type { ComponentProps } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ChevronDown, ChevronRight, ChevronUp } from 'lucide-react'
 import ScheduledClock from './ScheduledClock'
+import UpdateMarker from './UpdateMarker'
 import type { Session } from './SessionCard'
 import SessionCard, { SessionCardFooter } from './SessionCard'
 import SessionCardActions from './SessionCardActions'
@@ -258,6 +259,7 @@ function NameCell({ session, nested }: { session: Session; nested: boolean }) {
         {nested && <span className="text-text-muted mr-1">└</span>}
         {session.theOne && <span className="text-amber mr-1">★</span>}
         <ScheduledClock jobs={session.scheduled} className="mr-1" />
+        <UpdateMarker pending={session.updatePending} className="mr-1" />
         {title}
       </div>
       <div

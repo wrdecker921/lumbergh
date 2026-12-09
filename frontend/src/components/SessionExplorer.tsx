@@ -4,6 +4,7 @@ import { ChevronsLeft, ChevronsRight, MoreHorizontal, Trash2, UserRoundCog } fro
 import { getApiBase } from '../config'
 import type { SessionBase } from '../utils/sessionStatus'
 import ScheduledClock from './ScheduledClock'
+import UpdateMarker from './UpdateMarker'
 import {
   explorerStatusText,
   getSessionStatus,
@@ -337,20 +338,6 @@ async function fetchComms(): Promise<CommEntry[]> {
   } catch {
     return []
   }
-}
-
-/** Claude Code installed an update this session hasn't restarted onto yet. */
-function UpdateMarker({ pending }: { pending?: boolean }) {
-  if (!pending) return null
-  return (
-    <span
-      data-testid="update-pending"
-      className="shrink-0 text-[11px] text-warning"
-      title="Claude Code update installed: restart to apply (… → Restart Claude, or the ↻ in the header for all idle sessions)"
-    >
-      ↻
-    </span>
-  )
 }
 
 /** Arrow colours, one per live conversation (CommMark.pair), cycling past the end. */

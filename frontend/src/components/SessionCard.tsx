@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import BabysitToggle from './BabysitToggle'
 import ScheduledClock from './ScheduledClock'
+import UpdateMarker from './UpdateMarker'
 import SessionCardEditForm from './SessionCardEditForm'
 import SessionCardActions from './SessionCardActions'
 import SessionCardBadges from './SessionCardBadges'
@@ -214,6 +215,7 @@ export default function SessionCard({
             <h3 className="font-semibold text-text-primary truncate flex items-center gap-1.5">
               <span className="truncate">{displayTitle}</span>
               <ScheduledClock jobs={session.scheduled} />
+              <UpdateMarker pending={session.updatePending} />
             </h3>
             {showOriginalName && <p className="text-xs text-text-muted truncate">{session.name}</p>}
           </div>

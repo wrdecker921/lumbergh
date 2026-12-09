@@ -132,7 +132,8 @@ def tmux_ref(target: str) -> str:
 
 def update_pending_in(pane: str) -> bool:
     """Whether a pane capture shows Claude Code's installed-update notice."""
-    return IdleMonitor.UPDATE_PENDING_TEXT in _ANSI_PATTERN.sub("", pane).lower()
+    text = _ANSI_PATTERN.sub("", pane).lower()
+    return any(t in text for t in IdleMonitor.UPDATE_PENDING_TEXTS)
 
 
 class IdleMonitor:
@@ -156,8 +157,9 @@ class IdleMonitor:
     # How long a hook-reported "working" may sit on a perfectly still pane before the
     # screen wins again (an interrupted turn never sends Stop).
     HOOK_STALE_WORKING_SECONDS = 30.0
-    # Claude Code's footer after an auto-update ("✔ Update installed · restart to apply").
-    UPDATE_PENDING_TEXT = "restart to apply"
+    # Claude Code's footer after an auto-update: "✔ Update installed · restart to apply",
+    # or in newer versions "✓ Update installed · Restart to update".
+    UPDATE_PENDING_TEXTS = ("restart to apply", "restart to update")
     UPDATE_CHECK_SECONDS = 30.0
     FINGERPRINT_LINE_COUNT = 20
     # How long a session must sit continuously IDLE before we spend a cheap-LLM

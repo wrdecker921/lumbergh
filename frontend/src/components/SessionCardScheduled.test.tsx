@@ -40,3 +40,10 @@ describe('SessionCard scheduled clock', () => {
     expect(screen.queryByTestId('scheduled-clock')).toBeNull()
   })
 })
+
+describe('SessionCard update marker', () => {
+  it('marks a card whose Claude Code has an update waiting for a restart', () => {
+    renderCard(session({ updatePending: true }))
+    expect(screen.getByTestId('update-pending').getAttribute('title')).toContain('restart')
+  })
+})

@@ -9,6 +9,11 @@ def test_the_update_footer_is_recognised():
     assert update_pending_in(pane)
 
 
+def test_the_newer_wording_is_recognised():
+    # Claude Code 2.1.3xx, seen on the laptop 2026-12-09 (rhythm-pulse).
+    assert update_pending_in("  ⏵⏵ auto mode on\n  ✓ Update installed · Restart to update")
+
+
 def test_colour_codes_do_not_hide_it():
     assert update_pending_in("\x1b[32m✔ Update installed\x1b[0m · \x1b[1mRestart to apply\x1b[0m")
 
