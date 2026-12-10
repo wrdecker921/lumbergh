@@ -176,6 +176,11 @@ class Job:
     # A worktree review started from a session's row: that session reviews it, gets it
     # back, and shows it on its row.
     owner: str | None = None
+    # Someone else's pull request, reviewed in a throwaway checkout: its number. The
+    # hand-back then asks the session for its opinion, not for fixes.
+    pr: int | None = None
+    # For a pull request: its CI results on GitHub, handed to the reviewer as evidence.
+    ci: str | None = None
     # Files left out of the review because the change was too big (see Bundle.cut).
     cut_files: list[str] = field(default_factory=list)
     paths: list[str] = field(default_factory=list)
@@ -755,7 +760,8 @@ def _save(workdir: str, name: str, job: Job, bundle: Bundle) -> Path:
     cost = f"${job.cost_usd:.2f} (list-price estimate)" if job.cost_usd is not None else "n/a"
     header = (
         f"# Review of {label}{' (folder ' + str(job.folder) + ')' if job.folder else ''}\n\n"
-        f"- Reviewer: {reviewers()[job.reviewer]['label']}\n"
+        + (f"- Pull request #{job.pr} at {(job.head or '')[:8]}\n" if job.pr else "")
+        + f"- Reviewer: {reviewers()[job.reviewer]['label']}\n"
         f"- Range: {bundle.base[:12]}..{bundle.head[:12]} (plus uncommitted work)\n"
         f"- Files: {len(bundle.files)}"
         f"{f'; NOT REVIEWED (too big, left out whole): {len(bundle.cut)} - ' + ', '.join(bundle.cut) if bundle.cut else ''}"
@@ -818,6 +824,8 @@ def start(
     run_checks: bool = True,
     folder: str | None = None,
     owner: str | None = None,
+    pr: int | None = None,
+    ci: str | None = None,
 ) -> Job:
     """Begin a review in a background thread; raises ReviewError if it can't start.
     ``folder`` marks a folder review (no session of its own); it is part of the job from
@@ -846,6 +854,8 @@ def start(
         run_checks=run_checks,
         folder=folder,
         owner=owner,
+        pr=pr,
+        ci=ci,
     )
     _jobs[name] = job
     _persist(name, job)  # a restart mid-review then shows it as interrupted, not gone
@@ -861,13 +871,21 @@ def _run(name: str, workdir: str, job: Job, bundle: Bundle) -> None:
     before = review_checks.snapshot(workdir)
     try:
         if job.run_checks:
-            results, job.checks = review_checks.run(workdir)
+            results, job.checks = review_checks.run(workdir, pr_copy=job.pr is not None)
             section = (
                 "## Check results (run by Lumbergh just now, in this folder, before your review)\n\n"
                 + results
             )
         else:
             section = "## Check results\n\nNot run: the user asked for a quick read-only review."
+        if job.pr:
+            section += (
+                "\n\nThese checks ran in a throwaway copy of the pull request, with the session "
+                "checkout's own environment borrowed (nothing installed); the version used is "
+                "noted per check."
+            )
+        if job.ci:
+            section += "\n\n" + job.ci
         prompt = bundle.prompt.replace(CHECKS_SLOT, section)
         job.review, job.cost_usd, job.raw = run_reviewer(job.reviewer, workdir, prompt)
         job.duration_s = time.monotonic() - t0
@@ -1018,6 +1036,10 @@ def _capture(name: str, job: Job, text: str) -> bool:
         logger.warning("could not save %s's answer to its review", name, exc_info=True)
     job.state = "answered"
     _persist(name, job)
+    if job.pr:  # the opinion is in: the throwaway PR checkout has done its job
+        from lumbergh import review_prs
+
+        review_prs.remove_checkout(job.folder)
     counts = {
         v: sum(1 for a in answers if a["verdict"] == v) for v in ("confirmed", "wrong", "unsure")
     }
@@ -1043,10 +1065,16 @@ def review_id(path: str) -> str:
     return Path(path).stem
 
 
-def handback_prompt(path: str) -> str:
-    """The one line typed into the session: where the review is and what to do with it."""
-    text = " ".join(template("handback.md").split())
-    return text.replace("{path}", path).replace("{id}", review_id(path))
+def handback_prompt(path: str, pr: int | None = None, folder: str | None = None) -> str:
+    """The one line typed into the session: where the review is and what to do with it.
+    For someone else's pull request: an opinion, not fixes."""
+    text = " ".join(template("pr_opinion.md" if pr else "handback.md").split())
+    return (
+        text.replace("{path}", path)
+        .replace("{id}", review_id(path))
+        .replace("{pr}", str(pr or ""))
+        .replace("{folder}", folder or "")
+    )
 
 
 def mark(name: str, state: str) -> None:

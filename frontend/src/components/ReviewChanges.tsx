@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import MarkdownPreview from '@uiw/react-markdown-preview'
-import { ClipboardCheck, Loader2, X } from 'lucide-react'
+import { ClipboardCheck, Loader2, Plus, X } from 'lucide-react'
 import { getApiBase } from '../config'
 
 export interface ReviewJob {
@@ -83,6 +83,7 @@ async function call(
   loop?: ReviewLoop | null
   folder?: string | null
   worktrees?: Worktree[]
+  prMoved?: { reviewed: string; now: string } | null
   detail?: string
 }> {
   let res: Response
@@ -113,6 +114,7 @@ function useReview(target: Target) {
   // A session's row can be showing a review of one of its worktrees (folder).
   const [folder, setFolder] = useState<string | null>(null)
   const [worktrees, setWorktrees] = useState<Worktree[]>([])
+  const [prMoved, setPrMoved] = useState<{ reviewed: string; now: string } | null>(null)
   const refresh = useCallback(
     () =>
       call(statusUrl(target))
@@ -121,6 +123,7 @@ function useReview(target: Target) {
           setLoop(d.loop ?? null)
           setFolder(d.folder ?? null)
           setWorktrees(d.worktrees ?? [])
+          setPrMoved(d.prMoved ?? null)
         })
         .catch(() => {}),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -135,7 +138,7 @@ function useReview(target: Target) {
     const id = setInterval(refresh, 3000)
     return () => clearInterval(id)
   }, [job?.state, looping, refresh])
-  return { job, loop, folder, worktrees, refresh }
+  return { job, loop, folder, worktrees, prMoved, refresh }
 }
 
 function loopLook(loop: ReviewLoop) {
@@ -212,7 +215,7 @@ function ReviewButton({
   compact: boolean
   selected?: ReviewTarget
 }) {
-  const { job, loop, folder, worktrees, refresh } = useReview(target)
+  const { job, loop, folder, worktrees, prMoved, refresh } = useReview(target)
   // The review this row shows may be of one of the session's worktrees.
   const active: Target = folder ? { folder } : target
   const [asking, setAsking] = useState(false)
@@ -255,6 +258,7 @@ function ReviewButton({
         {running ? <Loader2 size={14} className="animate-spin" /> : <ClipboardCheck size={14} />}
         {!compact && label}
       </button>
+      <NewReviewButton show={ready && !running} onClick={() => setAsking(true)} />
       {asking && (
         <NoteDialog
           onCancel={() => setAsking(false)}
@@ -262,6 +266,11 @@ function ReviewButton({
           target={target}
           selected={selected}
           worktrees={worktrees}
+          onPrStarted={(detail) => {
+            setAsking(false)
+            if (detail) setError(detail)
+            else void refresh()
+          }}
         />
       )}
       {error && <ErrorToast text={error} onClose={() => setError(null)} />}
@@ -272,9 +281,33 @@ function ReviewButton({
           loop={loop}
           onClose={() => setOpen(false)}
           refresh={refresh}
+          prMoved={prMoved}
+          onAnother={() => {
+            setOpen(false)
+            setAsking(true)
+          }}
         />
       )}
     </>
+  )
+}
+
+/** A finished review (ready or answered) never blocks the next: this starts another,
+ * which then becomes the row's current one. Only a running review blocks. */
+function NewReviewButton({ show, onClick }: { show: boolean; onClick: () => void }) {
+  if (!show) return null
+  return (
+    <button
+      onClick={(e) => {
+        e.stopPropagation()
+        onClick()
+      }}
+      data-testid="review-new"
+      title="Start another review (the finished one stays saved)"
+      className="inline-flex items-center rounded p-1 text-xs bg-control-bg hover:bg-control-bg-hover text-text-secondary"
+    >
+      <Plus size={14} />
+    </button>
   )
 }
 
@@ -285,12 +318,16 @@ function OpenReview({
   loop,
   onClose,
   refresh,
+  onAnother,
+  prMoved,
 }: {
   target: Target
   job: ReviewJob | null
   loop: ReviewLoop | null
   onClose: () => void
   refresh: () => Promise<void>
+  onAnother: () => void
+  prMoved?: { reviewed: string; now: string } | null
 }) {
   if (loop?.state === 'running')
     return (
@@ -303,6 +340,8 @@ function OpenReview({
       job={job}
       loop={loop}
       onClose={onClose}
+      onAnother={onAnother}
+      prMoved={prMoved}
       onDone={() => {
         onClose()
         void refresh()
@@ -514,12 +553,14 @@ function NoteDialog({
   onStart,
   selected,
   worktrees = [],
+  onPrStarted,
 }: {
   target: Target
   onCancel: () => void
   onStart: (req: StartRequest) => void
   selected?: ReviewTarget
   worktrees?: Worktree[]
+  onPrStarted?: (detail?: string) => void
 }) {
   const [where, setWhere] = useState('')
   const info = useScopeInfo(where ? { folder: where } : target)
@@ -548,6 +589,7 @@ function NoteDialog({
       <div className="p-4 space-y-3 text-sm" data-testid="review-note-dialog">
         <h2 className="font-semibold text-text-primary">Review changes in {targetLabel(target)}</h2>
         <WherePicker target={target} worktrees={worktrees} where={where} setWhere={setWhere} />
+        <PrInboxFor target={target} onStarted={onPrStarted} />
         <p className="text-text-tertiary text-xs">
           A fresh Claude (it has not seen this session's conversation) reads the changes and answers
           in a fixed format. It can read files but not change them.
@@ -583,7 +625,8 @@ function NoteDialog({
             onChange={(e) => setRunChecks(e.target.checked)}
             data-testid="review-run-checks"
           />
-          Run the project's tests and linters first (slower; the reviewer gets the results)
+          Run the project's tests and linters first, for the review started below (slower; the
+          reviewer gets the results)
         </label>
         {runChecks && info && (
           <p className="-mt-2 ml-6 text-xs text-text-tertiary" data-testid="review-checks-list">
@@ -633,12 +676,16 @@ function ReviewPanel({
   loop,
   onClose,
   onDone,
+  onAnother,
+  prMoved,
 }: {
   target: Target
   job: ReviewJob
   loop?: ReviewLoop | null
   onClose: () => void
   onDone: () => void
+  onAnother?: () => void
+  prMoved?: { reviewed: string; now: string } | null
 }) {
   const [problem, setProblem] = useState<string | null>(null)
   // After a loop the session that was fixing is the natural one to send to.
@@ -670,6 +717,7 @@ function ReviewPanel({
       </div>
       <div className="flex-1 overflow-y-auto px-4 py-3 text-sm" data-testid="review-panel">
         <LoopSummary loop={loop} />
+        <PrMovedNote moved={prMoved} />
         {job.state === 'error' ? (
           <p className="text-danger">The review failed: {job.error}</p>
         ) : (
@@ -683,28 +731,14 @@ function ReviewPanel({
         {job.path && <p className="mt-3 text-xs text-text-muted break-all">Saved: {job.path}</p>}
         {problem && <p className="mt-2 text-xs text-danger">{problem}</p>}
       </div>
-      <div className="flex justify-end gap-2 px-4 py-3 border-t border-border-default text-sm">
-        <button
-          onClick={() => act('dismiss')}
-          className="px-3 py-1.5 rounded bg-control-bg hover:bg-control-bg-hover"
-        >
-          Dismiss
-        </button>
-        {job.state === 'ready' && isFolder(target) && (
-          <SessionPicker value={sendTo} onChange={setSendTo} path={job.path} />
-        )}
-        {job.state === 'ready' && (
-          <button
-            onClick={() => act('send')}
-            disabled={isFolder(target) && !sendTo}
-            data-testid="review-send"
-            title="Types one line into the session (only when it is idle) pointing at the saved review"
-            className="px-3 py-1.5 rounded bg-accent text-white hover:opacity-90 disabled:opacity-50"
-          >
-            Send to Claude
-          </button>
-        )}
-      </div>
+      <ReviewFooter
+        target={target}
+        job={job}
+        sendTo={sendTo}
+        setSendTo={setSendTo}
+        act={act}
+        onAnother={onAnother}
+      />
     </Modal>
   )
 }
@@ -1082,5 +1116,211 @@ function WherePicker({
         ))}
       </select>
     </label>
+  )
+}
+
+/** Only a session's own dialog has an inbox: a folder has no session to answer. */
+function PrInboxFor({
+  target,
+  onStarted,
+}: {
+  target: Target
+  onStarted?: (detail?: string) => void
+}) {
+  if (isFolder(target) || !onStarted) return null
+  return <PrInbox session={target.session} onStarted={onStarted} />
+}
+
+interface PrRow {
+  number: number
+  title: string
+  author: string
+  updatedAt: string | null
+  draft: boolean
+  head: string
+  url: string
+  /** The PR of the branch this session is on: its own work, reviewed as above. */
+  own: boolean
+  /** GitHub's review decision is APPROVED: ready to merge as far as reviews go. */
+  approved?: boolean
+  /** Where it stands with you, for the first two groups. */
+  state?: string
+  /** Your own PR (gh's login): its tests and linters run by default. */
+  mine?: boolean
+}
+
+function age(iso: string | null): string {
+  if (!iso) return ''
+  const days = Math.floor((Date.now() - Date.parse(iso)) / 86_400_000)
+  return days < 1 ? 'today' : `${days}d`
+}
+
+/** The repo's open pull requests, the ones asking for your review first. Reviewing one
+ * uses a throwaway checkout; the result shows on this row and goes back to this session
+ * for its opinion. Read-only on GitHub. */
+function PrInbox({
+  session,
+  onStarted,
+}: {
+  session: string
+  onStarted: (detail?: string) => void
+}) {
+  const [inbox, setInbox] = useState<{
+    available: boolean
+    waiting: PrRow[]
+    reviewed: PrRow[]
+    other: PrRow[]
+  } | null>(null)
+  const [runChecks, setRunChecks] = useState(false)
+  const [busy, setBusy] = useState<number | null>(null)
+  useEffect(() => {
+    call(`${getApiBase()}/sessions/${enc(session)}/prs`)
+      .then((d) => setInbox(d as unknown as typeof inbox))
+      .catch(() => setInbox({ available: false, waiting: [], reviewed: [], other: [] }))
+  }, [session])
+  const review = async (p: PrRow) => {
+    setBusy(p.number)
+    const d = await call(`${getApiBase()}/sessions/${enc(session)}/prs/${p.number}/review`, {
+      run_checks: Boolean(p.mine) || runChecks,
+    })
+    setBusy(null)
+    onStarted(d.detail)
+  }
+  const rows = (list: PrRow[]) =>
+    list.map((p) => (
+      <li key={p.number} className="flex items-center gap-2">
+        <a
+          href={p.url}
+          target="_blank"
+          rel="noreferrer"
+          className="shrink-0 font-mono text-text-tertiary hover:underline"
+        >
+          #{p.number}
+        </a>
+        <span className="flex-1 min-w-0 truncate text-text-primary" title={p.title}>
+          {p.title}
+        </span>
+        <span className="shrink-0 text-text-tertiary">
+          {[p.author, age(p.updatedAt), p.draft && 'draft', p.approved && 'approved', p.state]
+            .filter(Boolean)
+            .join(' · ')}
+        </span>
+        {p.own ? (
+          <span className="shrink-0 text-text-tertiary">your branch</span>
+        ) : (
+          <button
+            onClick={() => void review(p)}
+            disabled={busy !== null}
+            data-testid={`pr-review-${p.number}`}
+            className="shrink-0 px-2 py-0.5 rounded bg-accent/20 text-accent hover:bg-accent/30 disabled:opacity-50"
+          >
+            {busy === p.number ? 'Starting…' : 'Review'}
+          </button>
+        )}
+      </li>
+    ))
+  return (
+    <details className="text-xs" data-testid="pr-inbox" open>
+      <summary className="cursor-pointer text-text-secondary">
+        Pull requests
+        {inbox?.available && inbox.waiting.length > 0
+          ? ` - ${inbox.waiting.length} waiting on you`
+          : ''}
+      </summary>
+      {!inbox ? (
+        <p className="mt-1 text-text-tertiary">Loading pull requests…</p>
+      ) : !inbox.available ||
+        inbox.waiting.length + (inbox.reviewed ?? []).length + inbox.other.length === 0 ? (
+        <p className="mt-1 text-text-tertiary">
+          No pull requests to show (none open, or gh can't see this repo).
+        </p>
+      ) : (
+        <div className="mt-1 space-y-2 max-h-56 overflow-y-auto">
+          <p className="font-semibold text-text-secondary">
+            Waiting on you ({inbox.waiting.length})
+          </p>
+          <ul className="space-y-1">{rows(inbox.waiting)}</ul>
+          {(inbox.reviewed ?? []).length > 0 && (
+            <>
+              <p className="font-semibold text-text-secondary">
+                You reviewed, not approved to merge yet ({inbox.reviewed.length})
+              </p>
+              <ul className="space-y-1">{rows(inbox.reviewed)}</ul>
+            </>
+          )}
+          <p className="font-semibold text-text-secondary">Other open PRs ({inbox.other.length})</p>
+          <ul className="space-y-1">{rows(inbox.other)}</ul>
+          <label className="flex items-center gap-2 text-text-tertiary">
+            <input
+              type="checkbox"
+              checked={runChecks}
+              onChange={(e) => setRunChecks(e.target.checked)}
+            />
+            Also run tests and linters for other people's PRs (their unmerged code; your own PRs
+            always run them)
+          </label>
+        </div>
+      )}
+    </details>
+  )
+}
+
+/** The result window's buttons: Review another, Dismiss, and Send to Claude. */
+function ReviewFooter({
+  target,
+  job,
+  sendTo,
+  setSendTo,
+  act,
+  onAnother,
+}: {
+  target: Target
+  job: ReviewJob
+  sendTo: string
+  setSendTo: (v: string) => void
+  act: (what: 'send' | 'dismiss') => Promise<void>
+  onAnother?: () => void
+}) {
+  return (
+    <div className="flex justify-end gap-2 px-4 py-3 border-t border-border-default text-sm">
+      {onAnother && (
+        <button
+          onClick={onAnother}
+          className="mr-auto px-3 py-1.5 rounded bg-control-bg hover:bg-control-bg-hover"
+        >
+          Review another
+        </button>
+      )}
+      <button
+        onClick={() => act('dismiss')}
+        className="px-3 py-1.5 rounded bg-control-bg hover:bg-control-bg-hover"
+      >
+        Dismiss
+      </button>
+      {job.state === 'ready' && isFolder(target) && (
+        <SessionPicker value={sendTo} onChange={setSendTo} path={job.path} />
+      )}
+      {job.state === 'ready' && (
+        <button
+          onClick={() => act('send')}
+          disabled={isFolder(target) && !sendTo}
+          data-testid="review-send"
+          title="Types one line into the session (only when it is idle) pointing at the saved review"
+          className="px-3 py-1.5 rounded bg-accent text-white hover:opacity-90 disabled:opacity-50"
+        >
+          Send to Claude
+        </button>
+      )}
+    </div>
+  )
+}
+
+/** A pull request that got new commits after its review: say which commit was read. */
+function PrMovedNote({ moved }: { moved?: { reviewed: string; now: string } | null }) {
+  if (!moved) return null
+  return (
+    <p className="mb-3 text-xs text-warning">
+      PR has moved on since this review: reviewed {moved.reviewed}, head is now {moved.now}
+    </p>
   )
 }

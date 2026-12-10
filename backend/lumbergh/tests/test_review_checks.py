@@ -208,3 +208,53 @@ def test_a_configured_check_can_opt_into_the_real_home(tmp_path, monkeypatch):
     real, temp = [line for line in text.splitlines() if line.startswith("HOME=")]
     assert real == f"HOME={Path.home()}"
     assert "lumbergh-review-home-" in temp
+
+
+def test_vitest_in_a_pr_copy_is_not_run_when_the_pr_changes_package_lock(tmp_path):
+    from lumbergh import review_checks
+
+    checkout, copy = tmp_path / "checkout", tmp_path / "copy"
+    for d, lock in ((checkout, '{"v": 1}'), (copy, '{"v": 2}')):
+        d.mkdir()
+        (d / "package.json").write_text('{"devDependencies": {"vitest": "1"}}')
+        (d / "package-lock.json").write_text(lock)
+    (checkout / "node_modules" / ".bin").mkdir(parents=True)
+    (checkout / "node_modules" / ".bin" / "vitest").write_text("")
+    review_checks.borrow_environment(str(copy), str(checkout))
+    _text, results = review_checks.run(str(copy), pr_copy=True)
+    assert results == [
+        {
+            "check": "vitest (.)",
+            "result": "not run: this PR changes package-lock.json; node_modules is the checkout's",
+        }
+    ]
+
+
+def test_a_pr_copys_test_run_names_installed_packages_its_lock_no_longer_lists(tmp_path):
+    # An import can pass locally only because a package the lock dropped is still
+    # installed (kricanovo still had packages #32 removed; the httpx2 case). Named, not
+    # skipped.
+    from lumbergh import review_checks
+
+    checkout, copy = tmp_path / "checkout", tmp_path / "copy"
+    for d in (checkout, copy):
+        d.mkdir()
+        (d / "pyproject.toml").write_text('[project]\nname = "proj"\n')
+    (copy / "uv.lock").write_text(
+        '[[package]]\nname = "pytest"\nversion = "9.0.0"\n\n'
+        '[[package]]\nname = "proj"\nversion = "0.1.0"\n'
+    )
+    vbin = checkout / ".venv" / "bin"
+    vbin.mkdir(parents=True)
+    (vbin / "python").write_text("#!/bin/sh\nexit 0\n")
+    (vbin / "python").chmod(0o755)
+    (vbin / "pytest").write_text("")
+    site = checkout / ".venv" / "lib" / "python3.12" / "site-packages"
+    site.mkdir(parents=True)
+    for d in ("pytest-9.0.0", "proj-0.1.0", "pip-25.0", "httpx2-1.0.0", "old_thing-2.0"):
+        (site / f"{d}.dist-info").mkdir()
+    review_checks.borrow_environment(str(copy), str(checkout))
+    text, results = review_checks.run(str(copy), pr_copy=True)
+    assert results[0]["result"] == "passed"  # not skipped for this alone
+    assert "Installed but not in this PR's lock: httpx2, old_thing" in text
+    assert "pip" not in text.split("Installed but not in this PR's lock:")[1].split("\n")[0]

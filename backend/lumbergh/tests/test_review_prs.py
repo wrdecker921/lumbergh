@@ -1,0 +1,574 @@
+"""The pull-request inbox: a repo's open PRs, waiting-on-you first, each reviewable in a
+throwaway checkout that Lumbergh cleans up itself.
+
+GitHub is faked twice over: ``gh`` is stubbed, and "origin" is a local bare repo that
+carries ``refs/pull/7/head`` the way GitHub does.
+"""
+
+import subprocess
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from lumbergh import review, review_prs
+from lumbergh.routers import review as review_router
+
+_REAL_RUN = review.review_checks.run
+
+
+def _git(cwd, *args):
+    return subprocess.run(
+        ["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def _commit(repo, name, text, msg):
+    (repo / name).write_text(text)
+    _git(repo, "add", name)
+    _git(repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", msg)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def github(tmp_path):
+    """A bare 'GitHub' with main and PR #7 (a teammate's branch, never fetched locally)."""
+    hub = tmp_path / "hub.git"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(hub))
+    seed = tmp_path / "seed"
+    _git(tmp_path, "clone", "-q", str(hub), str(seed))
+    _commit(seed, "pyproject.toml", '[project]\nname = "proj"\n', "project")
+    _commit(seed, "a.py", "x = 1\n", "base")
+    _git(seed, "push", "-q", "origin", "HEAD:main")
+    _git(seed, "checkout", "-q", "-b", "teammate")
+    _commit(seed, "uv.lock", '[[package]]\nname = "ruff"\nversion = "0.17.6"\n', "bump ruff")
+    head = _commit(seed, "a.py", "x = 2\n", "teammate change")
+    _git(seed, "push", "-q", "origin", "HEAD:refs/pull/7/head")
+    return hub, head
+
+
+@pytest.fixture
+def repo(github, tmp_path):
+    """The session's own checkout, on main."""
+    hub, _ = github
+    r = tmp_path / "proj"
+    _git(tmp_path, "clone", "-q", str(hub), str(r))
+    return r
+
+
+OPEN = [
+    {
+        "number": 7,
+        "title": "Teammate change",
+        "author": {"login": "pat"},
+        "createdAt": "2026-12-08T10:00:00Z",
+        "updatedAt": "2026-12-09T10:00:00Z",
+        "isDraft": False,
+        "headRefName": "teammate",
+        "baseRefName": "main",
+        "body": "Make x two.",
+        "url": "https://github.com/me/proj/pull/7",
+        "reviewDecision": "REVIEW_REQUIRED",
+        "latestReviews": [],
+    },
+    {
+        "number": 8,
+        "title": "Someone else's draft",
+        "author": {"login": "sam"},
+        "createdAt": "2026-12-09T09:00:00Z",
+        "updatedAt": "2026-12-09T11:00:00Z",
+        "isDraft": True,
+        "headRefName": "draft",
+        "baseRefName": "main",
+        "body": "",
+        "url": "https://github.com/me/proj/pull/8",
+        "reviewDecision": "REVIEW_REQUIRED",
+        "latestReviews": [],
+    },
+    {
+        "number": 9,
+        "title": "Another one",
+        "author": {"login": "lee"},
+        "createdAt": "2026-12-07T09:00:00Z",
+        "updatedAt": "2026-12-09T12:00:00Z",
+        "isDraft": False,
+        "headRefName": "other",
+        "baseRefName": "main",
+        "body": "",
+        "url": "https://github.com/me/proj/pull/9",
+        # I approved, but it still needs a code owner: stays with me.
+        "reviewDecision": "REVIEW_REQUIRED",
+        "latestReviews": [{"author": {"login": "me"}, "state": "APPROVED"}],
+    },
+    {
+        "number": 10,
+        "title": "Ready to merge",
+        "author": {"login": "kim"},
+        "createdAt": "2026-12-06T09:00:00Z",
+        "updatedAt": "2026-12-09T13:00:00Z",
+        "isDraft": False,
+        "headRefName": "ready",
+        "baseRefName": "main",
+        "body": "",
+        "url": "https://github.com/me/proj/pull/10",
+        "reviewDecision": "APPROVED",
+        "latestReviews": [{"author": {"login": "me"}, "state": "APPROVED"}],
+    },
+    {
+        "number": 11,
+        "title": "Unprotected repo, reviewed",
+        "author": {"login": "jo"},
+        "createdAt": "2026-12-06T09:00:00Z",
+        "updatedAt": "2026-12-09T08:00:00Z",
+        "isDraft": False,
+        "headRefName": "loose",
+        "baseRefName": "main",
+        "body": "",
+        "url": "https://github.com/me/proj/pull/11",
+        # No branch protection: GitHub gives no decision, so my review is the end of it.
+        "reviewDecision": "",
+        "latestReviews": [{"author": {"login": "me"}, "state": "COMMENTED"}],
+    },
+    {
+        "number": 13,
+        "title": "My own change",
+        "author": {"login": "me"},
+        "createdAt": "2026-12-06T09:00:00Z",
+        "updatedAt": "2026-12-09T06:00:00Z",
+        "isDraft": False,
+        "headRefName": "mine",
+        "baseRefName": "main",
+        "body": "",
+        "url": "https://github.com/me/proj/pull/13",
+        "reviewDecision": "",
+        "latestReviews": [],
+    },
+    {
+        "number": 12,
+        "title": "I asked for changes",
+        "author": {"login": "ash"},
+        "createdAt": "2026-12-06T09:00:00Z",
+        "updatedAt": "2026-12-09T07:00:00Z",
+        "isDraft": False,
+        "headRefName": "fixme",
+        "baseRefName": "main",
+        "body": "",
+        "url": "https://github.com/me/proj/pull/12",
+        "reviewDecision": "CHANGES_REQUESTED",
+        "latestReviews": [{"author": {"login": "me"}, "state": "CHANGES_REQUESTED"}],
+    },
+]
+
+
+@pytest.fixture(autouse=True)
+def _clean(tmp_path, monkeypatch):
+    monkeypatch.setattr(review, "CONFIG_DIR", tmp_path / "config")
+    monkeypatch.setattr(review.review_checks, "CONFIG_DIR", tmp_path / "config")
+    monkeypatch.setattr(review.review_checks, "run", lambda _w, **_k: ("(checks stubbed)", []))
+    monkeypatch.setattr(review_prs, "checkout_root", lambda: tmp_path / "config" / "pr-checkouts")
+    review.reset()
+    review_prs.reset()
+    yield
+    review.reset()
+
+
+HEAD = [""]  # the PR's head on "GitHub", as gh pr view reports it
+
+
+@pytest.fixture
+def gh(monkeypatch, github):
+    HEAD[0] = github[1]
+    """gh: the open PRs, and which of them ask for my review (#7 only)."""
+    calls = []
+
+    def fake(_workdir, args):
+        calls.append(args)
+        if args[:2] == ["api", "user"]:
+            return {"login": "me"}
+        if args[:2] == ["pr", "view"]:
+            found = [p for p in OPEN if str(p["number"]) == args[2]]
+            ci = [
+                {
+                    "__typename": "CheckRun",
+                    "name": "ruff",
+                    "status": "COMPLETED",
+                    "conclusion": "SUCCESS",
+                },
+                {
+                    "__typename": "CheckRun",
+                    "name": "pytest",
+                    "status": "COMPLETED",
+                    "conclusion": "FAILURE",
+                },
+                {"__typename": "StatusContext", "context": "deploy", "state": "PENDING"},
+            ]
+            return (
+                {**found[0], "state": "OPEN", "statusCheckRollup": ci, "headRefOid": HEAD[0]}
+                if found
+                else None
+            )
+        if "--search" in args:
+            query = args[args.index("--search") + 1]
+            if query == "review-requested:@me":
+                return [{"number": 7}]
+            if query == "review-involves:@me":
+                return [{"number": n} for n in (7, 9, 10, 11, 12)]
+        return OPEN
+
+    monkeypatch.setattr(review_prs, "_gh_json", fake)
+    return calls
+
+
+@pytest.fixture
+def client(repo, monkeypatch, tmp_path):
+    monkeypatch.setattr(review_router, "get_session_workdir", lambda _name: repo)
+    monkeypatch.setattr(review_router.Path, "home", staticmethod(lambda: tmp_path))
+    monkeypatch.setattr(review_router.idle_monitor, "live_targets", lambda: ["s"])
+    monkeypatch.setattr(review_router.agent_restart, "restart_blocker", lambda _ref: None)
+    monkeypatch.setattr(review_router, "tmux_ref", lambda n: n)
+    app = FastAPI()
+    app.include_router(review_router.router)
+    return TestClient(app)
+
+
+def _wait(name):
+    import time
+
+    for _ in range(300):
+        job = review.get(name)
+        if job and job.state != "running" and not review.busy():
+            return job
+        time.sleep(0.02)
+    raise AssertionError("review never finished")
+
+
+@pytest.mark.usefixtures("gh")
+def test_prs_on_me_come_first_until_they_are_ready_to_merge(client):
+    prs = client.get("/api/sessions/s/prs").json()
+    # Asked of me and not reviewed yet, then ones I reviewed that still can't merge.
+    assert [(p["number"], p["state"]) for p in prs["waiting"]] == [(7, "not reviewed yet")]
+    assert [(p["number"], p["state"]) for p in prs["reviewed"]] == [
+        (9, "you approved; not approved to merge yet"),
+        (12, "you requested changes"),
+    ]
+    # Ready to merge drops out (tagged), as does a reviewed PR on an unprotected repo
+    # (no decision from GitHub); drafts last.
+    others = {p["number"]: p for p in prs["other"]}
+    assert [p["number"] for p in prs["other"]] == [10, 11, 13, 8]
+    assert others[10]["approved"] is True
+    assert others[11]["approved"] is False
+    assert prs["waiting"][0]["author"] == "pat"
+
+
+def test_the_waiting_query_is_review_requested_of_me(client, gh):
+    client.get("/api/sessions/s/prs")
+    queries = [a[a.index("--search") + 1] for a in gh if "--search" in a]
+    assert queries == ["review-requested:@me", "review-involves:@me"]
+    assert sum(1 for a in gh if a[:2] == ["pr", "list"]) == 3  # a couple of calls, not one per PR
+
+
+def test_without_gh_there_is_no_inbox(client, monkeypatch):
+    monkeypatch.setattr(review_prs, "_gh_json", lambda _w, _a: None)
+    prs = client.get("/api/sessions/s/prs").json()
+    assert prs["available"] is False
+    assert prs["waiting"] == []
+    assert prs["reviewed"] == []
+    assert prs["other"] == []
+
+
+@pytest.mark.usefixtures("gh")
+def test_reviewing_a_pr_uses_a_throwaway_checkout_and_the_pr_as_goal(
+    client, repo, github, monkeypatch
+):
+    _, head = github
+    seen = []
+    monkeypatch.setattr(
+        review,
+        "run_reviewer",
+        lambda _r, _w, prompt: seen.append(prompt) or ("## Verdict\n**ship**", 0.1, ["x"]),
+    )
+    before = _git(repo, "status", "--porcelain=v1", "--branch")
+    r = client.post("/api/sessions/s/prs/7/review", json={})
+    assert r.status_code == 200, r.text
+    job = r.json()["job"]
+    key = review.folder_key(job["folder"])
+    job = _wait(key)
+    # The session's own checkout is untouched: same branch, nothing changed, no worktree.
+    assert _git(repo, "status", "--porcelain=v1", "--branch") == before
+    assert "worktree" not in _git(repo, "worktree", "list")[len(str(repo)) :]
+    # The review is of exactly the PR's commit, against the PR's text, owned by the row.
+    assert job.head == head
+    assert job.owner == "s"
+    assert job.pr == 7
+    assert job.run_checks is False  # someone else's code: not run unless asked
+    assert "Pull request #7: Teammate change" in seen[0]
+    assert "teammate change" in seen[0]
+    # And it shows on the session's row.
+    assert client.get("/api/sessions/s/review").json()["job"]["pr"] == 7
+
+
+@pytest.mark.usefixtures("gh")
+def test_the_hand_back_for_someone_elses_pr_asks_for_an_opinion_not_a_fix(client, monkeypatch):
+    monkeypatch.setattr(
+        review, "run_reviewer", lambda *_a: ("## Verdict\n**fix first**", 0.1, ["x"])
+    )
+    typed = []
+    monkeypatch.setattr(review_router, "send_text", lambda _ref, text: typed.append(text) or True)
+    monkeypatch.setattr(review_router.idle_monitor, "note_input", lambda _n: None)
+    from lumbergh.idle_detector import SessionState
+
+    monkeypatch.setattr(review_router.idle_monitor, "get_state", lambda _n: SessionState.IDLE)
+    job = client.post("/api/sessions/s/prs/7/review", json={}).json()["job"]
+    _wait(review.folder_key(job["folder"]))
+    r = client.post("/api/review/folder/send", json={"path": job["folder"], "session": "s"})
+    assert r.status_code == 200, r.text
+    line = typed[0]
+    assert "pull request #7" in line.lower()
+    assert "not the author" in line
+    assert "agree" in line
+    assert "Do not change" in line
+    assert "post" in line  # nothing posted to GitHub
+    assert "Never push" in line
+
+
+@pytest.mark.usefixtures("gh")
+def test_the_throwaway_checkout_is_removed_when_the_review_is_dismissed(client, monkeypatch):
+    monkeypatch.setattr(review, "run_reviewer", lambda *_a: ("## Verdict\n**ship**", 0.1, ["x"]))
+    job = client.post("/api/sessions/s/prs/7/review", json={}).json()["job"]
+    folder = job["folder"]
+    _wait(review.folder_key(folder))
+    from pathlib import Path
+
+    assert Path(folder).is_dir()
+    client.post("/api/review/folder/dismiss", json={"path": folder})
+    assert not Path(folder).exists()
+
+
+@pytest.mark.usefixtures("gh")
+def test_a_new_pr_review_from_the_row_removes_the_previous_checkout(client, monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.setattr(review, "run_reviewer", lambda *_a: ("## Verdict\n**ship**", 0.1, ["x"]))
+    first = client.post("/api/sessions/s/prs/7/review", json={}).json()["job"]["folder"]
+    _wait(review.folder_key(first))
+    second = client.post("/api/sessions/s/prs/7/review", json={}).json()["job"]["folder"]
+    _wait(review.folder_key(second))
+    assert Path(second).is_dir()
+    assert not Path(first).exists() or first == second
+    leftovers = list((Path(second).parent).iterdir())
+    assert leftovers == [Path(second)]
+
+
+@pytest.mark.usefixtures("gh")
+def test_a_pr_on_the_branch_the_session_is_on_is_marked_as_its_own(client, repo):
+    _git(repo, "checkout", "-q", "-b", "teammate")
+    prs = client.get("/api/sessions/s/prs").json()
+    assert prs["waiting"][0]["own"] is True
+    assert prs["reviewed"][0]["own"] is False
+
+
+def _fake_venv(repo, log):
+    """A .venv whose python records how it was run (PYTHONPATH, cwd, args) and passes."""
+    vbin = repo / ".venv" / "bin"
+    vbin.mkdir(parents=True)
+    py = vbin / "python"
+    py.write_text(f'#!/bin/sh\necho "PYTHONPATH=$PYTHONPATH CWD=$PWD ARGS=$*" >> "{log}"\nexit 0\n')
+    py.chmod(0o755)
+    (vbin / "pytest").write_text("#!/bin/sh\n")
+    (vbin / "pytest").chmod(0o755)
+
+
+@pytest.mark.usefixtures("gh")
+def test_a_pr_reviews_checks_run_in_its_copy_with_the_checkouts_environment(
+    client, repo, monkeypatch, tmp_path
+):
+    import lumbergh.review_checks as rc
+
+    monkeypatch.setattr(review.review_checks, "run", _REAL_RUN)
+    log = tmp_path / "ran.log"
+    _fake_venv(repo, log)
+    monkeypatch.setattr(review, "run_reviewer", lambda *_a: ("## Verdict\n**ship**", 0.1, ["x"]))
+    job = client.post("/api/sessions/s/prs/7/review", json={"run_checks": True}).json()["job"]
+    job = _wait(review.folder_key(job["folder"]))
+    assert [c["result"] for c in job.checks] == ["passed"]
+    ran = log.read_text()
+    # Run in the PR's copy, with the PR's code first on the import path.
+    assert f"CWD={job.folder}" in ran
+    assert f"PYTHONPATH={job.folder}" in ran
+    assert rc  # imported for the monkeypatch target
+    # Removing the copy unlinks the borrowed .venv; the checkout's own stays.
+    client.post("/api/review/folder/dismiss", json={"path": job.folder})
+    assert not Path(job.folder).exists()
+    assert (repo / ".venv" / "bin" / "python").is_file()
+
+
+@pytest.mark.usefixtures("gh")
+def test_with_no_environment_to_borrow_the_review_says_checks_could_not_run(client, monkeypatch):
+    monkeypatch.setattr(review.review_checks, "run", _REAL_RUN)
+    seen = []
+    monkeypatch.setattr(
+        review, "run_reviewer", lambda _r, _w, prompt: seen.append(prompt) or ("ok", 0.1, ["x"])
+    )
+    job = client.post("/api/sessions/s/prs/7/review", json={"run_checks": True}).json()["job"]
+    _wait(review.folder_key(job["folder"]))
+    assert "Checks could not run in the pull request's copy" in seen[0]
+
+
+@pytest.mark.usefixtures("gh")
+def test_my_own_prs_are_marked_so_their_checks_default_on(client):
+    prs = client.get("/api/sessions/s/prs").json()
+    rows = {p["number"]: p for p in prs["waiting"] + prs["reviewed"] + prs["other"]}
+    assert rows[13]["mine"] is True
+    assert [n for n, r in rows.items() if r["mine"]] == [13]
+
+
+@pytest.mark.usefixtures("gh")
+def test_an_answered_pr_review_can_still_be_dismissed_after_its_copy_is_gone(client, monkeypatch):
+    # The answer removes the throwaway copy; Dismiss then said 400 "not a git folder"
+    # and the result window would not close (Billy, PR #37, 2026-12-10).
+    monkeypatch.setattr(review, "run_reviewer", lambda *_a: ("## Verdict\n**ship**", 0.1, ["x"]))
+    job = client.post("/api/sessions/s/prs/7/review", json={}).json()["job"]
+    key = review.folder_key(job["folder"])
+    _wait(key)
+    review_prs.remove_checkout(job["folder"])  # as the captured answer does
+    review.mark(key, "answered")
+    r = client.post("/api/review/folder/dismiss", json={"path": job["folder"]})
+    assert r.status_code == 200, r.text
+    assert review.get(key).state == "dismissed"
+
+
+@pytest.mark.usefixtures("gh")
+def test_a_new_review_from_the_row_cleans_up_a_finished_pr_copy_but_not_one_awaiting_an_answer(
+    client, monkeypatch
+):
+    monkeypatch.setattr(review, "run_reviewer", lambda *_a: ("## Verdict\n**ship**", 0.1, ["x"]))
+    first = client.post("/api/sessions/s/prs/7/review", json={}).json()["job"]["folder"]
+    key = review.folder_key(first)
+    _wait(key)
+    review.mark(key, "sent")  # handed to the session, which may be reading the copy
+    client.post("/api/sessions/s/review", json={})
+    _wait("s")
+    assert Path(first).is_dir()
+    review.mark(key, "answered")
+    client.post("/api/sessions/s/review", json={})
+    _wait("s")
+    assert not Path(first).exists()
+
+
+def _ruff_venv(repo, version, log):
+    """A .venv with ruff ``version`` installed (dist-info) whose ruff records its runs."""
+    vbin = repo / ".venv" / "bin"
+    vbin.mkdir(parents=True)
+    (vbin / "python").write_text("#!/bin/sh\nexit 0\n")
+    (vbin / "python").chmod(0o755)
+    (vbin / "ruff").write_text(f'#!/bin/sh\necho "ruff ran" >> "{log}"\nexit 0\n')
+    (vbin / "ruff").chmod(0o755)
+    site = repo / ".venv" / "lib" / "python3.12" / "site-packages"
+    site.mkdir(parents=True)
+    (site / f"ruff-{version}.dist-info").mkdir()
+
+
+@pytest.mark.usefixtures("gh")
+def test_a_check_whose_tool_differs_from_the_prs_lock_is_not_run_and_says_why(
+    client, repo, monkeypatch, tmp_path
+):
+    # kricanovo #36 bumps ruff to 0.17.6; the checkout still had 0.15.22, whose E402
+    # became a false "fix first" (2026-12-10).
+    monkeypatch.setattr(review.review_checks, "run", _REAL_RUN)
+    log = tmp_path / "ruff.log"
+    _ruff_venv(repo, "0.15.22", log)
+    seen = []
+    monkeypatch.setattr(
+        review, "run_reviewer", lambda _r, _w, prompt: seen.append(prompt) or ("ok", 0.1, ["x"])
+    )
+    job = client.post("/api/sessions/s/prs/7/review", json={"run_checks": True}).json()["job"]
+    job = _wait(review.folder_key(job["folder"]))
+    assert not log.exists()  # never ran with the wrong ruff
+    assert [c["result"] for c in job.checks] == [
+        "not run: ruff 0.15.22 installed, this PR pins 0.17.6"
+    ]
+    assert "ruff 0.15.22 installed, this PR pins 0.17.6" in seen[0]
+
+
+@pytest.mark.usefixtures("gh")
+def test_a_matching_tool_runs_and_its_version_is_recorded(client, repo, monkeypatch, tmp_path):
+    monkeypatch.setattr(review.review_checks, "run", _REAL_RUN)
+    log = tmp_path / "ruff.log"
+    _ruff_venv(repo, "0.17.6", log)
+    monkeypatch.setattr(review, "run_reviewer", lambda *_a: ("ok", 0.1, ["x"]))
+    job = client.post("/api/sessions/s/prs/7/review", json={"run_checks": True}).json()["job"]
+    job = _wait(review.folder_key(job["folder"]))
+    assert log.exists()
+    assert job.checks[0]["result"] == "passed"
+    assert job.checks[0]["version"] == "ruff 0.17.6"
+
+
+@pytest.mark.usefixtures("gh")
+def test_the_reviewer_gets_the_prs_ci_and_is_told_how_to_weigh_it(client, monkeypatch, github):
+    seen = []
+    monkeypatch.setattr(
+        review, "run_reviewer", lambda _r, _w, prompt: seen.append(prompt) or ("ok", 0.1, ["x"])
+    )
+    job = client.post("/api/sessions/s/prs/7/review", json={}).json()["job"]
+    _wait(review.folder_key(job["folder"]))
+    prompt = seen[0]
+    assert f"CI on GitHub for {github[1][:8]}" in prompt
+    assert "ruff: passed" in prompt
+    assert "pytest: failed" in prompt
+    assert "deploy: pending" in prompt
+    assert "environment discrepancy, not a code finding" in prompt
+
+
+@pytest.mark.usefixtures("gh")
+def test_the_result_names_the_reviewed_commit_and_says_when_the_pr_has_moved_on(
+    client, monkeypatch, github
+):
+    monkeypatch.setattr(review, "run_reviewer", lambda *_a: ("ok", 0.1, ["x"]))
+    job = client.post("/api/sessions/s/prs/7/review", json={}).json()["job"]
+    job = _wait(review.folder_key(job["folder"]))
+    assert f"Pull request #7 at {github[1][:8]}" in Path(job.path).read_text()
+    assert client.get("/api/sessions/s/review").json()["prMoved"] is None
+    HEAD[0] = "21edb2c7" + "0" * 32  # a new commit lands on the PR
+    review_prs.reset()
+    moved = client.get("/api/sessions/s/review").json()["prMoved"]
+    assert moved == {"reviewed": github[1][:7], "now": "21edb2c"}
+
+
+@pytest.mark.usefixtures("gh")
+def test_pytest_is_not_run_when_the_pr_changes_a_library_the_environment_has_older(
+    client, repo, monkeypatch, tmp_path
+):
+    # kricanovo #35 upgrades pillow / pyarrow / websockets; the borrowed .venv still had
+    # the old ones, so its "passed" tested nothing about the change (2026-12-10).
+    monkeypatch.setattr(review.review_checks, "run", _REAL_RUN)
+    log = tmp_path / "py.log"
+    vbin = repo / ".venv" / "bin"
+    vbin.mkdir(parents=True)
+    (vbin / "python").write_text(f'#!/bin/sh\necho ran >> "{log}"\nexit 0\n')
+    (vbin / "python").chmod(0o755)
+    (vbin / "pytest").write_text("#!/bin/sh\n")
+    site = repo / ".venv" / "lib" / "python3.12" / "site-packages"
+    site.mkdir(parents=True)
+    (site / "pytest-9.0.0.dist-info").mkdir()
+    (site / "pillow-12.3.0.dist-info").mkdir()
+    (site / "python_dateutil-2.9.0.post0.dist-info").mkdir()
+    lock = (
+        '[[package]]\nname = "ruff"\nversion = "0.17.6"\n\n'
+        '[[package]]\nname = "pytest"\nversion = "9.0.0"\n\n'
+        '[[package]]\nname = "pillow"\nversion = "12.4.0"\n\n'
+        '[[package]]\nname = "python-dateutil"\nversion = "2.9.0.post0"\n'
+    )
+    monkeypatch.setattr(review, "run_reviewer", lambda *_a: ("ok", 0.1, ["x"]))
+    real_prepare = review_prs.prepare
+
+    def prepare_with_lock(*a, **k):
+        folder, pr, base = real_prepare(*a, **k)
+        (Path(folder) / "uv.lock").write_text(lock)
+        return folder, pr, base
+
+    monkeypatch.setattr(review_prs, "prepare", prepare_with_lock)
+    job = client.post("/api/sessions/s/prs/7/review", json={"run_checks": True}).json()["job"]
+    job = _wait(review.folder_key(job["folder"]))
+    assert not log.exists()
+    assert job.checks[0]["result"] == "not run: pillow 12.3.0 installed, this PR pins 12.4.0"

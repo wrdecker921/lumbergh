@@ -37,6 +37,7 @@ import re
 import subprocess
 import tempfile
 import time
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -58,6 +59,9 @@ class Check:
     # deploy.sh status, which finds the prod clone under ~/deploy). Opt-in per entry, for
     # commands confirmed read-only; tests and linters always get a throwaway HOME.
     real_home: bool = False
+    # The Python tool a found check runs (pytest / ruff): its version can be compared
+    # with a pull request's lock before the check is trusted (see run(pr_copy=True)).
+    tool: str | None = None
 
 
 def _candidates(root: Path) -> list[Path]:
@@ -159,6 +163,7 @@ def _found(workdir: str) -> list[Check]:
                         f"pytest ({rel})",
                         d,
                         [str(venv_bin / "python"), "-m", "pytest", "-q", "-p", "no:cacheprovider"],
+                        tool="pytest",
                     )
                 )
             if (venv_bin / "ruff").exists():
@@ -173,6 +178,7 @@ def _found(workdir: str) -> list[Check]:
                             "--output-format=concise",
                             ".",
                         ],
+                        tool="ruff",
                     )
                 )
         pkg = d / "package.json"
@@ -184,7 +190,14 @@ def _found(workdir: str) -> list[Check]:
             deps = {**data.get("dependencies", {}), **data.get("devDependencies", {})}
             if "vitest" in deps:
                 rel = d.name if d != Path(workdir) else "."
-                checks.append(Check(f"vitest ({rel})", d, ["npx", "--no-install", "vitest", "run"]))
+                checks.append(
+                    Check(
+                        f"vitest ({rel})",
+                        d,
+                        ["npx", "--no-install", "vitest", "run"],
+                        tool="vitest",
+                    )
+                )
     return checks
 
 
@@ -211,10 +224,152 @@ def _env(home: str) -> dict[str, str]:
     return env
 
 
-def run(workdir: str) -> tuple[str, list[dict]]:
-    """Run the detected checks; returns (markdown for the reviewer, one result per check)."""
+ENV_DIRS = (".venv", "node_modules")
+
+
+def borrow_environment(copy: str, checkout: str) -> list[str]:
+    """Give a throwaway copy of ``checkout`` (a pull request's) the checkout's own
+    environments: each ``.venv`` / ``node_modules`` next to a project file is linked into
+    the same place in the copy, read-only use, nothing installed. Returns what it linked."""
+    linked = []
+    for d in _candidates(Path(checkout)):
+        rel = d.relative_to(checkout)
+        for env_dir in ENV_DIRS:
+            src, dst = d / env_dir, Path(copy) / rel / env_dir
+            if src.is_dir() and dst.parent.is_dir() and not dst.exists():
+                dst.symlink_to(src, target_is_directory=True)
+                linked.append(str(rel / env_dir))
+    return linked
+
+
+def _pythonpath(cwd: Path, env: dict[str, str]) -> dict[str, str]:
+    """The copy's own code first on the import path: a borrowed .venv usually holds an
+    editable install of the checkout, which would otherwise be what the tests import."""
+    first = [str(cwd)] + ([str(cwd / "src")] if (cwd / "src").is_dir() else [])
+    rest = env.get("PYTHONPATH")
+    return {**env, "PYTHONPATH": os.pathsep.join(first + ([rest] if rest else []))}
+
+
+def _installed(cwd: Path, tool: str) -> str | None:
+    """The version of ``tool`` in the .venv at ``cwd``, from its dist-info folder."""
+    for info in (cwd / ".venv" / "lib").glob(f"python*/site-packages/{tool}-*.dist-info"):
+        return info.name[len(tool) + 1 : -len(".dist-info")]
+    return None
+
+
+def _locked(cwd: Path, tool: str) -> str | None:
+    """The version of ``tool`` that the uv.lock at ``cwd`` pins, if any."""
+    try:
+        data = tomllib.loads((cwd / "uv.lock").read_text())
+    except (OSError, ValueError):
+        return None
+    for pkg in data.get("package", []):
+        if isinstance(pkg, dict) and pkg.get("name") == tool:
+            return str(pkg.get("version") or "") or None
+    return None
+
+
+def _norm(name: str) -> str:
+    return re.sub(r"[-_.]+", "_", name).lower()
+
+
+def _installed_all(cwd: Path) -> dict[str, tuple[str, str]]:
+    """Every package in the .venv at ``cwd``: normalised name -> (name, version)."""
+    found = {}
+    for info in (cwd / ".venv" / "lib").glob("python*/site-packages/*.dist-info"):
+        name, _, version = info.name[: -len(".dist-info")].partition("-")
+        found[_norm(name)] = (name, version)
+    return found
+
+
+def _locked_all(cwd: Path) -> dict[str, str]:
+    """Every package the uv.lock at ``cwd`` pins: normalised name -> version."""
+    try:
+        data = tomllib.loads((cwd / "uv.lock").read_text())
+    except (OSError, ValueError):
+        return {}
+    return {
+        _norm(str(p["name"])): str(p.get("version") or "")
+        for p in data.get("package", [])
+        if isinstance(p, dict) and p.get("name") and p.get("version")
+    }
+
+
+MISMATCH_SHOWN = 3
+# Installed by the tooling itself, never listed in a project's lock.
+_INSTALLER_BASICS = frozenset({"pip", "setuptools", "wheel", "_virtualenv", "uv"})
+
+
+def _project_name(cwd: Path) -> str | None:
+    try:
+        return str(tomllib.loads((cwd / "pyproject.toml").read_text())["project"]["name"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _unlisted(c: Check) -> list[str]:
+    """Packages installed in a borrowed .venv that the PR's uv.lock doesn't list: local
+    imports may work only because of them (a dependency the PR forgot, still there)."""
+    pinned = _locked_all(c.cwd)
+    if not pinned:
+        return []
+    own = _norm(_project_name(c.cwd) or "")
+    return [
+        name
+        for key, (name, _v) in sorted(_installed_all(c.cwd).items())
+        if key not in pinned and key not in _INSTALLER_BASICS and key != own
+    ]
+
+
+def _tool_mismatch(c: Check) -> str | None:
+    """For a pull request's copy: why the borrowed environment can't speak for the PR,
+    or None. A linter only needs its own version to match the PR's lock; a test run
+    needs every installed package to (kricanovo #35: pillow, pyarrow, websockets were the
+    old versions, so its tests said nothing about the upgrade). Node: a package-lock.json
+    that differs from the checkout's means the borrowed node_modules is not the PR's."""
+    if c.tool == "vitest":
+        modules = c.cwd / "node_modules"
+        if modules.is_symlink():
+            theirs = modules.resolve().parent / "package-lock.json"
+            ours = c.cwd / "package-lock.json"
+            try:
+                if ours.read_bytes() != theirs.read_bytes():
+                    return "this PR changes package-lock.json; node_modules is the checkout's"
+            except OSError:
+                return None
+        return None
+    if not c.tool:
+        return None
+    if c.tool != "pytest":
+        have, pinned = _installed(c.cwd, c.tool), _locked(c.cwd, c.tool)
+        if have and pinned and have != pinned:
+            return f"{c.tool} {have} installed, this PR pins {pinned}"
+        return None
+    pinned_all = _locked_all(c.cwd)
+    diffs = [
+        f"{name} {version} installed, this PR pins {pinned_all[key]}"
+        for key, (name, version) in sorted(_installed_all(c.cwd).items())
+        if key in pinned_all and pinned_all[key] != version
+    ]
+    if not diffs:
+        return None
+    more = len(diffs) - MISMATCH_SHOWN
+    return "; ".join(diffs[:MISMATCH_SHOWN]) + (f" (+{more} more)" if more > 0 else "")
+
+
+def run(workdir: str, pr_copy: bool = False) -> tuple[str, list[dict]]:
+    """Run the detected checks; returns (markdown for the reviewer, one result per check).
+    ``pr_copy``: a pull request's throwaway copy with a borrowed environment (see
+    borrow_environment) - its own code goes first on PYTHONPATH."""
     checks = detect(workdir)
     if not checks:
+        if pr_copy:
+            return (
+                "Checks could not run in the pull request's copy: no environment to borrow "
+                "(no .venv or node_modules in the session's checkout). Say so under Not "
+                "checked.",
+                [{"check": "checks", "result": "could not run: no environment"}],
+            )
         return (
             "No tests or linters found to run (looked for a .venv with pytest/ruff and vitest).",
             [],
@@ -229,12 +384,36 @@ def run(workdir: str) -> tuple[str, list[dict]]:
                 results.append({"check": c.label, "result": "skipped (time budget used up)"})
                 parts.append(f"### {c.label}\nskipped: the checks' time budget was used up")
                 continue
+            mismatch = _tool_mismatch(c) if pr_copy else None
+            if mismatch:
+                results.append({"check": c.label, "result": f"not run: {mismatch}"})
+                parts.append(
+                    f"### {c.label}: not run\nThe borrowed environment differs from this "
+                    f"pull request's lock ({mismatch}), so its result would not be the PR's. "
+                    "Do not base a finding on this check; rely on CI below."
+                    + (
+                        " The tests could not run with this PR's dependencies: your verdict "
+                        "rests on reading the diff plus CI, and the Verdict line must say so."
+                        if c.tool in ("pytest", "vitest")
+                        else ""
+                    )
+                )
+                continue
+            version = (
+                f"{c.tool} {_installed(c.cwd, c.tool)}"
+                if c.tool and _installed(c.cwd, c.tool)
+                else None
+            )
             t0 = time.monotonic()
             try:
                 r = subprocess.run(
                     c.argv,
                     cwd=c.cwd,
-                    env=_env(str(Path.home()) if c.real_home else home),
+                    env=(
+                        _pythonpath(c.cwd, _env(home))
+                        if pr_copy
+                        else _env(str(Path.home()) if c.real_home else home)
+                    ),
                     capture_output=True,
                     text=True,
                     errors="replace",
@@ -251,9 +430,25 @@ def run(workdir: str) -> tuple[str, list[dict]]:
             verdict = "passed" if code == 0 else f"FAILED (exit {code})"
             failed = failing_names(out) if code != 0 else []
             results.append(
-                {"check": c.label, "result": verdict, "seconds": round(took, 1), "failed": failed}
+                {
+                    "check": c.label,
+                    "result": verdict,
+                    "seconds": round(took, 1),
+                    "failed": failed,
+                    **({"version": version} if version else {}),
+                }
             )
             tail = out[-OUTPUT_TAIL_CHARS:]
+            unlisted = _unlisted(c) if pr_copy and c.tool == "pytest" else []
+            if unlisted:
+                more = len(unlisted) - MISMATCH_SHOWN
+                tail = (
+                    "Installed but not in this PR's lock: "
+                    + ", ".join(unlisted[:MISMATCH_SHOWN])
+                    + (f" (+{more} more)" if more > 0 else "")
+                    + " - local imports may work only because these are still installed.\n"
+                    + tail
+                )
             names = ("Failing: " + "; ".join(failed) + "\n") if failed else ""
             parts.append(
                 f"### {c.label}: {verdict} in {took:.0f}s\n{names}`{' '.join(Path(a).name if i == 0 else a for i, a in enumerate(c.argv))}`"

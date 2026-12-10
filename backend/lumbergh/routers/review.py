@@ -7,7 +7,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from lumbergh import agent_restart, review, review_checks, review_loop, review_pr
+from lumbergh import agent_restart, review, review_checks, review_loop, review_pr, review_prs
 from lumbergh.idle_detector import SessionState
 from lumbergh.idle_monitor import idle_monitor, tmux_ref
 from lumbergh.routers.sessions import get_session_workdir, get_stored_sessions
@@ -46,7 +46,18 @@ def review_status(name: str):
         "loop": review_loop.as_dict(review_loop.get(key)),
         "worktrees": _unowned_worktrees(workdir) if workdir else [],
         "pr": review_pr.summary(review_pr.find(workdir)) if workdir else None,
+        "prMoved": _pr_moved(workdir, job),
     }
+
+
+def _pr_moved(workdir: str | None, job) -> dict | None:
+    """A PR review whose PR has new commits since: reviewed vs current head."""
+    if not (workdir and job and job.pr and job.head):
+        return None
+    now = review_prs.head_now(workdir, job.pr)
+    if now and now != job.head:
+        return {"reviewed": job.head[:7], "now": now[:7]}
+    return None
 
 
 def _unowned_worktrees(workdir: str) -> list[dict]:
@@ -79,6 +90,7 @@ def start_review(name: str, body: StartBody | None = None):
     body = body or StartBody()
     _no_loop(name)
     workdir = get_session_workdir(name)
+    review_prs.prune(name)  # this review replaces the row's finished PR review
     # The goal is the branch's open PR if it has one, else the commit messages - never
     # the session's latest reply, which is often about something unrelated (kricanovo's
     # review got a household to-do list).
@@ -114,7 +126,8 @@ def _hand_back(key: str, session: str, prompt: str | None = None):
         )
     if idle_monitor.get_state(session) is not SessionState.IDLE:
         raise HTTPException(status_code=409, detail=BUSY)
-    if not send_text(tmux_ref(session), prompt or review.handback_prompt(job.path)):
+    line = prompt or review.handback_prompt(job.path, pr=job.pr, folder=job.folder)
+    if not send_text(tmux_ref(session), line):
         raise HTTPException(status_code=500, detail=f"could not type into {session}")
     idle_monitor.note_input(session)
     if key != session:
@@ -253,10 +266,16 @@ class FolderBody(BaseModel):
 
 @router.post("/review/folder/dismiss")
 def dismiss_folder_review(body: FolderBody):
-    key = review.folder_key(_folder(body.path))
+    # A known review needs no live folder: a pull request's throwaway copy is removed
+    # once the session answers, and Dismiss must still work then.
+    key = review.folder_key(body.path)
+    if review.get(key) is None:
+        key = review.folder_key(_folder(body.path))
     job = review.get(key)
     if job and job.state != "running":
         review.mark(key, "dismissed")
+        if job.pr:
+            review_prs.remove_checkout(job.folder)
     return {"job": review.as_dict(review.get(key))}
 
 
@@ -320,3 +339,46 @@ def start_folder_loop(body: FolderLoopBody):
 @router.post("/review/folder/loop/stop")
 def stop_folder_loop(body: FolderBody):
     return {"stopping": review_loop.request_stop(review.folder_key(_folder(body.path)))}
+
+
+# The pull-request inbox (lumbergh.review_prs): the repo's open PRs, waiting-on-you
+# first; review one in a throwaway checkout, owned by this session's row.
+
+
+@router.get("/sessions/{name}/prs")
+def pull_requests(name: str):
+    return review_prs.inbox(str(get_session_workdir(name)))
+
+
+class PrReviewBody(BaseModel):
+    note: str | None = Field(default=None, max_length=2000)
+    reviewer: str | None = None
+    # Someone else's unmerged code: not run unless asked for.
+    run_checks: bool = False
+
+
+@router.post("/sessions/{name}/prs/{number}/review")
+def review_pull_request(name: str, number: int, body: PrReviewBody | None = None):
+    body = body or PrReviewBody()
+    workdir = str(get_session_workdir(name))
+    if review.busy():
+        raise HTTPException(status_code=409, detail="another review is running; one at a time")
+    try:
+        folder, pr, base = review_prs.prepare(workdir, number, owner=name)
+        head = review_prs._git(folder, "rev-parse", "HEAD")
+        job = review.start(
+            review.folder_key(folder),
+            folder,
+            review_prs.goal(pr),
+            body.note,
+            body.reviewer or review.DEFAULT_REVIEWER,
+            review.Scope(kind="since", commit=base, uncommitted=False),
+            run_checks=body.run_checks,
+            folder=folder,
+            owner=name,
+            pr=number,
+            ci=review_prs.ci_summary(pr, head),
+        )
+    except review.ReviewError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    return {"job": review.as_dict(job)}

@@ -43,7 +43,7 @@ def _clean(tmp_path, monkeypatch):
     # No test here runs a project's real checks (or reads the real check config); the
     # checks themselves are tested in test_review_checks.py. (Re-review B-R1.)
     monkeypatch.setattr(review.review_checks, "CONFIG_DIR", tmp_path / "config")
-    monkeypatch.setattr(review.review_checks, "run", lambda _w: ("(checks stubbed)", []))
+    monkeypatch.setattr(review.review_checks, "run", lambda _w, **_k: ("(checks stubbed)", []))
     # No test asks the real gh about pull requests; the `pr` fixture stands in for one.
     from lumbergh import review_pr
 
@@ -478,7 +478,9 @@ def test_lock_check_runs_only_for_package_changes(repo, monkeypatch):
 
 def test_check_results_reach_the_reviewer(repo, monkeypatch):
     monkeypatch.setattr(
-        review.review_checks, "run", lambda _w: ("### pytest (.): passed", [{"check": "pytest"}])
+        review.review_checks,
+        "run",
+        lambda _w, **_k: ("### pytest (.): passed", [{"check": "pytest"}]),
     )
     seen = []
     monkeypatch.setattr(
@@ -493,7 +495,7 @@ def test_check_results_reach_the_reviewer(repo, monkeypatch):
 
 def test_a_quick_review_skips_the_checks(repo, monkeypatch):
     monkeypatch.setattr(
-        review.review_checks, "run", lambda _w: (_ for _ in ()).throw(AssertionError)
+        review.review_checks, "run", lambda _w, **_k: (_ for _ in ()).throw(AssertionError)
     )
     seen = []
     monkeypatch.setattr(
@@ -505,7 +507,7 @@ def test_a_quick_review_skips_the_checks(repo, monkeypatch):
 
 
 def test_files_a_review_leaves_behind_are_reported(repo, monkeypatch):
-    monkeypatch.setattr(review.review_checks, "run", lambda _w: ("", []))
+    monkeypatch.setattr(review.review_checks, "run", lambda _w, **_k: ("", []))
 
     def messy(_r, workdir, _p):
         (Path(workdir) / "stray.txt").write_text("x")
@@ -518,7 +520,7 @@ def test_files_a_review_leaves_behind_are_reported(repo, monkeypatch):
 
 
 def test_a_finished_review_survives_a_restart(repo, monkeypatch):
-    monkeypatch.setattr(review.review_checks, "run", lambda _w: ("", []))
+    monkeypatch.setattr(review.review_checks, "run", lambda _w, **_k: ("", []))
     monkeypatch.setattr(review, "run_reviewer", lambda *_a: ("## Verdict\nfine", 0.1, ["r"]))
     review.start("s", str(repo), None, None, "claude")
     path = _wait("s").path
@@ -539,7 +541,7 @@ def test_a_review_interrupted_by_a_restart_says_so(repo, monkeypatch):
             time.sleep(0.01)
         return "ok", None, []
 
-    monkeypatch.setattr(review.review_checks, "run", lambda _w: ("", []))
+    monkeypatch.setattr(review.review_checks, "run", lambda _w, **_k: ("", []))
     monkeypatch.setattr(review, "run_reviewer", slow)
     review.start("s", str(repo), None, None, "claude")
     review._jobs.clear()  # the server process dies mid-review
@@ -551,7 +553,7 @@ def test_a_review_interrupted_by_a_restart_says_so(repo, monkeypatch):
 
 
 def test_the_review_is_saved_even_if_parsing_fails(repo, monkeypatch):
-    monkeypatch.setattr(review.review_checks, "run", lambda _w: ("", []))
+    monkeypatch.setattr(review.review_checks, "run", lambda _w, **_k: ("", []))
     monkeypatch.setattr(review, "run_reviewer", lambda *_a: ("## Verdict\nok", None, ["r"]))
     monkeypatch.setattr(review, "parse_findings", lambda _t: 1 / 0)
     review.start("s", str(repo), None, None, "claude")
@@ -644,7 +646,7 @@ def test_answers_are_read_as_plain_data():
 
 
 def _sent_job(repo, monkeypatch):
-    monkeypatch.setattr(review.review_checks, "run", lambda _w: ("", []))
+    monkeypatch.setattr(review.review_checks, "run", lambda _w, **_k: ("", []))
     monkeypatch.setattr(
         review,
         "run_reviewer",
@@ -674,7 +676,7 @@ def test_the_next_answer_after_send_is_recorded(repo, monkeypatch, tmp_path):
 
 
 def test_no_answer_is_recorded_unless_the_review_was_sent(repo, monkeypatch):
-    monkeypatch.setattr(review.review_checks, "run", lambda _w: ("", []))
+    monkeypatch.setattr(review.review_checks, "run", lambda _w, **_k: ("", []))
     monkeypatch.setattr(review, "run_reviewer", lambda *_a: ("ok", None, []))
     review.start("s", str(repo), None, None, "claude")
     _wait("s")
@@ -729,7 +731,7 @@ def test_old_uncommitted_work_is_marked_and_can_be_left_out(repo):
 
 def _send_stubs(monkeypatch, typed):
     monkeypatch.setattr(review, "run_reviewer", lambda *_a: ("## Verdict\nfine", None, ["x"]))
-    monkeypatch.setattr(review.review_checks, "run", lambda _w: ("", []))
+    monkeypatch.setattr(review.review_checks, "run", lambda _w, **_k: ("", []))
     monkeypatch.setattr(
         review_router, "send_text", lambda ref, text: typed.append((ref, text)) or True
     )
@@ -783,7 +785,7 @@ def test_folder_reviews_stay_inside_your_home_and_git(client, monkeypatch, repo,
 def test_the_review_lock_is_released_even_if_logging_hangs(repo, monkeypatch):
     # R1 (dev review 2026-12-08): a git timeout while writing the log line skipped the
     # lock release, so every later review failed with "another review is running".
-    monkeypatch.setattr(review.review_checks, "run", lambda _w: ("", []))
+    monkeypatch.setattr(review.review_checks, "run", lambda _w, **_k: ("", []))
     monkeypatch.setattr(review, "run_reviewer", lambda *_a: ("ok", None, ["ok"]))
 
     def stuck(*_a, **_k):
@@ -802,7 +804,7 @@ def test_the_review_lock_is_released_even_if_logging_hangs(repo, monkeypatch):
 def test_an_edit_to_an_already_modified_file_is_noticed(repo, monkeypatch):
     # R2a: "M a.py" before and after looked identical, so a changed file was missed.
     (repo / "a.py").write_text("x = 'mine, uncommitted'\n")
-    monkeypatch.setattr(review.review_checks, "run", lambda _w: ("", []))
+    monkeypatch.setattr(review.review_checks, "run", lambda _w, **_k: ("", []))
 
     def edits(_r, workdir, _p):
         (Path(workdir) / "a.py").write_text("x = 'changed by the review'\n")
@@ -816,7 +818,7 @@ def test_an_edit_to_an_already_modified_file_is_noticed(repo, monkeypatch):
 def test_an_untouched_dirty_folder_reports_nothing_left_behind(repo, monkeypatch):
     (repo / "a.py").write_text("x = 'mine'\n")
     (repo / "new.txt").write_text("n\n")
-    monkeypatch.setattr(review.review_checks, "run", lambda _w: ("", []))
+    monkeypatch.setattr(review.review_checks, "run", lambda _w, **_k: ("", []))
     monkeypatch.setattr(review, "run_reviewer", lambda *_a: ("ok", None, []))
     review.start("s", str(repo), None, None, "claude")
     assert _wait("s").left_behind == []
@@ -831,7 +833,7 @@ def test_a_folder_review_knows_its_folder_from_the_first_save(repo, monkeypatch)
             time.sleep(0.01)
         return "## Verdict\nok", None, []
 
-    monkeypatch.setattr(review.review_checks, "run", lambda _w: ("", []))
+    monkeypatch.setattr(review.review_checks, "run", lambda _w, **_k: ("", []))
     monkeypatch.setattr(review, "run_reviewer", slow)
     key = review.folder_key(str(repo))
     review.start(key, str(repo), None, None, "claude", folder=str(repo))
@@ -845,7 +847,7 @@ def test_a_folder_review_knows_its_folder_from_the_first_save(repo, monkeypatch)
 
 
 def test_a_folder_review_is_titled_and_named_after_its_folder(repo, monkeypatch):
-    monkeypatch.setattr(review.review_checks, "run", lambda _w: ("", []))
+    monkeypatch.setattr(review.review_checks, "run", lambda _w, **_k: ("", []))
     monkeypatch.setattr(review, "run_reviewer", lambda *_a: ("ok", None, []))
     key = review.folder_key(str(repo))
     review.start(key, str(repo), None, None, "claude", folder=str(repo))
@@ -879,7 +881,7 @@ def test_a_path_does_not_match_its_siblings(repo):
 def test_blank_paths_are_ignored(client, monkeypatch):
     # Re-review R3: " " passed validation and reached git as an empty pathspec.
     monkeypatch.setattr(review, "run_reviewer", lambda *_a: ("ok", None, []))
-    monkeypatch.setattr(review.review_checks, "run", lambda _w: ("", []))
+    monkeypatch.setattr(review.review_checks, "run", lambda _w, **_k: ("", []))
     r = client.post("/api/sessions/s/review", json={"paths": [" ", ""]})
     assert r.status_code == 200
     assert _wait("s").paths == []
@@ -1163,3 +1165,4 @@ def test_a_session_whose_folder_is_not_a_git_repo_has_a_quiet_status(client, mon
     assert r.json()["recentCommits"] == []
     assert r.json()["worktrees"] == []
     assert r.json()["pr"] is None
+
