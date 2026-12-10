@@ -705,3 +705,136 @@ def test_a_description_past_the_limit_says_it_was_cut_and_by_how_much():
     goal = review_pr.goal({"number": 1, "title": "t", "body": body})
     assert f"first {review_pr.BODY_MAX_CHARS} of {len(body)} characters" in goal
     assert "PR description truncated" in goal
+
+
+# Start fresh: /clear, then /rename <PR url>, then the hand-back - only when asked.
+
+
+@pytest.fixture
+def idle_session(monkeypatch):
+    from lumbergh.idle_detector import SessionState
+
+    monkeypatch.setattr(review_router.idle_monitor, "note_input", lambda _n: None)
+    monkeypatch.setattr(review_router.idle_monitor, "get_state", lambda _n: SessionState.IDLE)
+    from lumbergh import fresh_start
+
+    monkeypatch.setattr(fresh_start, "GAP_SECONDS", 0)
+    monkeypatch.setattr(fresh_start, "WAIT_SECONDS", 0.3)
+    return fresh_start
+
+
+def _pr_review(client, monkeypatch):
+    monkeypatch.setattr(review, "run_reviewer", lambda *_a: ("## Verdict\n**ship**", 0.1, ["x"]))
+    job = client.post("/api/sessions/s/prs/7/review", json={}).json()["job"]
+    _wait(review.folder_key(job["folder"]))
+    return job["folder"]
+
+
+def _typist(monkeypatch, fresh_start, *, clear_lands=True, rename_lands=True):
+    """Fake tmux: record what is typed; a landed /clear reports its SessionStart hook,
+    a landed /rename prints Claude Code's confirmation in the pane."""
+    typed, pane = [], [""]
+
+    def send(_ref, text):
+        typed.append(text)
+        if text == "/clear" and clear_lands:
+            fresh_start.note_clear("s")
+        if text.startswith("/rename ") and rename_lands:
+            # Claude Code wraps the confirmation in a narrow pane.
+            url = text.split(" ", 1)[1]
+            pane[0] = f"  ⎿  Session renamed to: {url[:20]}\n     {url[20:]}\n> "
+        return True
+
+    monkeypatch.setattr(review_router, "send_text", send)
+    monkeypatch.setattr(fresh_start, "send_text", send)
+    monkeypatch.setattr(fresh_start, "_pane", lambda _ref: pane[0])
+    return typed
+
+
+@pytest.mark.usefixtures("gh")
+def test_start_fresh_clears_renames_to_the_pr_then_hands_back(client, monkeypatch, idle_session):
+    folder = _pr_review(client, monkeypatch)
+    typed = _typist(monkeypatch, idle_session)
+    r = client.post("/api/review/folder/send", json={"path": folder, "session": "s", "fresh": True})
+    assert r.status_code == 200, r.text
+    assert typed[:2] == ["/clear", "/rename https://github.com/me/proj/pull/7"]
+    assert len(typed) == 3
+    assert "pull request #7" in typed[2].lower()
+    assert review.get(review.folder_key(folder)).state == "sent"
+
+
+@pytest.mark.usefixtures("gh")
+def test_without_the_box_nothing_but_the_hand_back_is_typed(client, monkeypatch, idle_session):
+    folder = _pr_review(client, monkeypatch)
+    typed = _typist(monkeypatch, idle_session)
+    r = client.post("/api/review/folder/send", json={"path": folder, "session": "s"})
+    assert r.status_code == 200, r.text
+    assert len(typed) == 1
+    assert not typed[0].startswith("/")
+
+
+@pytest.mark.usefixtures("gh")
+def test_a_clear_that_does_not_land_stops_everything_after_it(client, monkeypatch, idle_session):
+    folder = _pr_review(client, monkeypatch)
+    typed = _typist(monkeypatch, idle_session, clear_lands=False)
+    r = client.post("/api/review/folder/send", json={"path": folder, "session": "s", "fresh": True})
+    assert r.status_code == 409
+    assert "/clear" in r.json()["detail"]
+    assert "nothing else was sent" in r.json()["detail"]
+    assert typed == ["/clear"]
+    assert review.get(review.folder_key(folder)).state == "ready"  # can be sent again
+
+
+@pytest.mark.usefixtures("gh")
+def test_a_rename_that_does_not_land_does_not_send_the_review(client, monkeypatch, idle_session):
+    folder = _pr_review(client, monkeypatch)
+    typed = _typist(monkeypatch, idle_session, rename_lands=False)
+    r = client.post("/api/review/folder/send", json={"path": folder, "session": "s", "fresh": True})
+    assert r.status_code == 409
+    assert "/rename" in r.json()["detail"]
+    assert typed == ["/clear", "/rename https://github.com/me/proj/pull/7"]
+    assert review.get(review.folder_key(folder)).state == "ready"
+
+
+@pytest.mark.usefixtures("gh")
+def test_start_fresh_is_refused_while_a_check_in_is_scheduled(client, monkeypatch, idle_session):
+    from lumbergh import schedules
+
+    folder = _pr_review(client, monkeypatch)
+    typed = _typist(monkeypatch, idle_session)
+    schedules.record_tool("s", "ScheduleWakeup", {"delaySeconds": 600, "prompt": "x"})
+    try:
+        r = client.post(
+            "/api/review/folder/send", json={"path": folder, "session": "s", "fresh": True}
+        )
+    finally:
+        schedules.clear("s")
+    assert r.status_code == 409
+    assert "scheduled" in r.json()["detail"]
+    assert typed == []
+
+
+@pytest.mark.usefixtures("gh")
+def test_start_fresh_is_refused_while_the_session_is_busy(client, monkeypatch, idle_session):
+    from lumbergh.idle_detector import SessionState
+
+    folder = _pr_review(client, monkeypatch)
+    typed = _typist(monkeypatch, idle_session)
+    monkeypatch.setattr(review_router.idle_monitor, "get_state", lambda _n: SessionState.WORKING)
+    r = client.post("/api/review/folder/send", json={"path": folder, "session": "s", "fresh": True})
+    assert r.status_code == 409
+    assert typed == []
+
+
+def test_only_a_github_pull_request_url_is_typed_as_a_name():
+    from lumbergh import fresh_start
+
+    assert fresh_start.safe_url("https://github.com/me/proj/pull/7")
+    assert fresh_start.safe_url("https://github.com/my-org/my.repo_x/pull/4705")
+    for bad in (
+        "https://github.com/me/proj/pull/7\n/exit",
+        "https://github.com/me/proj/pull/7 extra",
+        "https://evil.example/me/proj/pull/7",
+        "",
+    ):
+        assert not fresh_start.safe_url(bad)

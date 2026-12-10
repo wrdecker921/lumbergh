@@ -257,3 +257,20 @@ def test_a_recurring_check_in_gives_its_schedule_and_next_time():
 def test_without_a_fire_time_the_cron_is_shown():
     _create({"cron": "40 3 8 12 *", "prompt": "say hello", "recurring": False})
     assert schedules.summary("s") == ["check-in (40 3 8 12 *): say hello"]
+
+
+def test_a_clear_is_noted_for_start_fresh_and_nothing_else_is(monkeypatch):
+    # Start fresh waits for this hook to know its /clear landed.
+    import time
+
+    from lumbergh import fresh_start
+
+    fresh_start.reset()
+    monkeypatch.setattr(agent, "_live_names", lambda: ["s"])
+    client = TestClient(_app())
+    url = "/api/agent/sessions/s/hook-event"
+    since = time.time()
+    client.post(url, json={"hook_event_name": "SessionStart", "source": "compact"})
+    assert not fresh_start._cleared_since("s", since)
+    client.post(url, json={"hook_event_name": "SessionStart", "source": "clear"})
+    assert fresh_start._cleared_since("s", since)

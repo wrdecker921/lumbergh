@@ -184,6 +184,8 @@ class Job:
     # For a pull request: its whole description, saved at the end of the review file so
     # the session can read what the reviewer may have seen only part of.
     pr_body: str | None = None
+    # For a pull request: its GitHub link, the name "Start fresh" gives the session.
+    pr_url: str | None = None
     # Files left out of the review because the change was too big (see Bundle.cut).
     cut_files: list[str] = field(default_factory=list)
     paths: list[str] = field(default_factory=list)
@@ -835,6 +837,7 @@ def start(
     pr: int | None = None,
     ci: str | None = None,
     pr_body: str | None = None,
+    pr_url: str | None = None,
 ) -> Job:
     """Begin a review in a background thread; raises ReviewError if it can't start.
     ``folder`` marks a folder review (no session of its own); it is part of the job from
@@ -866,6 +869,7 @@ def start(
         pr=pr,
         ci=ci,
         pr_body=pr_body,
+        pr_url=pr_url,
     )
     _jobs[name] = job
     _persist(name, job)  # a restart mid-review then shows it as interrupted, not gone

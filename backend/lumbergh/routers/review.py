@@ -110,13 +110,18 @@ def start_review(name: str, body: StartBody | None = None):
     return {"job": review.as_dict(job)}
 
 
-def _hand_back(key: str, session: str, prompt: str | None = None):
+def _hand_back(key: str, session: str, prompt: str | None = None, fresh: bool = False):
     """Type the hand-back line for review ``key`` into ``session`` (one with Claude
     running, idle). The line points at the saved review; nothing else is typed. A review
-    loop passes its own line (fix what you confirm) as ``prompt``."""
+    loop passes its own line (fix what you confirm) as ``prompt``.
+
+    ``fresh`` (a pull request's "Start fresh" box) first types ``/clear`` and ``/rename
+    <PR url>``, each confirmed before the next (lumbergh.fresh_start)."""
     job = review.get(key)
     if not job or job.state != "ready" or not job.path:
         raise HTTPException(status_code=409, detail="no finished review to send")
+    if fresh and not (job.pr and job.pr_url and prompt is None):
+        raise HTTPException(status_code=409, detail="Start fresh is only for a pull request review")
     if session not in idle_monitor.live_targets():
         raise HTTPException(status_code=404, detail=f"no live session named {session}")
     blocker = agent_restart.restart_blocker(tmux_ref(session))
@@ -126,6 +131,8 @@ def _hand_back(key: str, session: str, prompt: str | None = None):
         )
     if idle_monitor.get_state(session) is not SessionState.IDLE:
         raise HTTPException(status_code=409, detail=BUSY)
+    if fresh:
+        _start_fresh(session, job.pr_url or "")
     line = prompt or review.handback_prompt(job.path, pr=job.pr, folder=job.folder)
     if not send_text(tmux_ref(session), line):
         raise HTTPException(status_code=500, detail=f"could not type into {session}")
@@ -137,6 +144,22 @@ def _hand_back(key: str, session: str, prompt: str | None = None):
 
 
 BUSY = "the session is busy; send it when idle"
+
+
+def _start_fresh(session: str, url: str) -> None:
+    """/clear and /rename <url> in ``session``, refused while a check-in is scheduled."""
+    from lumbergh import fresh_start, schedules
+
+    if schedules.active(session):
+        raise HTTPException(
+            status_code=409,
+            detail=f"{session} has a scheduled check-in pending; /clear would lose it. "
+            "Send without Start fresh, or wait for it.",
+        )
+    try:
+        fresh_start.run(session, tmux_ref(session), url)
+    except fresh_start.FreshStartError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
 
 
 def _loop_hand_back(key: str, session: str, prompt: str) -> None:
@@ -250,6 +273,8 @@ def start_folder_review(body: FolderStartBody):
 class FolderSendBody(BaseModel):
     path: str
     session: str
+    # A pull request's "Start fresh" box: /clear and /rename <PR url> first.
+    fresh: bool = False
 
 
 @router.post("/review/folder/send")
@@ -257,7 +282,7 @@ def send_folder_review(body: FolderSendBody):
     """Hand a folder review to the session the user chose."""
     key = review.folder_key(_folder(body.path))
     _no_loop(key)
-    return _hand_back(key, body.session)
+    return _hand_back(key, body.session, fresh=body.fresh)
 
 
 class FolderBody(BaseModel):
@@ -379,6 +404,7 @@ def review_pull_request(name: str, number: int, body: PrReviewBody | None = None
             pr=number,
             ci=review_prs.ci_summary(pr, head),
             pr_body=str(pr.get("body") or ""),
+            pr_url=str(pr.get("url") or "") or None,
         )
     except review.ReviewError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e

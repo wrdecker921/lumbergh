@@ -109,3 +109,50 @@ describe("Reviewing a session's worktree from its row", () => {
     expect(post.body).toMatchObject({ path: WT, session: 'krica' })
   })
 })
+
+describe('Start fresh on a pull request send', () => {
+  const PR_READY = { ...READY, pr: 4705, pr_url: 'https://github.com/o/r/pull/4705' }
+  afterEach(() => {
+    try {
+      localStorage.clear()
+    } catch {
+      // storage can be unavailable; nothing to clear then
+    }
+  })
+
+  it('is offered for a pull request, off at first, and sent when ticked', async () => {
+    const calls = stub({ job: PR_READY, folder: WT })
+    render(<ReviewChangesButton sessionName="krica" />)
+    fireEvent.click(await screen.findByText('Review ready'))
+    const box = (await screen.findByTestId('review-fresh')) as HTMLInputElement
+    expect(box.checked).toBe(false)
+    fireEvent.click(box)
+    fireEvent.click(screen.getByTestId('review-send'))
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith('/review/folder/send'))).toBe(true))
+    const post = calls.find((c) => c.url.endsWith('/review/folder/send'))!
+    expect(post.body).toMatchObject({ path: WT, session: 'krica', fresh: true })
+  })
+
+  it('remembers the last choice for the next pull request', async () => {
+    stub({ job: PR_READY, folder: WT })
+    const first = render(<ReviewChangesButton sessionName="krica" />)
+    fireEvent.click(await screen.findByText('Review ready'))
+    fireEvent.click(await screen.findByTestId('review-fresh'))
+    first.unmount()
+    render(<ReviewChangesButton sessionName="krica" />)
+    fireEvent.click(await screen.findByText('Review ready'))
+    expect(((await screen.findByTestId('review-fresh')) as HTMLInputElement).checked).toBe(true)
+  })
+
+  it('is never offered for a review of the session’s own work', async () => {
+    const calls = stub({ job: READY, folder: WT })
+    render(<ReviewChangesButton sessionName="krica" />)
+    fireEvent.click(await screen.findByText('Review ready'))
+    await screen.findByTestId('review-send')
+    expect(screen.queryByTestId('review-fresh')).toBeNull()
+    fireEvent.click(screen.getByTestId('review-send'))
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith('/review/folder/send'))).toBe(true))
+    const post = calls.find((c) => c.url.endsWith('/review/folder/send'))!
+    expect(post.body?.fresh).toBeFalsy()
+  })
+})
