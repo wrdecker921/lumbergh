@@ -649,3 +649,24 @@ def test_gh_outside_the_backends_path_is_found_where_conda_put_it(client, monkey
     review_prs.reset()
     prs = client.get("/api/sessions/s/prs").json()
     assert prs["available"] is True
+
+
+def test_the_pr_description_reaches_the_reviewer_whole():
+    from lumbergh import review_pr
+
+    table = "| reader | column |\n" + "| baw | 7 |\n" * 600  # ~7.8k characters
+    goal = review_pr.goal({"number": 1, "title": "t", "body": table})
+    assert table.strip() in goal
+    assert "truncated" not in goal.lower()
+    # Each finding must say whether this PR introduced it or the base already had it.
+    assert "already" in goal
+    assert "base branch" in goal
+
+
+def test_a_description_past_the_limit_says_it_was_cut_and_by_how_much():
+    from lumbergh import review_pr
+
+    body = "x" * (review_pr.BODY_MAX_CHARS + 500)
+    goal = review_pr.goal({"number": 1, "title": "t", "body": body})
+    assert f"first {review_pr.BODY_MAX_CHARS} of {len(body)} characters" in goal
+    assert "PR description truncated" in goal

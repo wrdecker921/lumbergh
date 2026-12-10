@@ -378,6 +378,7 @@ def review_pull_request(name: str, number: int, body: PrReviewBody | None = None
             owner=name,
             pr=number,
             ci=review_prs.ci_summary(pr, head),
+            pr_body=str(pr.get("body") or ""),
         )
     except review.ReviewError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
