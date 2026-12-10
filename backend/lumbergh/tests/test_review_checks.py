@@ -33,7 +33,9 @@ def test_finds_python_checks_here_and_a_frontend_one_level_down(tmp_path):
     argv = {c.label: c.argv for c in review_checks.detect(str(tmp_path))}
     assert argv["pytest (.)"][1:] == ["-m", "pytest", "-q", "-p", "no:cacheprovider"]
     assert argv["ruff check (.)"][1:] == ["check", "--no-cache", "--output-format=concise", "."]
-    assert argv["vitest (frontend)"] == ["npx", "--no-install", "vitest", "run"]
+    # npx by its resolved path where one is found (nvm's is not on a background PATH)
+    assert argv["vitest (frontend)"][0].endswith("npx")
+    assert argv["vitest (frontend)"][1:] == ["--no-install", "vitest", "run"]
 
 
 def test_no_venv_means_no_python_checks(tmp_path):

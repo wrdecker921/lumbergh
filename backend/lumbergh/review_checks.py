@@ -151,6 +151,12 @@ def detect(workdir: str) -> list[Check]:
     return _found(root) + configured(root)
 
 
+def _npx() -> str:
+    from lumbergh import tools
+
+    return tools.find("npx") or "npx"  # nvm's npx is not on a background PATH
+
+
 def _found(workdir: str) -> list[Check]:
     checks: list[Check] = []
     for d in _candidates(Path(workdir)):
@@ -194,7 +200,7 @@ def _found(workdir: str) -> list[Check]:
                     Check(
                         f"vitest ({rel})",
                         d,
-                        ["npx", "--no-install", "vitest", "run"],
+                        [_npx(), "--no-install", "vitest", "run"],
                         tool="vitest",
                     )
                 )

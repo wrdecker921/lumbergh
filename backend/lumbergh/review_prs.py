@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shutil
 import subprocess
 import time
@@ -59,25 +60,56 @@ def checkout_root() -> Path:
     return CONFIG_DIR / "pr-checkouts"
 
 
+_TOKEN = re.compile(r"\b(gh[opsur]_|github_pat_)[A-Za-z0-9_]+")
+
+
+class GhError:
+    """Why a gh call gave nothing: falsy, and never a list or dict, so callers that only
+    want data treat it as a failure; the inbox shows ``reason``."""
+
+    def __init__(self, reason: str):
+        self.reason = reason
+
+    def __bool__(self) -> bool:
+        return False
+
+
+def _gh_binary() -> str | None:
+    from lumbergh import tools
+
+    return tools.find("gh")
+
+
 def _gh_json(workdir: str, args: list[str]):
-    """Run a read-only ``gh`` command in ``workdir``; its JSON, or None on any failure."""
+    """Run a read-only ``gh`` command in ``workdir``: its JSON, or a GhError saying why
+    not (never a token: anything token-shaped is masked)."""
+    gh = _gh_binary()
+    if not gh:
+        return GhError(
+            "gh was not found by Lumbergh (it runs in the background, with a smaller PATH "
+            "than your terminal, and gh is not in the usual places)"
+        )
     try:
         r = subprocess.run(
-            ["gh", *args],
+            [gh, *args],
             cwd=workdir,
             capture_output=True,
             text=True,
             timeout=GH_TIMEOUT,
             check=False,
         )
-    except (OSError, subprocess.SubprocessError):
-        return None
+    except subprocess.TimeoutExpired:
+        return GhError(f"gh did not answer within {GH_TIMEOUT}s (offline?)")
+    except (OSError, subprocess.SubprocessError) as e:
+        return GhError(f"gh could not run: {e}")
     if r.returncode != 0:
-        return None
+        first = next((ln.strip() for ln in r.stderr.splitlines() if ln.strip()), "")
+        first = _TOKEN.sub("[token]", first)[:300]
+        return GhError(f"gh: {first}" if first else f"gh exited {r.returncode}")
     try:
         return json.loads(r.stdout)
     except ValueError:
-        return None
+        return GhError("gh gave an answer that was not JSON")
 
 
 def _git(cwd: str | Path, *args: str, timeout: int = 60) -> str:
@@ -109,14 +141,6 @@ def _row(pr: dict, branch: str | None) -> dict:
 def _mark_mine(row: dict, me: str | None) -> dict:
     """Your own PR: its checks default on (your code, not a teammate's)."""
     return {**row, "mine": bool(me) and row["author"] == me}
-
-
-def _open_prs(workdir: str) -> list[dict] | None:
-    prs = _gh_json(
-        workdir,
-        ["pr", "list", "--state", "open", "--limit", str(LIST_LIMIT), "--json", LIST_FIELDS],
-    )
-    return prs if isinstance(prs, list) else None
 
 
 def _numbers(workdir: str, query: str) -> set:
@@ -164,9 +188,14 @@ def inbox(workdir: str) -> dict:
     hit = _cache.get(workdir)
     if hit and time.monotonic() - hit[0] < CACHE_SECONDS:
         return hit[1]
-    prs = _open_prs(workdir)
+    raw = _gh_json(
+        workdir,
+        ["pr", "list", "--state", "open", "--limit", str(LIST_LIMIT), "--json", LIST_FIELDS],
+    )
+    prs = raw if isinstance(raw, list) else None
     if prs is None:
-        result = {"available": False, "waiting": [], "reviewed": [], "other": []}
+        reason = raw.reason if isinstance(raw, GhError) else "gh gave no list of pull requests"
+        result = {"available": False, "waiting": [], "reviewed": [], "other": [], "reason": reason}
     else:
         asked = _numbers(workdir, WAITING_QUERY)
         involved = _numbers(workdir, INVOLVED_QUERY)
@@ -186,7 +215,13 @@ def inbox(workdir: str) -> dict:
             else:
                 other.append(row)
         other.sort(key=lambda r: r["draft"])  # stable: drafts last, newest first within
-        result = {"available": True, "waiting": waiting, "reviewed": reviewed, "other": other}
+        result = {
+            "available": True,
+            "waiting": waiting,
+            "reviewed": reviewed,
+            "other": other,
+            "reason": None if prs else "No open pull requests.",
+        }
     _cache[workdir] = (time.monotonic(), result)
     return result
 

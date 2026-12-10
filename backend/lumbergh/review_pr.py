@@ -37,9 +37,14 @@ def _git(workdir: str, *args: str) -> str | None:
 
 def _gh(workdir: str) -> dict | None:
     """``gh pr view`` for the folder's branch, or None."""
+    from lumbergh import tools
+
+    gh = tools.find("gh")  # not "gh": the backend's PATH may not have it (the laptop)
+    if not gh:
+        return None
     try:
         r = subprocess.run(
-            ["gh", "pr", "view", "--json", "number,title,body,url,baseRefName,state"],
+            [gh, "pr", "view", "--json", "number,title,body,url,baseRefName,state"],
             cwd=workdir,
             capture_output=True,
             text=True,

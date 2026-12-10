@@ -169,8 +169,12 @@ def _clean(tmp_path, monkeypatch):
     monkeypatch.setattr(review_prs, "checkout_root", lambda: tmp_path / "config" / "pr-checkouts")
     review.reset()
     review_prs.reset()
+    from lumbergh import tools
+
+    tools.reset()
     yield
     review.reset()
+    tools.reset()
 
 
 HEAD = [""]  # the PR's head on "GitHub", as gh pr view reports it
@@ -572,3 +576,76 @@ def test_pytest_is_not_run_when_the_pr_changes_a_library_the_environment_has_old
     job = _wait(review.folder_key(job["folder"]))
     assert not log.exists()
     assert job.checks[0]["result"] == "not run: pillow 12.3.0 installed, this PR pins 12.4.0"
+
+
+def _fake_gh(monkeypatch, tmp_path, script):
+    """A gh executable that runs ``script`` (sh), found ahead of everything on PATH."""
+    gh_dir = tmp_path / "ghbin"
+    gh_dir.mkdir(exist_ok=True)
+    gh = gh_dir / "gh"
+    gh.write_text("#!/bin/sh\n" + script)
+    gh.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{gh_dir}:/usr/bin:/bin")
+    review_prs.reset()
+    from lumbergh import tools
+
+    tools.reset()
+
+
+def test_the_empty_inbox_says_gh_is_missing(client, monkeypatch):
+    from lumbergh import tools
+
+    monkeypatch.setattr(tools, "find", lambda _name: None)
+    review_prs.reset()
+    prs = client.get("/api/sessions/s/prs").json()
+    assert prs["available"] is False
+    assert prs["reason"].startswith("gh was not found by Lumbergh")
+
+
+def test_the_empty_inbox_says_what_gh_said(client, monkeypatch, tmp_path):
+    _fake_gh(
+        monkeypatch,
+        tmp_path,
+        'echo "GraphQL: Resource protected by organization SAML enforcement. You must grant your'
+        ' OAuth token access to this organization. (repository)" >&2\nexit 1\n',
+    )
+    prs = client.get("/api/sessions/s/prs").json()
+    assert prs["available"] is False
+    assert prs["reason"].startswith("gh: GraphQL: Resource protected by organization SAML")
+
+
+def test_a_token_in_gh_output_is_never_shown(client, monkeypatch, tmp_path):
+    _fake_gh(
+        monkeypatch, tmp_path, 'echo "bad credentials for gho_abcdefghijklmnop1234" >&2\nexit 1\n'
+    )
+    reason = client.get("/api/sessions/s/prs").json()["reason"]
+    assert "gho_abcdefghijklmnop1234" not in reason
+    assert "[token]" in reason
+
+
+def test_no_open_prs_is_said_plainly(client, monkeypatch, tmp_path):
+    _fake_gh(
+        monkeypatch,
+        tmp_path,
+        'case "$*" in *"api user"*) echo \'{"login":"me"}\';; *) echo "[]";; esac\n',
+    )
+    prs = client.get("/api/sessions/s/prs").json()
+    assert prs["available"] is True
+    assert prs["reason"] == "No open pull requests."
+
+
+def test_gh_outside_the_backends_path_is_found_where_conda_put_it(client, monkeypatch, tmp_path):
+    # The laptop: gh in ~/miniconda3/bin, on PATH only in an interactive shell.
+    from lumbergh import tools
+
+    home = tmp_path / "home"
+    gh = home / "miniconda3" / "bin" / "gh"
+    gh.parent.mkdir(parents=True)
+    gh.write_text('#!/bin/sh\necho "[]"\n')
+    gh.chmod(0o755)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")  # as a slim autostart PATH would be
+    tools.reset()
+    review_prs.reset()
+    prs = client.get("/api/sessions/s/prs").json()
+    assert prs["available"] is True

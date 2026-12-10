@@ -1170,6 +1170,8 @@ function PrInbox({
     waiting: PrRow[]
     reviewed: PrRow[]
     other: PrRow[]
+    /** Why the list is empty: gh's own words, or "No open pull requests." */
+    reason?: string | null
   } | null>(null)
   const [runChecks, setRunChecks] = useState(false)
   const [busy, setBusy] = useState<number | null>(null)
@@ -1231,8 +1233,10 @@ function PrInbox({
         <p className="mt-1 text-text-tertiary">Loading pull requests…</p>
       ) : !inbox.available ||
         inbox.waiting.length + (inbox.reviewed ?? []).length + inbox.other.length === 0 ? (
-        <p className="mt-1 text-text-tertiary">
-          No pull requests to show (none open, or gh can't see this repo).
+        <p className="mt-1 text-text-tertiary" data-testid="pr-inbox-empty">
+          {inbox.available
+            ? (inbox.reason ?? 'No open pull requests.')
+            : `Can't list pull requests: ${inbox.reason ?? 'gh gave no answer'}`}
         </p>
       ) : (
         <div className="mt-1 space-y-2 max-h-56 overflow-y-auto">

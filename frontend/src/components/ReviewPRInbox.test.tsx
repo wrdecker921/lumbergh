@@ -114,10 +114,18 @@ describe('Pull requests in the Review dialog', () => {
   })
 
   it('says so plainly when gh cannot list pull requests', async () => {
-    stub({ available: false, waiting: [], reviewed: [], other: [] })
+    stub({
+      available: false,
+      waiting: [],
+      reviewed: [],
+      other: [],
+      reason: 'gh: GraphQL: Resource protected by organization SAML enforcement.',
+    })
     render(<ReviewChangesButton sessionName="pulse" />)
     fireEvent.click(await screen.findByText('Review changes'))
-    expect((await screen.findByTestId('pr-inbox')).textContent).toContain('No pull requests')
+    expect((await screen.findByTestId('pr-inbox')).textContent).toContain(
+      "Can't list pull requests: gh: GraphQL: Resource protected by organization SAML"
+    )
   })
 })
 
