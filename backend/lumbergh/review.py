@@ -326,15 +326,46 @@ def fill_rank(path: str) -> int:
     return 1 if is_test_file(path) else 0
 
 
-def _fit_diff(diff: str) -> tuple[str, list[str]]:
-    """Whole files' diffs, source before tests, up to DIFF_MAX_CHARS; returns the diff
-    and the files that did not fit (left out whole, never cut mid-file)."""
+# Summarised by name and size, never bundled: a notebook's JSON or a data file's rows
+# cost the budget and tell the reviewer little.
+_SUMMARY_EXT = (*_DATA_EXT, ".ipynb")
+
+
+def _counts(block: str) -> tuple[int, int]:
+    lines = block.splitlines()
+    plus = sum(1 for x in lines if x.startswith("+") and not x.startswith("+++"))
+    minus = sum(1 for x in lines if x.startswith("-") and not x.startswith("---"))
+    return plus, minus
+
+
+def _summary(path: str, block: str) -> tuple[str, str] | None:
+    """("deleted" | "data", one line) for a block that is summarised instead of bundled."""
+    head = block.split("\n@@", 1)[0]
+    plus, minus = _counts(block)
+    if "\ndeleted file mode" in head:
+        return "deleted", f"deleted: {path}, {minus} lines"
+    if path.lower().endswith(_SUMMARY_EXT):
+        how = "added" if "\nnew file mode" in head else "changed"
+        return "data", f"{path}: {how}, +{plus} -{minus} lines ({len(block)} characters of diff)"
+    return None
+
+
+def _fit_diff(diff: str) -> tuple[str, list[str], dict[str, list[str]]]:
+    """Whole files' diffs, source before tests, up to DIFF_MAX_CHARS; returns the diff,
+    the files that did not fit (left out whole, never cut mid-file), and the files
+    summarised in one line instead (deleted files; notebooks and data)."""
     blocks: list[tuple[str, str]] = []
+    summaries: dict[str, list[str]] = {"deleted": [], "data": []}
     for block in re.split(r"(?m)^(?=diff --git )", diff):
         if not block.strip():
             continue
         m = re.match(r"diff --git a/(.+?) b/", block)
-        blocks.append((m.group(1) if m else "?", block))
+        path = m.group(1) if m else "?"
+        short = _summary(path, block)
+        if short:
+            summaries[short[0]].append(short[1])
+            continue
+        blocks.append((path, block))
     ordered = sorted(blocks, key=lambda b: fill_rank(b[0]))  # stable within a rank
     kept: list[str] = []
     cut: list[str] = []
@@ -350,7 +381,7 @@ def _fit_diff(diff: str) -> tuple[str, list[str]]:
             cut.append(f"{path} (only its first {DIFF_MAX_CHARS} characters are shown)")
         else:
             cut.append(path)
-    return "".join(kept), cut
+    return "".join(kept), cut, summaries
 
 
 def _where(workdir: str, sha: str) -> str:
@@ -466,6 +497,29 @@ def _lead_parts(cut: list[str], paths: list[str]) -> list[str]:
     return parts
 
 
+def _summary_parts(summaries: dict[str, list[str]], base: str) -> list[str]:
+    """Deleted files, notebooks and data: one line each, and what to do about them."""
+    parts: list[str] = []
+    if summaries["deleted"]:
+        parts += [
+            "## Deleted files (content not shown)",
+            "\n".join(summaries["deleted"]),
+            "The main risk of deleting is something still referring to what was removed. "
+            "Search every tracked file for leftover references to each deleted path, module, "
+            "function or table, including notebooks (a plain text search works on .ipynb), "
+            "configuration, CI workflows and ownership files such as CODEOWNERS. If you skip "
+            "any file type, say so in Findings, not only under Not checked. Read a deleted "
+            f"file with `git show {base[:12]}:<path>` if a finding depends on it.",
+        ]
+    if summaries["data"]:
+        parts += [
+            "## Notebooks and data files (summarised, content not shown)",
+            "\n".join(summaries["data"]),
+            f"Read one with `git diff {base[:12]} -- <path>` if a finding depends on it.",
+        ]
+    return parts
+
+
 def _uncommitted_files(workdir: str, base: str, paths: list[str] | None = None) -> list[str]:
     """Uncommitted and untracked files, each marked when it was last changed before the
     first commit under review (most likely the user's own unrelated work in progress)."""
@@ -518,9 +572,9 @@ def build_bundle(
     untracked = [f for f in untracked if not _is_lock(f)]
     wip = _uncommitted_files(workdir, base, paths) if with_wip else []
     stat = _git(workdir, "diff", "--stat", *target, *_excludes(paths)).strip()
-    diff, cut = _fit_diff(_git(workdir, "diff", *target, *_excludes(paths)))
+    diff, cut, summaries = _fit_diff(_git(workdir, "diff", *target, *_excludes(paths)))
     truncated = bool(cut)
-    if not diff.strip() and not untracked:
+    if not diff.strip() and not untracked and not any(summaries.values()):
         what = "only lock files changed" if omitted else "no changes in that range"
         raise ReviewError(f"nothing to review: {what}")
 
@@ -569,6 +623,7 @@ def build_bundle(
     lock = lock_check(workdir, changed + untracked)
     if lock:
         parts += ["## Lock consistency (checked by Lumbergh, read-only)", lock]
+    parts += _summary_parts(summaries, base)
     parts += [f"## Diff (git diff {base[:12]})", "```diff\n" + diff + "\n```"]
     if truncated:
         parts.append(

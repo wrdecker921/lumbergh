@@ -1216,3 +1216,42 @@ def test_start_fresh_is_only_for_a_pull_request_review(client, monkeypatch):
     assert r.status_code == 409
     assert "pull request" in r.json()["detail"]
     assert typed == []
+
+
+def test_a_deleted_file_is_one_line_not_its_whole_content(repo):
+    # A PR that mostly deletes: the removed content must not eat the budget.
+    _git(repo, "checkout", "-q", "main")
+    big = "".join(f"row_{i},value_{i}\n" for i in range(4000))  # ~70k characters
+    _commit(repo, "old_rates.csv", big, "add data")
+    _commit(repo, "legacy.py", "def old():\n    return 1\n", "add legacy")
+    _git(repo, "checkout", "-q", "-b", "cleanup")
+    _git(repo, "rm", "-q", "old_rates.csv", "legacy.py")
+    _git(repo, "commit", "-q", "-m", "remove legacy")
+    _commit(repo, "a.py", "x = 3\n", "keep a.py")
+    bundle = review.build_bundle(str(repo), "s", None, None, review.Scope("last_n", n=2))
+    assert bundle.cut == []
+    assert "deleted: old_rates.csv, 4000 lines" in bundle.prompt
+    assert "deleted: legacy.py, 2 lines" in bundle.prompt
+    assert "row_3999" not in bundle.prompt  # the content is not bundled
+    assert "+x = 3" in bundle.prompt  # the files that still exist are
+    # Deleting is the risk of leftover references: the reviewer is told to search.
+    assert "references" in bundle.prompt
+    assert ".ipynb" in bundle.prompt
+
+
+def test_a_notebook_or_data_file_is_summarised_by_name_and_size(repo):
+    cells = '{"cells": [' + ",".join('{"source": ["x"]}' for _ in range(2000)) + "]}\n"
+    (repo / "explore.ipynb").write_text(cells)
+    (repo / "prices.csv").write_text("a,b\n" * 500)
+    _git(repo, "add", "explore.ipynb", "prices.csv")
+    _git(repo, "commit", "-q", "-m", "notebook and data")
+    bundle = review.build_bundle(str(repo), "s", None, None, review.Scope("last_n", n=1))
+    assert "explore.ipynb: added" in bundle.prompt
+    assert "prices.csv: added, +500 -0 lines" in bundle.prompt
+    assert '"source"' not in bundle.prompt
+    assert bundle.cut == []
+
+
+def test_no_deletion_advice_when_nothing_is_deleted(repo):
+    bundle = review.build_bundle(str(repo), "s", None, None, review.Scope("last_n", n=1))
+    assert "## Deleted files" not in bundle.prompt
