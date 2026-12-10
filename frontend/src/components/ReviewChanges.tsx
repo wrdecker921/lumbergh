@@ -251,7 +251,7 @@ function ReviewButton({
           compact ? 'p-1' : 'px-2 py-1'
         } ${
           ready
-            ? 'bg-accent/20 text-accent hover:bg-accent/30'
+            ? 'bg-action/20 text-action hover:bg-action/30'
             : 'bg-control-bg hover:bg-control-bg-hover text-text-secondary'
         } disabled:opacity-60`}
       >
@@ -660,7 +660,7 @@ function NoteDialog({
             onClick={submit}
             disabled={!info || loopOpts.needsFixer}
             data-testid="review-start"
-            className="px-3 py-1.5 rounded bg-accent text-white hover:opacity-90 disabled:opacity-50"
+            className="px-3 py-1.5 rounded bg-action text-white hover:opacity-90 disabled:opacity-50"
           >
             {loopOpts.props.on ? 'Start loop' : 'Start review'}
           </button>
@@ -1212,7 +1212,7 @@ function PrInbox({
             onClick={() => void review(p)}
             disabled={busy !== null}
             data-testid={`pr-review-${p.number}`}
-            className="shrink-0 px-2 py-0.5 rounded bg-accent/20 text-accent hover:bg-accent/30 disabled:opacity-50"
+            className="shrink-0 px-2.5 py-0.5 rounded border border-action bg-action/25 text-text-primary font-medium hover:bg-action/40 disabled:opacity-50"
           >
             {busy === p.number ? 'Starting…' : 'Review'}
           </button>
@@ -1306,7 +1306,7 @@ function ReviewFooter({
           disabled={isFolder(target) && !sendTo}
           data-testid="review-send"
           title="Types one line into the session (only when it is idle) pointing at the saved review"
-          className="px-3 py-1.5 rounded bg-accent text-white hover:opacity-90 disabled:opacity-50"
+          className="px-3 py-1.5 rounded bg-action text-white hover:opacity-90 disabled:opacity-50"
         >
           Send to Claude
         </button>

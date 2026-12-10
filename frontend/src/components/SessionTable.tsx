@@ -243,7 +243,7 @@ function StatusCell({ session, now }: { session: Session; now: number }) {
         <span className={`w-2 h-2 rounded-full ${colors.dot}`} title={status.label} />
         <span className={`text-xs ${colors.text}`}>{explorerStatusText(session, now)}</span>
         {session.reviewState === 'running' && (
-          <span className="text-xs text-accent">reviewing…</span>
+          <span className="text-xs text-action">reviewing…</span>
         )}
       </span>
     </td>
