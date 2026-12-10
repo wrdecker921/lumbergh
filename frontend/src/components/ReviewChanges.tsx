@@ -807,8 +807,10 @@ function ReviewFooterNotes({ job }: { job: ReviewJob }) {
     <>
       {cut.length > 0 && (
         <p className="mt-3 text-xs text-warning" data-testid="review-cut">
-          Not reviewed (the change was too big, left out whole): {cut.join(', ')}. Review them
-          separately with "Only these paths", e.g. {areas(cut)}.
+          Not reviewed (the change was too big, left out whole): {cut.join(', ')}.{' '}
+          {job.pr
+            ? 'A pull request review takes the whole PR, so ask the session you send this to about them: it can read them in the PR checkout.'
+            : `Review them separately with "Only these paths", e.g. ${areas(cut)}.`}
         </p>
       )}
       {checks.length > 0 && (

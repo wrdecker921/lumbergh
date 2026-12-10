@@ -206,6 +206,16 @@ describe('ReviewChangesButton for a big change', () => {
     expect(note.textContent).toContain('e.g. frontend/ backend/')
   })
 
+  it('does not point a pull request review at the paths box, which it has no use for', async () => {
+    stub({ ...READY, pr: 12, pr_url: 'https://github.com/o/r/pull/12', cut_files: ['docs/a.md'] })
+    render(<ReviewChangesButton sessionName="api" />)
+    fireEvent.click(await screen.findByText('Review ready'))
+    const note = await screen.findByTestId('review-cut')
+    expect(note.textContent).toContain('docs/a.md')
+    expect(note.textContent).not.toContain('Only these paths')
+    expect(note.textContent).toContain('ask the session')
+  })
+
   it('can limit a review to paths', async () => {
     const calls = stub(null)
     render(<ReviewChangesButton sessionName="api" />)
