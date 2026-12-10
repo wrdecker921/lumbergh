@@ -223,3 +223,25 @@ def test_a_diverged_branch_stops_with_nothing_done(machine):
     assert r.returncode == 1
     assert "refused" in r.stderr
     assert not (m.tmp / "npm").exists()
+
+
+def test_the_laptops_autostart_form_is_recognised(machine):
+    # The laptop's autostart reads CHECKOUT="${LUMBERGH_CHECKOUT:-$HOME/repos/lumbergh}";
+    # lb-update did not see through the ${...:-default} and never restarted (2026-12-10).
+    # Its port comes the same way (PORT="${LUMBERGH_PORT:-...}"), and it is a single
+    # exec with no supervising loop, so lb-update itself must start it again.
+    m = machine
+    m.autostart.write_text(
+        f'PORT="${{LUMBERGH_PORT:-{m.port}}}"\n'
+        + m.autostart.read_text().replace(
+            'CHECKOUT="$HOME/repos/lumbergh"',
+            'CHECKOUT="${LUMBERGH_CHECKOUT:-$HOME/repos/lumbergh}"',
+        )
+    )
+    m.start_backend()
+    old = _pids_on(m.backend)
+    m.env.pop("LUMBERGH_PORT")
+    r = _run(m)
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert "back on" in r.stdout
+    assert not set(old) & set(_pids_on(m.backend))

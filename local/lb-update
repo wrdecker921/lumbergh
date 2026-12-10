@@ -89,16 +89,34 @@ uv_parent() {  # the `uv run` that launched it, if it runs in this checkout's ba
   cwd=$(readlink "/proc/$ppid/cwd" 2>/dev/null || true)
   if [[ "$cmd" == *" run "*lumbergh* ]] && [ "$cwd" = "$REPO/backend" ]; then echo "$ppid"; fi
 }
+autostart_value() {  # $1 = variable set in autostart.sh, e.g. CHECKOUT or PORT
+  # Understands VAR="plain", VAR="$HOME/...", and VAR="${OVERRIDE:-default}" (the
+  # laptop's form); an override set in this environment wins, as it would there.
+  local line value var def
+  line=$(grep -m1 -E "^$1=" "$AUTOSTART" || true)
+  value=${line#"$1"=}
+  value=${value//\"/}
+  value=${value//\'/}
+  if [[ $value =~ ^\$\{([A-Za-z_][A-Za-z0-9_]*):-(.*)\}$ ]]; then
+    var=${BASH_REMATCH[1]}
+    def=${BASH_REMATCH[2]}
+    value=${!var:-$def}
+  fi
+  value=${value//\$\{HOME\}/$HOME}
+  value=${value//\$HOME/$HOME}
+  echo "$value"
+}
 autostart_runs_this_checkout() {
   [ -f "$AUTOSTART" ] || return 1
-  local line value
-  line=$(grep -m1 -E '^CHECKOUT=' "$AUTOSTART" || true)
-  value=${line#CHECKOUT=}
-  value=${value//\"/}
-  value=${value//\$HOME/$HOME}
+  local value
+  value=$(autostart_value CHECKOUT)
   [ -n "$value" ] && [ "$(readlink -f "$value")" = "$REPO" ]
 }
 
+if [ -z "${LUMBERGH_PORT:-}" ] && [ -f "$AUTOSTART" ]; then
+  port=$(autostart_value PORT)
+  [[ $port =~ ^[0-9]+$ ]] && PORT=$port
+fi
 pids=$(backend_pids)
 if ! autostart_runs_this_checkout || [ -z "$pids" ]; then
   step "Updated. Restart Lumbergh yourself, then hard reload."
@@ -125,6 +143,8 @@ done
 if curl -s -o /dev/null --max-time 2 "http://localhost:$PORT/api/sessions"; then
   step "Lumbergh is back on :$PORT at $(git log --oneline -1). Hard reload the page."
 else
-  echo "Lumbergh did not come back on :$PORT; see ~/.config/lumbergh/autostart.log" >&2
+  echo "!! Lumbergh did NOT come back on :$PORT. Start it with:" >&2
+  echo "   setsid nohup bash $AUTOSTART >/dev/null 2>&1 &" >&2
+  echo "   (and see ~/.config/lumbergh/autostart.log)" >&2
   exit 1
 fi
