@@ -7,7 +7,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from lumbergh import agent_restart, review, review_checks, review_loop
+from lumbergh import agent_restart, review, review_checks, review_loop, review_pr
 from lumbergh.idle_detector import SessionState
 from lumbergh.idle_monitor import idle_monitor, tmux_ref
 from lumbergh.routers.sessions import get_session_workdir, get_stored_sessions
@@ -42,6 +42,7 @@ def review_status(name: str):
         "lastReviewed": review.last_reviewed(name),
         "loop": review_loop.as_dict(review_loop.get(key)),
         "worktrees": _unowned_worktrees(workdir) if workdir else [],
+        "pr": review_pr.summary(review_pr.find(workdir)) if workdir else None,
     }
 
 
@@ -75,9 +76,10 @@ def start_review(name: str, body: StartBody | None = None):
     body = body or StartBody()
     _no_loop(name)
     workdir = get_session_workdir(name)
-    # The goal comes from the commit messages, never the session's latest reply, which is
-    # often about something unrelated (kricanovo's review got a household to-do list).
-    goal = None
+    # The goal is the branch's open PR if it has one, else the commit messages - never
+    # the session's latest reply, which is often about something unrelated (kricanovo's
+    # review got a household to-do list).
+    goal = review_pr.goal(review_pr.find(str(workdir)))
     try:
         job = review.start(
             name,
@@ -183,6 +185,7 @@ def folder_status(path: str):
         "recentCommits": review.recent_commits(folder),
         "lastReviewed": review.last_reviewed(key),
         "loop": review_loop.as_dict(review_loop.get(key)),
+        "pr": review_pr.summary(review_pr.find(folder)),
     }
 
 
@@ -215,7 +218,7 @@ def start_folder_review(body: FolderStartBody):
         job = review.start(
             key,
             folder,
-            None,
+            review_pr.goal(review_pr.find(folder)),
             body.note,
             body.reviewer or review.DEFAULT_REVIEWER,
             _scope(body),
@@ -281,6 +284,7 @@ def _start_loop(key: str, workdir: str, session: str, body: LoopBody, folder: st
         folder=folder,
         reviewer=body.reviewer or review.DEFAULT_REVIEWER,
         owner=session if folder else None,  # the fixing session's row shows the loop
+        goal=review_pr.goal(review_pr.find(workdir)),
     )
     try:
         review_loop.start(loop, ports, _scope(body))

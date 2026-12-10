@@ -312,7 +312,9 @@ class LivePorts:
         folder: str | None = None,
         reviewer: str = review.DEFAULT_REVIEWER,
         owner: str | None = None,
+        goal: str | None = None,
     ):
+        self._goal = goal
         self._hand_back = hand_back
         self._folder = folder
         self._reviewer = reviewer
@@ -325,7 +327,7 @@ class LivePorts:
                 return review.start(
                     key,
                     workdir,
-                    None,
+                    self._goal,
                     note,
                     self._reviewer,
                     scope,

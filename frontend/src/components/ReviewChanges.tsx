@@ -356,12 +356,24 @@ interface Commit {
 
 /** What the dialog needs: recent commits for "since commit" and whether there was a
  * review before (then "since last review" is the default). */
+/** The branch's open pull request (found read-only with gh), if it has one. */
+interface PullRequest {
+  number: number
+  title: string
+  url: string
+  base: string
+  base_sha: string
+}
+
+interface ScopeInfo {
+  commits: Commit[]
+  lastReviewed: string | null
+  checks: string[]
+  pr: PullRequest | null
+}
+
 function useScopeInfo(target: Target) {
-  const [info, setInfo] = useState<{
-    commits: Commit[]
-    lastReviewed: string | null
-    checks: string[]
-  } | null>(null)
+  const [info, setInfo] = useState<ScopeInfo | null>(null)
   useEffect(() => {
     fetch(statusUrl(target))
       .then((r) => r.json())
@@ -370,9 +382,10 @@ function useScopeInfo(target: Target) {
           commits: d.recentCommits ?? [],
           lastReviewed: d.lastReviewed ?? null,
           checks: d.checks ?? [],
+          pr: d.pr ?? null,
         })
       )
-      .catch(() => setInfo({ commits: [], lastReviewed: null, checks: [] }))
+      .catch(() => setInfo({ commits: [], lastReviewed: null, checks: [], pr: null }))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [targetLabel(target)])
   return info
@@ -392,7 +405,7 @@ function ScopePicker({
   /** A worktree: offer (and default to) its branch's own commits. */
   branchWork: boolean
   selected?: ReviewTarget
-  info: { commits: Commit[]; lastReviewed: string | null; checks: string[] }
+  info: ScopeInfo
   scope: Choice
   setScope: (s: Choice) => void
   n: number
@@ -414,6 +427,13 @@ function ScopePicker({
   return (
     <fieldset className="space-y-1.5 text-text-secondary" data-testid="review-scope">
       {selected && radio('selected', selected.label)}
+      {info.pr &&
+        radio(
+          'pr',
+          <span className="min-w-0 truncate" title={info.pr.url}>
+            This PR's commits - PR #{info.pr.number}: {info.pr.title}
+          </span>
+        )}
       {info.lastReviewed && radio('auto', 'Since the last review')}
       {!info.lastReviewed && branchWork && radio('auto', "The branch's own commits")}
       {radio(
@@ -460,20 +480,29 @@ function ScopePicker({
   )
 }
 
-type Choice = StartRequest['scope'] | 'selected'
+type Choice = StartRequest['scope'] | 'selected' | 'pr'
 
 function defaultScope(
   selected: ReviewTarget | undefined,
-  lastReviewed: string | null | undefined,
+  info: ScopeInfo | null,
   worktree: boolean
 ): Choice {
   if (selected) return 'selected'
+  if (info?.pr) return 'pr' // the PR's own commits; its text is the review's goal
+  const lastReviewed = info?.lastReviewed
   // "auto": since the last review, else the branch's own work (backend choose_base).
   return lastReviewed || worktree ? 'auto' : 'last_n'
 }
 
-function scopeRequest(scope: Choice, n: number, commit: string, selected?: ReviewTarget) {
+function scopeRequest(
+  scope: Choice,
+  n: number,
+  commit: string,
+  selected?: ReviewTarget,
+  pr?: PullRequest | null
+) {
   if (scope === 'selected') return { scope: 'since' as const, commit: selected?.rev }
+  if (scope === 'pr') return { scope: 'since' as const, commit: pr?.base_sha }
   if (scope === 'last_n') return { scope, n }
   if (scope === 'since') return { scope, commit }
   return { scope }
@@ -502,7 +531,7 @@ function NoteDialog({
   const [onlyPaths, setOnlyPaths] = useState('')
   const [pickedCommit, setCommit] = useState<string | null>(null)
   const loopOpts = useLoopOptions(isFolder(target))
-  const scope: Choice = picked ?? defaultScope(selected, info?.lastReviewed, Boolean(where))
+  const scope: Choice = picked ?? defaultScope(selected, info, Boolean(where))
   const commit = pickedCommit ?? info?.commits[1]?.sha ?? ''
   const submit = () =>
     onStart({
@@ -510,7 +539,7 @@ function NoteDialog({
       run_checks: runChecks,
       uncommitted: includeWip,
       ...(onlyPaths.trim() ? { paths: onlyPaths.trim().split(/[\s,]+/) } : {}),
-      ...scopeRequest(scope, n, commit, selected),
+      ...scopeRequest(scope, n, commit, selected, info?.pr),
       ...loopOpts.request,
       ...(where ? { where } : {}),
     })
