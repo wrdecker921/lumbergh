@@ -651,6 +651,41 @@ def test_gh_outside_the_backends_path_is_found_where_conda_put_it(client, monkey
     assert prs["available"] is True
 
 
+@pytest.mark.usefixtures("gh")
+def test_the_pr_opinion_opens_with_a_brief_and_points_at_the_full_description(client, monkeypatch):
+    monkeypatch.setattr(
+        review, "run_reviewer", lambda *_a: ("## Verdict\n**fix first**", 0.1, ["x"])
+    )
+    typed = []
+    monkeypatch.setattr(review_router, "send_text", lambda _ref, text: typed.append(text) or True)
+    monkeypatch.setattr(review_router.idle_monitor, "note_input", lambda _n: None)
+    from lumbergh.idle_detector import SessionState
+
+    monkeypatch.setattr(review_router.idle_monitor, "get_state", lambda _n: SessionState.IDLE)
+    job = client.post("/api/sessions/s/prs/7/review", json={}).json()["job"]
+    done = _wait(review.folder_key(job["folder"]))
+    # The saved review carries the PR's whole description, for the session to read.
+    from pathlib import Path
+
+    saved = Path(done.path).read_text()
+    assert "# Pull request description (full" in saved
+    assert "Make x two." in saved
+    client.post("/api/review/folder/send", json={"path": job["folder"], "session": "s"})
+    line = typed[0]
+    order = [
+        "Answer to review",
+        "What this PR does",
+        "What the first reviewer found",
+        "My read",
+        "Recommendation",
+        '"R1: ',
+        "NEEDS FROM BILLY",
+    ]
+    assert [line.index(s) for s in order] == sorted(line.index(s) for s in order)
+    assert "follow-up" in line  # keep the brief short; Billy asks for more
+    assert "full description" in line
+
+
 def test_the_pr_description_reaches_the_reviewer_whole():
     from lumbergh import review_pr
 

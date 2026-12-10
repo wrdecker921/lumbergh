@@ -1174,3 +1174,28 @@ def test_a_problem_the_reviewer_saw_belongs_in_findings_not_under_not_checked():
     not_checked = fmt[fmt.index("## Not checked") :]
     assert "Never a problem you actually saw" in not_checked
     assert "is a finding above, with a severity" in not_checked
+
+
+def test_a_summary_line_about_a_finding_is_not_read_as_its_verdict():
+    # The answer now opens with a brief that names findings ("R1 (verify): ...") before
+    # the verdict lines; only the "R1: confirmed - ..." form may count.
+    text = (
+        "Answer to review x\n\n"
+        "What the first reviewer found\n"
+        "- R1 (verify): the flag uses the raw timestamp\n"
+        "- R2 (nit) - upper case on changed lines\n\n"
+        "R1: wrong - 0 rows with non-zero minutes\n"
+        "R2: confirmed - sql-style.md:20\n"
+        "Review feedback: none\n"
+    )
+    answers, feedback = review.parse_answers(text)
+    assert [(a["id"], a["verdict"]) for a in answers] == [("R1", "wrong"), ("R2", "confirmed")]
+    assert feedback is None
+
+
+def test_the_hand_back_for_own_changes_opens_with_a_short_lead(tmp_path):
+    line = review.handback_prompt(str(tmp_path / "2026-12-08T000000Z-api.md"))
+    assert "What changed" in line
+    assert "What the reviewer found" in line
+    # The lead sits after the matching line and before the verdicts.
+    assert line.index("Answer to review") < line.index("What changed") < line.index('"R1: ')
