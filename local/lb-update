@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# lb-update [--dry-run] — bring this checkout's Lumbergh up to date with its remote.
+#
+#   1. pull, fast-forward only (stops on a diverged branch, or local changes git won't
+#      carry over)
+#   2. stop if packages changed (uv.lock / package-lock.json): they need a uv sync /
+#      npm install, which Billy decides on (7-day cooldown rule)
+#   3. rebuild the frontend, install lb-hook
+#   4. restart Lumbergh - ONLY when it can tell exactly how this machine runs it: an
+#      autostart.sh that starts THIS checkout, and a backend running from THIS
+#      checkout. Then it stops exactly those processes (by pid, never by a loose name
+#      pattern) and lets autostart.sh bring Lumbergh back. Anything else: it says
+#      "Updated. Restart Lumbergh yourself, then hard reload." and leaves it running.
+#
+# Works from wherever the checkout lives (~/projects/lumbergh, ~/repos/lumbergh, ...):
+# the repo is the folder this script is in, one level up.
+# --dry-run prints each step and changes nothing.
+set -euo pipefail
+
+DRY=0
+[ "${1:-}" = "--dry-run" ] && DRY=1
+REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+AUTOSTART="${LUMBERGH_AUTOSTART:-$HOME/.config/lumbergh/autostart.sh}"
+PORT="${LUMBERGH_PORT:-8420}"
+BACKEND_BIN="$REPO/backend/.venv/bin/lumbergh"
+
+step() { echo "==> $*"; }
+run() {  # run a command, or only show it in a dry run
+  if [ "$DRY" = 1 ]; then echo "    (dry run) $*"; else "$@"; fi
+}
+
+cd "$REPO"
+step "checkout: $REPO ($(git branch --show-current))"
+
+# -- 1. pull ---------------------------------------------------------------------------
+before=$(git rev-parse HEAD)
+if [ "$DRY" = 1 ]; then
+  git fetch --quiet
+  upstream=$(git rev-parse '@{u}')
+  if ! git merge-base --is-ancestor HEAD "$upstream"; then
+    echo "this branch has commits the remote doesn't (diverged): sort that out first" >&2
+    exit 1
+  fi
+  after=$upstream
+  step "would fast-forward to $(git log --oneline -1 "$after")"
+else
+  if ! git pull --ff-only --quiet; then
+    echo "git pull --ff-only refused (diverged branch, or local changes in files the" \
+      "update touches): nothing else was done" >&2
+    exit 1
+  fi
+  after=$(git rev-parse HEAD)
+fi
+if [ "$before" = "$after" ]; then
+  step "already up to date at $(git log --oneline -1)"
+else
+  git log --oneline "$before..$after"
+fi
+
+# -- 2. packages -------------------------------------------------------------------------
+pkgs=$(git diff --name-only "$before" "$after" -- backend/uv.lock backend/pyproject.toml \
+  frontend/package-lock.json frontend/package.json)
+if [ -n "$pkgs" ]; then
+  echo "packages changed ($(echo "$pkgs" | tr '\n' ' ')): run uv sync / npm install," \
+    "then lb-update again" >&2
+  exit 1
+fi
+
+# -- 3. build and hook -----------------------------------------------------------------------
+step "rebuild the frontend"
+run bash -c "cd '$REPO/frontend' && npm run build >/dev/null"
+step "install lb-hook"
+run install -m 755 "$REPO/local/lb-hook" "$HOME/.local/bin/lb-hook"
+
+# -- 4. restart, only a setup we can identify -------------------------------------------------
+backend_pids() {  # processes running exactly this checkout's backend
+  local pid
+  for pid in $(pgrep -f -- "$BACKEND_BIN" || true); do
+    if tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -qF -- "$BACKEND_BIN"; then
+      echo "$pid"
+    fi
+  done
+}
+uv_parent() {  # the `uv run` that launched it, if it runs in this checkout's backend/
+  local ppid cmd cwd
+  ppid=$(ps -o ppid= -p "$1" | tr -d ' ')
+  [ -n "$ppid" ] && [ "$ppid" -gt 1 ] || return 0
+  cmd=$(tr '\0' ' ' <"/proc/$ppid/cmdline" 2>/dev/null || true)
+  cwd=$(readlink "/proc/$ppid/cwd" 2>/dev/null || true)
+  if [[ "$cmd" == *" run "*lumbergh* ]] && [ "$cwd" = "$REPO/backend" ]; then echo "$ppid"; fi
+}
+autostart_runs_this_checkout() {
+  [ -f "$AUTOSTART" ] || return 1
+  local line value
+  line=$(grep -m1 -E '^CHECKOUT=' "$AUTOSTART" || true)
+  value=${line#CHECKOUT=}
+  value=${value//\"/}
+  value=${value//\$HOME/$HOME}
+  [ -n "$value" ] && [ "$(readlink -f "$value")" = "$REPO" ]
+}
+
+pids=$(backend_pids)
+if ! autostart_runs_this_checkout || [ -z "$pids" ]; then
+  step "Updated. Restart Lumbergh yourself, then hard reload."
+  exit 0
+fi
+kill_list="$pids"
+for pid in $pids; do kill_list="$kill_list $(uv_parent "$pid")"; done
+step "restart Lumbergh (stop pids:$(echo " $kill_list" | tr -s ' '), start $AUTOSTART)"
+if [ "$DRY" = 1 ]; then
+  echo "    (dry run) kill$kill_list; setsid nohup bash $AUTOSTART"
+  exit 0
+fi
+# shellcheck disable=SC2086
+kill $kill_list
+for _ in $(seq 1 20); do
+  [ -z "$(backend_pids)" ] && break
+  sleep 0.5
+done
+setsid nohup bash "$AUTOSTART" >/dev/null 2>&1 &
+for _ in $(seq 1 40); do
+  curl -s -o /dev/null --max-time 2 "http://localhost:$PORT/api/sessions" && break
+  sleep 1
+done
+if curl -s -o /dev/null --max-time 2 "http://localhost:$PORT/api/sessions"; then
+  step "Lumbergh is back on :$PORT at $(git log --oneline -1). Hard reload the page."
+else
+  echo "Lumbergh did not come back on :$PORT; see ~/.config/lumbergh/autostart.log" >&2
+  exit 1
+fi
