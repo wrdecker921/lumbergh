@@ -1166,3 +1166,11 @@ def test_a_session_whose_folder_is_not_a_git_repo_has_a_quiet_status(client, mon
     assert r.json()["worktrees"] == []
     assert r.json()["pr"] is None
 
+
+def test_a_problem_the_reviewer_saw_belongs_in_findings_not_under_not_checked():
+    # kricanovo PR #37's review put a real problem (a test importing a package the
+    # project does not declare) under Not checked instead of Findings (2026-12-10).
+    fmt = review.template("format.md")
+    not_checked = fmt[fmt.index("## Not checked") :]
+    assert "Never a problem you actually saw" in not_checked
+    assert "is a finding above, with a severity" in not_checked

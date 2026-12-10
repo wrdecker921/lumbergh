@@ -27,4 +27,7 @@ Only findings that change scope, touch data, or would be hard to undo, by id (R1
 "None." if none. Everything else the author can decide alone.
 
 ## Not checked
-What you could not verify (for example: did not run the tests, the diff was cut).
+Only what you did not look at or could not verify (for example: did not run the tests, the
+diff was cut, needs live data). Never a problem you actually saw: anything you observed
+going wrong - a missing dependency, an import of a package the project does not declare,
+a test that cannot fail - is a finding above, with a severity, even if it is small.
