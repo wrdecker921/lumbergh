@@ -1150,3 +1150,16 @@ def test_without_a_pr_the_review_works_as_before(client, monkeypatch):
 def test_a_closed_pr_is_no_pr(client, pr):
     pr["state"] = "MERGED"
     assert client.get("/api/sessions/s/review").json()["pr"] is None
+
+
+def test_a_session_whose_folder_is_not_a_git_repo_has_a_quiet_status(client, monkeypatch, tmp_path):
+    # remote-control lives in ~/projects, which is not a repo: its row asked for the
+    # review status on every load and got a 500 (2026-12-10).
+    plain = tmp_path / "not-a-repo"
+    plain.mkdir()
+    monkeypatch.setattr(review_router, "get_session_workdir", lambda _name: plain)
+    r = client.get("/api/sessions/s/review")
+    assert r.status_code == 200, r.text
+    assert r.json()["recentCommits"] == []
+    assert r.json()["worktrees"] == []
+    assert r.json()["pr"] is None

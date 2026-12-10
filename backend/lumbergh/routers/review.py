@@ -22,7 +22,10 @@ def review_status(name: str):
         workdir = str(get_session_workdir(name))
     except HTTPException:
         workdir = None
-    commits = review.recent_commits(workdir) if workdir else []
+    try:  # a session's folder need not be a repo (remote-control lives in ~/projects)
+        commits = review.recent_commits(workdir) if workdir else []
+    except review.ReviewError:
+        commits = []
     checks = [c.label for c in review_checks.detect(workdir)] if workdir else []
     # What this row shows: the session's own review, or a newer one of a worktree that was
     # started from this row (the session built it there, so it gets the review).
