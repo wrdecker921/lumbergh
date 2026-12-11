@@ -646,7 +646,12 @@ def build_bundle(
     )
 
 
-def claude_command(model: str) -> list[str]:
+def claude_command(model: str, *, untrusted: bool = False) -> list[str]:
+    """The reviewer's ``claude -p`` command. ``untrusted``: the folder is someone else's
+    pull request, whose branch can edit its own .claude/settings.json (allow rules that
+    would widen the read-only list below) and .mcp.json; load neither. Billy's user
+    settings still apply, and CLAUDE.md is still readable as a file."""
+    isolate = ["--setting-sources", "user", "--strict-mcp-config"] if untrusted else []
     return [
         "claude",
         "-p",
@@ -665,6 +670,7 @@ def claude_command(model: str) -> list[str]:
         READ_ONLY_TOOLS,
         "--disallowedTools",
         BLOCKED_TOOLS,
+        *isolate,
     ]
 
 
@@ -699,12 +705,22 @@ def run_reviewer(reviewer: str, workdir: str, request: str) -> tuple[str, float 
     return "\n\n".join(f"# Pass {i + 1}\n\n{t}" for i, t in enumerate(raws)), total, raws
 
 
+def _in_pr_checkout(workdir: str) -> bool:
+    """Whether ``workdir`` is one of the throwaway pull-request copies (review_prs)."""
+    from lumbergh import review_prs
+
+    try:
+        return Path(workdir).resolve().is_relative_to(review_prs.checkout_root().resolve())
+    except OSError:
+        return False
+
+
 def _run_pass(step: dict, workdir: str, prompt: str) -> tuple[str, float | None]:
     if step.get("kind") != "claude_cli":
         raise ReviewError(f"reviewer kind {step.get('kind')} is not implemented")
     try:
         r = subprocess.run(
-            claude_command(step.get("model", "sonnet")),
+            claude_command(step.get("model", "sonnet"), untrusted=_in_pr_checkout(workdir)),
             input=prompt,
             capture_output=True,
             text=True,

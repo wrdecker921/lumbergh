@@ -1255,3 +1255,35 @@ def test_a_notebook_or_data_file_is_summarised_by_name_and_size(repo):
 def test_no_deletion_advice_when_nothing_is_deleted(repo):
     bundle = review.build_bundle(str(repo), "s", None, None, review.Scope("last_n", n=1))
     assert "## Deleted files" not in bundle.prompt
+
+
+def test_a_pr_reviewer_ignores_the_checkouts_own_settings_and_mcp():
+    # A PR branch can edit .claude/settings.json (allow rules) and .mcp.json; the
+    # reviewer of someone else's code must not load them.
+    cmd = review.claude_command("sonnet", untrusted=True)
+    assert cmd[cmd.index("--setting-sources") + 1] == "user"
+    assert "--strict-mcp-config" in cmd
+    assert json.loads(cmd[cmd.index("--settings") + 1]) == {"disableAllHooks": True}
+    own = review.claude_command("sonnet")
+    assert "--setting-sources" not in own  # Billy's own repos keep their settings
+    assert "--strict-mcp-config" not in own
+
+
+def test_a_review_run_in_a_pr_checkout_is_started_untrusted(tmp_path, monkeypatch):
+    from lumbergh import review_prs
+
+    root = tmp_path / "pr-checkouts"
+    (root / "proj-pr7-abc").mkdir(parents=True)
+    monkeypatch.setattr(review_prs, "checkout_root", lambda: root)
+    seen = []
+
+    def fake_run(cmd, **_kw):
+        seen.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, json.dumps({"result": "ok"}), "")
+
+    monkeypatch.setattr(review.subprocess, "run", fake_run)
+    step = {"kind": "claude_cli", "model": "sonnet"}
+    review._run_pass(step, str(root / "proj-pr7-abc"), "p")
+    review._run_pass(step, str(tmp_path), "p")
+    assert "--strict-mcp-config" in seen[0]
+    assert "--strict-mcp-config" not in seen[1]
