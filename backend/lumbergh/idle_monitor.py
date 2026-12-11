@@ -43,6 +43,7 @@ from lumbergh.tmux_pty import (
     capture_pane_geometry,
     capture_pane_text,
     capture_pane_title,
+    pane_info_by_window,
 )
 
 logger = logging.getLogger(__name__)
@@ -185,6 +186,8 @@ class IdleMonitor:
         # no Bill nudges, babysit drives or question-detector LLM calls.
         self.observe_only = False
         self._fingerprints: dict[str, str] = {}
+        # This poll's window id -> (title, size), from one tmux call (pane_info_by_window).
+        self._pane_info: dict[str, tuple[str, str]] = {}
         self._geometry: dict[str, str] = {}
         self._reshaped_at: dict[str, float] = {}
         self._last_change: dict[str, float] = {}
@@ -391,6 +394,8 @@ class IdleMonitor:
         targets = list(refs)
         self._target_refs = refs
         self._live_targets = targets
+        # Every window's title and size in one tmux call for this whole pass.
+        self._pane_info = await loop.run_in_executor(None, pane_info_by_window)
 
         live_session_names = set(await loop.run_in_executor(None, _live_session_names))
         await self._reap_dead_targets(set(targets), live_session_names)
@@ -759,8 +764,12 @@ class IdleMonitor:
 
         loop = asyncio.get_event_loop()
         ref = tmux_ref(session_name)
-        osc_title = await loop.run_in_executor(None, capture_pane_title, ref)
-        geometry = await loop.run_in_executor(None, capture_pane_geometry, ref)
+        listed = self._pane_info.get(ref)
+        if listed is not None:
+            osc_title, geometry = listed
+        else:
+            osc_title = await loop.run_in_executor(None, capture_pane_title, ref)
+            geometry = await loop.run_in_executor(None, capture_pane_geometry, ref)
 
         self._context[session_name] = context_used(_ANSI_PATTERN.sub("", captures[-1]))
         self._update_pending[session_name] = update_pending_in(

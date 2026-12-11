@@ -243,6 +243,40 @@ def capture_pane_geometry(target: str) -> str:
         return ""
 
 
+def pane_info_by_window() -> dict[str, tuple[str, str]]:
+    """Every window's active pane: window id -> (OSC title, "<cols>x<rows>").
+
+    One ``list-panes -a`` for the whole server, so the idle monitor's poll asks tmux
+    once instead of twice per session (``capture_pane_title`` and
+    ``capture_pane_geometry`` per target). Failures give ``{}``; callers then ask per
+    target as before.
+    """
+    try:
+        result = subprocess.run(
+            [
+                TMUX_CMD,
+                "list-panes",
+                "-a",
+                "-F",
+                "#{window_id}\t#{pane_active}\t#{pane_title}\t#{pane_width}x#{pane_height}",
+            ],
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=2,
+        )
+        if result.returncode != 0:
+            return {}
+        info: dict[str, tuple[str, str]] = {}
+        for line in result.stdout.splitlines():
+            fields = line.split("\t")
+            if len(fields) == 4 and fields[1] == "1":
+                info[fields[0]] = (fields[2].strip(), fields[3].strip())
+        return info
+    except Exception:
+        return {}
+
+
 def refresh_client(session_name: str) -> bool:
     """Force tmux to redraw every client attached to a session.
 
