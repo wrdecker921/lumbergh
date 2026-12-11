@@ -115,6 +115,16 @@ def discover_live_targets() -> list[str]:
     return list(discover_target_refs())
 
 
+def _watched(target: str) -> bool:
+    """A browser has this target's terminal open (lumbergh.session_manager)."""
+    try:
+        from lumbergh.session_manager import session_manager
+
+        return session_manager.watching(target)
+    except Exception:
+        return False
+
+
 def tmux_ref(target: str) -> str:
     """The tmux ref to hand tmux for ``target`` — never the bare target string.
 
@@ -143,6 +153,13 @@ class IdleMonitor:
     POLL_INTERVAL_SECONDS = 2.0
     BURST_CAPTURES = 3
     BURST_GAP_SECONDS = 0.15
+    # A session idle this long with nothing happening (no hook report, no input from
+    # Lumbergh, no browser on it) is "quiet": looked at every QUIET_INTERVAL_SECONDS
+    # with one snapshot instead of a burst every poll. Any of those, or a snapshot
+    # that differs, puts it back on the full rate. Worst case, a change in a quiet
+    # pane that no hook reports is noticed QUIET_INTERVAL_SECONDS + one poll late.
+    QUIET_AFTER_SECONDS = 180.0
+    QUIET_INTERVAL_SECONDS = 10.0
     QUIET_THRESHOLD_SECONDS = 5.0
     # How long a pane may keep churning after it changed shape before we believe
     # the churn again. One repaint can span several polls on a busy agent.
@@ -195,6 +212,11 @@ class IdleMonitor:
         self._state_since: dict[str, float] = {}
         # Last time input was sent to a target (API send/prompt, terminal keystrokes).
         self._last_input: dict[str, float] = {}
+        # Quiet-session pacing: when each target was last looked at, its last hook
+        # report, and the targets this pass looks at with one snapshot.
+        self._checked_at: dict[str, float] = {}
+        self._last_hook: dict[str, float] = {}
+        self._quiet_now: set[str] = set()
         # Soft "the agent asked something and is waiting" overlay (name -> reason),
         # inferred by a cheap LLM once per idle episode; see question_detector.
         self._needs_answer: dict[str, str] = {}
@@ -274,6 +296,29 @@ class IdleMonitor:
     def _record_state_change(self, session_name: str, state: SessionState) -> None:
         self._states[session_name] = state
         self._state_since[session_name] = time.time()
+
+    def note_hook(self, session_name: str) -> None:
+        """A hook reported from this session: it is alive, look at it every poll."""
+        self._last_hook[session_name] = time.time()
+
+    def _quiet(self, target: str) -> bool:
+        """Idle for QUIET_AFTER_SECONDS with no hook, no input and no browser on it."""
+        if self._states.get(target) is not SessionState.IDLE:
+            return False
+        now = time.time()
+        since = max(
+            self._state_since.get(target, now),
+            self._last_hook.get(target, 0.0),
+            self._last_input.get(target, 0.0),
+        )
+        return now - since >= self.QUIET_AFTER_SECONDS and not _watched(target)
+
+    def _due(self, target: str) -> bool:
+        """Whether this pass looks at ``target``: always, unless it is quiet and was
+        looked at less than QUIET_INTERVAL_SECONDS ago."""
+        if not self._quiet(target):
+            return True
+        return time.time() - self._checked_at.get(target, 0.0) >= self.QUIET_INTERVAL_SECONDS
 
     def note_input(self, session_name: str) -> None:
         """Record that input was just sent to a session; see _episode_was_real."""
@@ -412,11 +457,16 @@ class IdleMonitor:
         # return_exceptions keeps one bad session from cancelling the rest — but the
         # results have to be read, or a target that throws every poll goes unnoticed
         # forever while its state quietly freezes.
+        due = [t for t in targets if self._due(t)]
+        self._quiet_now = {t for t in due if self._quiet(t)}
+        now = time.time()
+        for target in due:
+            self._checked_at[target] = now
         results = await asyncio.gather(
-            *(self._check_session(target) for target in targets),
+            *(self._check_session(target) for target in due),
             return_exceptions=True,
         )
-        for target, result in zip(targets, results, strict=True):
+        for target, result in zip(due, results, strict=True):
             if isinstance(result, asyncio.CancelledError):
                 raise result
             if isinstance(result, BaseException):
@@ -712,7 +762,8 @@ class IdleMonitor:
         loop = asyncio.get_event_loop()
         ref = tmux_ref(session_name)
         captures: list[str] = []
-        for i in range(self.BURST_CAPTURES):
+        count = 1 if session_name in self._quiet_now else self.BURST_CAPTURES
+        for i in range(count):
             if i > 0:
                 await asyncio.sleep(self.BURST_GAP_SECONDS)
             content = await loop.run_in_executor(None, capture_pane_content, ref)

@@ -58,3 +58,69 @@ async def test_a_check_uses_the_polls_listing_instead_of_two_calls(monkeypatch):
     assert ("title", "@7") in asked
     assert ("size", "@7") in asked
     assert monitor.get_state("s") in (SessionState.WORKING, SessionState.IDLE)
+
+
+# Quiet sessions: idle for QUIET_AFTER_SECONDS with nothing happening are looked at
+# every QUIET_INTERVAL_SECONDS with one snapshot, and snap back at once on any sign of life.
+
+
+def _quiet_monitor(monkeypatch, now=10_000.0):
+    monitor = im.IdleMonitor()
+    monkeypatch.setattr(im.time, "time", lambda: now)
+    monkeypatch.setattr(im, "_watched", lambda _t: False)
+    monitor._states["s"] = SessionState.IDLE
+    monitor._state_since["s"] = now - im.IdleMonitor.QUIET_AFTER_SECONDS - 1
+    monitor._checked_at["s"] = now - 3
+    return monitor
+
+
+def test_a_long_idle_session_is_looked_at_only_every_quiet_interval(monkeypatch):
+    monitor = _quiet_monitor(monkeypatch)
+    assert monitor._quiet("s")
+    assert not monitor._due("s")  # checked 3 s ago
+    monitor._checked_at["s"] -= im.IdleMonitor.QUIET_INTERVAL_SECONDS
+    assert monitor._due("s")
+
+
+def test_a_recently_idle_session_is_still_checked_every_poll(monkeypatch):
+    monitor = _quiet_monitor(monkeypatch)
+    monitor._state_since["s"] = 10_000.0 - 30
+    assert not monitor._quiet("s")
+    assert monitor._due("s")
+
+
+def test_any_sign_of_life_snaps_back_to_every_poll(monkeypatch):
+    for wake in ("hook", "input", "browser", "state"):
+        monitor = _quiet_monitor(monkeypatch)
+        if wake == "hook":
+            monitor.note_hook("s")
+        elif wake == "input":
+            monitor.note_input("s")
+        elif wake == "browser":
+            monkeypatch.setattr(im, "_watched", lambda _t: True)
+        else:
+            monitor._states["s"] = SessionState.BLOCKED  # a waiting permission prompt
+        assert not monitor._quiet("s"), wake
+        assert monitor._due("s"), wake
+
+
+async def test_a_quiet_session_takes_one_snapshot_and_a_change_wakes_it(monkeypatch):
+    monitor = _quiet_monitor(monkeypatch)
+    taken = []
+
+    def capture(_ref):
+        taken.append(1)
+        return "new text on screen"
+
+    monkeypatch.setattr(im, "capture_pane_content", capture)
+    monkeypatch.setattr(im.asyncio, "sleep", _noop)
+    monitor._quiet_now = {"s"}
+    frames = await monitor._burst_capture("s")
+    assert len(frames) == 1
+    # The one snapshot differs from what was last seen: the session is working again,
+    # so it is no longer quiet and goes back to the full burst every poll.
+    monitor._fingerprints["s"] = "something else"
+    state = monitor._classify_burst("s", frames, 10_000.0, "")
+    assert state is SessionState.WORKING
+    monitor._states["s"] = state
+    assert not monitor._quiet("s")

@@ -169,6 +169,11 @@ class SessionManager:
             self._lock: asyncio.Lock = asyncio.Lock()
             self._initialized = True
 
+    def watching(self, session_name: str) -> bool:
+        """Whether a browser has this session's terminal open right now."""
+        managed = self._sessions.get(session_name)
+        return bool(managed and managed.clients)
+
     async def register_client(
         self,
         session_name: str,

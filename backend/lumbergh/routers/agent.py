@@ -277,6 +277,7 @@ def hook_event(name: str, body: HookEventBody):
         result = hook_state.mark_waiting(name)
     else:
         result = hook_state.record(name, body.hook_event_name, body.notification_type)
+    idle_monitor.note_hook(name)
     if body.hook_event_name == "UserPromptSubmit":
         idle_monitor.note_input(name)
     if body.hook_event_name == "SessionStart" and body.source == "clear":
