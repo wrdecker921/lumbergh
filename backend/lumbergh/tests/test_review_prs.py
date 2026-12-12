@@ -896,3 +896,39 @@ def test_a_folder_that_is_not_a_repo_says_so_quietly(tmp_path, monkeypatch):
     box = review_prs.inbox(str(tmp_path))
     assert box["available"] is False
     assert box["reason"] == "This folder is not a git repository."
+
+
+def test_intent_is_the_reviewers_first_check_on_a_pr():
+    # Billy: "whether code matches the intent of the author" comes before best practice
+    # and nits. The goal lists the author's claims; the format makes them a section.
+    from lumbergh import review_pr
+
+    goal = review_pr.goal({"number": 1, "title": "fix: retry on 429", "body": "Fixes X."})
+    assert "claims" in goal
+    fmt = review.template("format.md")
+    assert (
+        fmt.index("## Verdict")
+        < fmt.index("## Does it do what it says?")
+        < fmt.index("## Findings")
+    )
+    for word in ("**done**", "**partly**", "**not done**", "**can't tell**", "**judgment**"):
+        assert word in fmt
+    assert "Not mentioned in the description" in fmt
+    assert "too thin" in fmt  # say so instead of guessing an intent
+
+
+@pytest.mark.usefixtures("gh")
+def test_the_second_opinion_checks_the_claims_right_after_what_the_pr_does(client, monkeypatch):
+    monkeypatch.setattr(review, "run_reviewer", lambda *_a: ("## Verdict\n**ship**", 0.1, ["x"]))
+    typed = []
+    monkeypatch.setattr(review_router, "send_text", lambda _ref, text: typed.append(text) or True)
+    monkeypatch.setattr(review_router.idle_monitor, "note_input", lambda _n: None)
+    from lumbergh.idle_detector import SessionState
+
+    monkeypatch.setattr(review_router.idle_monitor, "get_state", lambda _n: SessionState.IDLE)
+    job = client.post("/api/sessions/s/prs/7/review", json={}).json()["job"]
+    _wait(review.folder_key(job["folder"]))
+    client.post("/api/review/folder/send", json={"path": job["folder"], "session": "s"})
+    line = typed[0]
+    order = ["What this PR does", "Does it do what it says", "What the first reviewer found"]
+    assert [line.index(s) for s in order] == sorted(line.index(s) for s in order)

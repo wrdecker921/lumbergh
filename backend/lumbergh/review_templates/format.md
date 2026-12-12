@@ -3,8 +3,22 @@ Answer in exactly this markdown format and nothing else:
 ## Verdict
 One of: **ship**, **fix first**, **rethink**, then one sentence why.
 
-## Matches the goal?
-One of: **yes**, **partly**, **no**, then one line.
+## Does it do what it says?
+This comes before anything about style or best practice. First list the author's claims,
+numbered C1, C2, ...: each thing the change says it does, fixes or changes, taken only
+from what was actually written - the pull request's title and description (and any
+ticket text in it) or, without a pull request, the commit messages and the user's note.
+Do not invent intent. If that text is empty or too thin to state an intent, say so on the
+first line instead of guessing one.
+Then one list item per claim, like `C1. **done** - "adds a request timeout" - client.py:12`,
+with one of **done**, **partly**, **not done** or **can't tell** (the diff alone cannot
+show it: say what would), and the file:line that shows it. List **not done** and
+**partly** first: a claim that is stated but not implemented is the most important thing
+a review can find, and it is also a finding below (blocker or should).
+A subjective claim ("refactor for clarity", "simplify") is **judgment** instead: say
+plainly whether you think it achieved that and why, as your opinion, not a pass or fail.
+Last, a line "Not mentioned in the description:" with the changes no claim covers, one
+short item each (neutral: only a finding below if something is wrong with it), or "none".
 
 ## Findings
 Number the findings R1, R2, R3, ... (most important first), each as its own list item

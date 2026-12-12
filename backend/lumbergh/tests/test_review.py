@@ -1287,3 +1287,17 @@ def test_a_review_run_in_a_pr_checkout_is_started_untrusted(tmp_path, monkeypatc
     review._run_pass(step, str(tmp_path), "p")
     assert "--strict-mcp-config" in seen[0]
     assert "--strict-mcp-config" not in seen[1]
+
+
+def test_the_claims_section_is_not_read_as_findings():
+    text = (
+        "## Verdict\n**fix first** - one claim is not implemented.\n\n"
+        "## Does it do what it says?\n"
+        'C1. **not done** - "retries on 429" - client.py:40 has no retry\n'
+        'C2. **done** - "adds a timeout" - client.py:12\n'
+        "Not mentioned in the description: none\n\n"
+        "## Findings\n"
+        "R1. **should** - client.py:40 - the stated retry is missing.\n"
+    )
+    findings = review.parse_findings(text)
+    assert [f["id"] for f in findings] == ["R1"]
