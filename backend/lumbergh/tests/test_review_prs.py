@@ -71,6 +71,7 @@ OPEN = [
         "url": "https://github.com/me/proj/pull/7",
         "reviewDecision": "REVIEW_REQUIRED",
         "latestReviews": [],
+        "reviewRequests": [{"__typename": "User", "login": "me"}],
     },
     {
         "number": 8,
@@ -177,6 +178,46 @@ def _clean(tmp_path, monkeypatch):
     tools.reset()
 
 
+def _graphql(prs, merged=()):
+    """gh pr list rows -> the GraphQL shape the inbox asks for (lumbergh.pr_triage)."""
+
+    def node(p):
+        return {
+            **p,
+            "reviewRequests": {
+                "nodes": [{"requestedReviewer": r} for r in p.get("reviewRequests", [])]
+            },
+            "reviews": {
+                "nodes": [
+                    {**r, "submittedAt": p["updatedAt"], "body": ""}
+                    for r in p.get("latestReviews", [])
+                ]
+            },
+        }
+
+    return {
+        "data": {
+            "repository": {
+                "open": {"nodes": [node(p) for p in prs]},
+                "merged": {"nodes": [node(p) for p in merged]},
+            }
+        }
+    }
+
+
+@pytest.fixture(autouse=True)
+def _clock(monkeypatch):
+    from datetime import UTC, datetime
+
+    from lumbergh import pr_triage
+
+    monkeypatch.setattr(pr_triage, "now_utc", lambda: datetime(2026, 12, 9, 14, tzinfo=UTC))
+
+
+def _groups(prs):
+    return {g["key"]: [(r["number"], r["tags"]) for r in g["rows"]] for g in prs["groups"]}
+
+
 HEAD = [""]  # the PR's head on "GitHub", as gh pr view reports it
 
 
@@ -186,7 +227,7 @@ def gh(monkeypatch, github):
     """gh: the open PRs, and which of them ask for my review (#7 only)."""
     calls = []
 
-    def fake(_workdir, args):
+    def fake(_workdir, args, **_kw):
         calls.append(args)
         if args[:2] == ["api", "user"]:
             return {"login": "me"}
@@ -212,12 +253,8 @@ def gh(monkeypatch, github):
                 if found
                 else None
             )
-        if "--search" in args:
-            query = args[args.index("--search") + 1]
-            if query == "review-requested:@me":
-                return [{"number": 7}]
-            if query == "review-involves:@me":
-                return [{"number": n} for n in (7, 9, 10, 11, 12)]
+        if args[:2] == ["api", "graphql"]:
+            return _graphql(OPEN)
         return OPEN
 
     monkeypatch.setattr(review_prs, "_gh_json", fake)
@@ -248,37 +285,30 @@ def _wait(name):
 
 
 @pytest.mark.usefixtures("gh")
-def test_prs_on_me_come_first_until_they_are_ready_to_merge(client):
+def test_the_inbox_sorts_prs_by_what_they_need_from_me(client):
     prs = client.get("/api/sessions/s/prs").json()
-    # Asked of me and not reviewed yet, then ones I reviewed that still can't merge.
-    assert [(p["number"], p["state"]) for p in prs["waiting"]] == [(7, "not reviewed yet")]
-    assert [(p["number"], p["state"]) for p in prs["reviewed"]] == [
-        (9, "you approved; not approved to merge yet"),
-        (12, "you requested changes"),
-    ]
-    # Ready to merge drops out (tagged), as does a reviewed PR on an unprotected repo
-    # (no decision from GitHub); drafts last.
-    others = {p["number"]: p for p in prs["other"]}
-    assert [p["number"] for p in prs["other"]] == [10, 11, 13, 8]
-    assert others[10]["approved"] is True
-    assert others[11]["approved"] is False
-    assert prs["waiting"][0]["author"] == "pat"
+    assert _groups(prs) == {
+        "needs": [(7, ["requested"])],
+        "author": [(11, ["you commented"]), (12, ["you asked for changes"]), (9, ["you approved"])],
+        "approved": [(10, ["approved"])],
+        "merged": [],
+        "other": [(13, [])],
+    }
+    assert prs["needs"] == 1
+    assert prs["drafts_hidden"] == 1  # 8, a draft nobody asked me about
 
 
-def test_the_waiting_query_is_review_requested_of_me(client, gh):
+def test_the_inbox_is_one_graphql_call_per_refresh(client, gh):
     client.get("/api/sessions/s/prs")
-    queries = [a[a.index("--search") + 1] for a in gh if "--search" in a]
-    assert queries == ["review-requested:@me", "review-involves:@me"]
-    assert sum(1 for a in gh if a[:2] == ["pr", "list"]) == 3  # a couple of calls, not one per PR
+    assert sum(1 for a in gh if a[:2] == ["api", "graphql"]) == 1
+    assert not [a for a in gh if a[:2] == ["pr", "list"]]
 
 
 def test_without_gh_there_is_no_inbox(client, monkeypatch):
-    monkeypatch.setattr(review_prs, "_gh_json", lambda _w, _a: None)
+    monkeypatch.setattr(review_prs, "_gh_json", lambda _w, _a, **_k: None)
     prs = client.get("/api/sessions/s/prs").json()
     assert prs["available"] is False
-    assert prs["waiting"] == []
-    assert prs["reviewed"] == []
-    assert prs["other"] == []
+    assert prs["groups"] == []
 
 
 @pytest.mark.usefixtures("gh")
@@ -368,8 +398,9 @@ def test_a_new_pr_review_from_the_row_removes_the_previous_checkout(client, monk
 def test_a_pr_on_the_branch_the_session_is_on_is_marked_as_its_own(client, repo):
     _git(repo, "checkout", "-q", "-b", "teammate")
     prs = client.get("/api/sessions/s/prs").json()
-    assert prs["waiting"][0]["own"] is True
-    assert prs["reviewed"][0]["own"] is False
+    rows = {r["number"]: r for g in prs["groups"] for r in g["rows"]}
+    assert rows[7]["own"] is True
+    assert rows[9]["own"] is False
 
 
 def _fake_venv(repo, log):
@@ -422,7 +453,7 @@ def test_with_no_environment_to_borrow_the_review_says_checks_could_not_run(clie
 @pytest.mark.usefixtures("gh")
 def test_my_own_prs_are_marked_so_their_checks_default_on(client):
     prs = client.get("/api/sessions/s/prs").json()
-    rows = {p["number"]: p for p in prs["waiting"] + prs["reviewed"] + prs["other"]}
+    rows = {r["number"]: r for g in prs["groups"] for r in g["rows"]}
     assert rows[13]["mine"] is True
     assert [n for n, r in rows.items() if r["mine"]] == [13]
 
@@ -627,7 +658,9 @@ def test_no_open_prs_is_said_plainly(client, monkeypatch, tmp_path):
     _fake_gh(
         monkeypatch,
         tmp_path,
-        'case "$*" in *"api user"*) echo \'{"login":"me"}\';; *) echo "[]";; esac\n',
+        'case "$*" in *"api user"*) echo \'{"login":"me"}\';; *graphql*) echo'
+        ' \'{"data":{"repository":{"open":{"nodes":[]},"merged":{"nodes":[]}}}}\';;'
+        ' *) echo "[]";; esac\n',
     )
     prs = client.get("/api/sessions/s/prs").json()
     assert prs["available"] is True
@@ -641,7 +674,9 @@ def test_gh_outside_the_backends_path_is_found_where_conda_put_it(client, monkey
     home = tmp_path / "home"
     gh = home / "miniconda3" / "bin" / "gh"
     gh.parent.mkdir(parents=True)
-    gh.write_text('#!/bin/sh\necho "[]"\n')
+    gh.write_text(
+        '#!/bin/sh\necho \'{"data":{"repository":{"open":{"nodes":[]},"merged":{"nodes":[]}}}}\'\n'
+    )
     gh.chmod(0o755)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("PATH", "/usr/bin:/bin")  # as a slim autostart PATH would be
@@ -840,103 +875,10 @@ def test_only_a_github_pull_request_url_is_typed_as_a_name():
         assert not fresh_start.safe_url(bad)
 
 
-# Review requests made to a team Billy is in count as waiting on him (recorded-shape
-# data, made up: gh pr list --json reviewRequests, and gh api user/teams).
-
-TEAM_PRS = [
-    {
-        "number": 20,
-        "title": "Asked of my team",
-        "author": {"login": "pat"},
-        "createdAt": "2026-12-08T10:00:00Z",
-        "updatedAt": "2026-12-09T10:00:00Z",
-        "isDraft": False,
-        "headRefName": "t20",
-        "baseRefName": "main",
-        "url": "https://github.com/acme/proj/pull/20",
-        "reviewDecision": "REVIEW_REQUIRED",
-        "latestReviews": [],
-        "additions": 51,
-        "deletions": 4,
-        "reviewRequests": [{"__typename": "Team", "name": "Data Eng", "slug": "data-eng"}],
-    },
-    {
-        "number": 21,
-        "title": "Asked of another team",
-        "author": {"login": "sam"},
-        "createdAt": "2026-12-08T10:00:00Z",
-        "updatedAt": "2026-12-09T09:00:00Z",
-        "isDraft": False,
-        "headRefName": "t21",
-        "baseRefName": "main",
-        "url": "https://github.com/acme/proj/pull/21",
-        "reviewDecision": "REVIEW_REQUIRED",
-        "latestReviews": [],
-        "additions": 3,
-        "deletions": 0,
-        "reviewRequests": [{"__typename": "Team", "name": "Platform", "slug": "platform"}],
-    },
-    {
-        "number": 22,
-        "title": "Asked of me by name",
-        "author": {"login": "lee"},
-        "createdAt": "2026-12-08T10:00:00Z",
-        "updatedAt": "2026-12-09T08:00:00Z",
-        "isDraft": False,
-        "headRefName": "t22",
-        "baseRefName": "main",
-        "url": "https://github.com/acme/proj/pull/22",
-        "reviewDecision": "REVIEW_REQUIRED",
-        "latestReviews": [],
-        "additions": 10,
-        "deletions": 2,
-        "reviewRequests": [{"__typename": "User", "login": "me"}],
-    },
-]
-
-
-@pytest.fixture
-def team_gh(monkeypatch):
-    def fake(_workdir, args):
-        if args[:2] == ["api", "user"]:
-            return {"login": "me"}
-        if args[:2] == ["api", "user/teams"]:
-            return [{"slug": "data-eng", "name": "Data Eng", "organization": {"login": "acme"}}]
-        if "--search" in args:
-            return []  # the search sees none of the team requests
-        return TEAM_PRS
-
-    monkeypatch.setattr(review_prs, "_gh_json", fake)
-
-
-@pytest.mark.usefixtures("team_gh")
-def test_a_review_asked_of_my_team_is_waiting_on_me_and_tagged_team(client):
-    box = client.get("/api/sessions/s/prs").json()
-    waiting = {r["number"]: r for r in box["waiting"]}
-    assert set(waiting) == {20, 22}
-    assert waiting[20]["tag"] == "team"
-    assert waiting[22]["tag"] == ""
-    assert [r["number"] for r in box["other"]] == [21]  # another team's request
-
-
-@pytest.mark.usefixtures("team_gh")
-def test_rows_carry_their_size(client):
-    box = client.get("/api/sessions/s/prs").json()
-    row = next(r for r in box["waiting"] if r["number"] == 20)
-    assert (row["additions"], row["deletions"]) == (51, 4)
-
-
-@pytest.mark.usefixtures("gh")
-def test_reviewed_rows_carry_a_short_tag(client):
-    tags = {r["number"]: r["tag"] for r in client.get("/api/sessions/s/prs").json()["reviewed"]}
-    assert tags[9] == "you approved"
-    assert tags[12] == "you requested changes"
-
-
 def test_refresh_skips_the_cache(client, monkeypatch):
     calls = []
 
-    def fake(_w, args):
+    def fake(_w, args, **_k):
         calls.append(args)
         return []
 

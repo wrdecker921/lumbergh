@@ -23,7 +23,8 @@ const row = (number: number, title: string, extra: object = {}) => ({
   own: false,
   additions: 51,
   deletions: 4,
-  tag: '',
+  tags: [],
+  ci: 'passing',
   ...extra,
 })
 
@@ -51,33 +52,67 @@ function stub(inbox: object, job: object | null = null) {
   return calls
 }
 
-const INBOX = {
+const box = (groups: Record<string, object[]>, extra: object = {}) => ({
   available: true,
-  waiting: [row(101, 'Docs update', { tag: 'team' }), row(7, 'Asked of me', { tag: '' })],
-  reviewed: [row(12, 'Needs fixes', { tag: 'you requested changes' })],
-  other: [row(9, 'Another one'), row(8, 'A draft', { draft: true }), row(5, 'Mine', { own: true })],
-}
+  groups: [
+    ['needs', 'Needs you'],
+    ['author', 'Waiting on others'],
+    ['approved', 'Approved, not merged'],
+    ['merged', 'Merged (last 12 hours)'],
+    ['other', 'Other open'],
+  ].map(([key, title]) => ({ key, title, rows: groups[key] ?? [] })),
+  needs: (groups.needs ?? []).length,
+  drafts_hidden: 0,
+  ...extra,
+})
+
+const INBOX = box(
+  {
+    needs: [
+      row(102, 'Old one', { tags: ['7d+'] }),
+      row(101, 'Docs update', {
+        tags: ['back to you'],
+        detail: '2 new commits, 3/3 threads resolved',
+        ci: 'failing',
+      }),
+      row(7, 'Asked of me', { tags: ['requested'], ci: 'running' }),
+    ],
+    author: [row(12, 'Needs fixes', { tags: ['you asked for changes'] })],
+    approved: [row(30, 'Ready', { tags: ['approved'], approved: true })],
+    merged: [row(31, 'Landed', { tags: ['merged', 'you'], mergedAt: '2026-12-12T10:00:00Z' })],
+    other: [row(9, 'Another one'), row(5, 'Mine', { own: true })],
+  },
+  { drafts_hidden: 1 }
+)
 
 describe('The PRs tab', () => {
-  it('groups the PRs, tags why, shows size, and hides drafts', async () => {
-    const waiting = vi.fn()
+  it('puts what needs me first, with why, size, CI, and the drafts count', async () => {
+    const needs = vi.fn()
     stub(INBOX)
-    render(<PrsTab sessionName="pulse" onWaiting={waiting} />)
+    render(<PrsTab sessionName="pulse" onWaiting={needs} />)
     const tab = await screen.findByTestId('prs-tab')
-    await screen.findByTestId('prs-waiting')
+    await screen.findByTestId('prs-needs')
     expect(tab.textContent).toMatch(
-      /Waiting on you · 2.*#101.*Docs update.*team.*You reviewed, not approved to merge yet · 1.*#12.*you requested changes.*Other open · 2.*#9/s
+      /Needs you · 3.*#102.*7d\+.*#101.*back to you.*2 new commits, 3\/3 threads resolved.*#7.*requested.*Waiting on others · 1.*#12.*Approved, not merged · 1.*#30.*Merged \(last 12 hours\) · 1.*#31.*merged.*you.*Other open · 2.*#9/s
     )
-    expect(screen.getByTestId('pr-tag-101').textContent).toBe('team')
+    expect(screen.getByTestId('pr-ci-101').getAttribute('aria-label')).toBe('CI failing')
+    expect(screen.getByTestId('pr-ci-7').getAttribute('aria-label')).toBe('CI running')
     expect(screen.getByTestId('pr-row-101').textContent).toContain('+51')
-    expect(screen.getByTestId('pr-row-101').textContent).toContain('-4')
-    expect(screen.queryByTestId('pr-row-8')).toBeNull()
     expect(tab.textContent).toContain('1 draft hidden')
-    expect(waiting).toHaveBeenCalledWith(2)
+    expect(needs).toHaveBeenCalledWith(3)
+  })
+
+  it('offers no review for a merged PR', async () => {
+    stub(INBOX)
+    render(<PrsTab sessionName="pulse" />)
+    await screen.findByTestId('pr-row-31')
+    expect(screen.queryByTestId('pr-review-31')).toBeNull()
   })
 
   it('reviews a row the same way as before: tests off for others, on for mine', async () => {
-    const calls = stub({ ...INBOX, other: [row(37, 'My PR', { mine: true })] })
+    const calls = stub(
+      box({ needs: [row(7, 'Asked of me')], other: [row(37, 'My PR', { mine: true })] })
+    )
     render(<PrsTab sessionName="pulse" />)
     fireEvent.click(await screen.findByTestId('pr-review-7'))
     await waitFor(() => expect(calls.some((c) => c.url.endsWith('/prs/7/review'))).toBe(true))
@@ -117,7 +152,9 @@ describe('The PRs tab', () => {
       folder: '/c/pr-checkouts/p-pr101',
     })
     render(<PrsTab sessionName="pulse" />)
-    await waitFor(() => expect(screen.getByTestId('pr-tag-101').textContent).toBe('review ready'))
+    await waitFor(() =>
+      expect(screen.getAllByTestId('pr-tag-101')[0].textContent).toBe('review ready')
+    )
     expect(await screen.findByText('Review ready')).toBeTruthy()
   })
 
@@ -129,19 +166,13 @@ describe('The PRs tab', () => {
   })
 
   it('is quiet when there is nothing or gh cannot list', async () => {
-    stub({ available: false, waiting: [], reviewed: [], other: [], reason: 'gh is not installed' })
+    stub({ ...box({}), available: false, reason: 'gh is not installed' })
     render(<PrsTab sessionName="pulse" />)
     expect((await screen.findByTestId('prs-empty')).textContent).toContain(
       "Can't list pull requests: gh is not installed"
     )
     cleanup()
-    stub({
-      available: true,
-      waiting: [],
-      reviewed: [],
-      other: [],
-      reason: 'No open pull requests.',
-    })
+    stub(box({}, { reason: 'No open pull requests.' }))
     render(<PrsTab sessionName="pulse" />)
     expect((await screen.findByTestId('prs-empty')).textContent).toContain('No open pull requests.')
   })
@@ -161,7 +192,7 @@ describe('The PRs tab', () => {
       folder: '/c/pr-checkouts/p-pr35',
     })
     render(<PrsTab sessionName="pulse" />)
-    await screen.findByTestId('prs-waiting')
+    await screen.findByTestId('prs-needs')
     expect(screen.queryByText('Review changes')).toBeNull()
     expect(screen.queryByText('Review sent')).toBeNull()
   })

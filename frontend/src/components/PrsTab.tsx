@@ -3,12 +3,14 @@ import { RefreshCw } from 'lucide-react'
 import { getApiBase } from '../config'
 import ReviewChangesButton, { type ReviewJob } from './ReviewChanges'
 
-/** One open pull request, as the backend's PR inbox (lumbergh.review_prs) lists it. */
+/** One pull request, as the backend's PR inbox (lumbergh.pr_triage) lists it. */
 export interface PrRow {
   number: number
   title: string
   author: string
+  createdAt: string | null
   updatedAt: string | null
+  mergedAt?: string | null
   draft: boolean
   head: string
   url: string
@@ -16,21 +18,30 @@ export interface PrRow {
   own: boolean
   /** GitHub's review decision is APPROVED: ready to merge as far as reviews go. */
   approved?: boolean
-  /** Where it stands with you, for the first two groups. */
-  state?: string
-  /** Why it is in its group, in a word or two: team, you approved, ... */
-  tag?: string
+  /** Why it is in its group: 7d+, back to you, mentioned, requested, you approved, merged, you… */
+  tags?: string[]
+  /** For "back to you": what happened since your review, e.g. "2 new commits, 3/3 threads resolved". */
+  detail?: string
+  /** CI on the latest commit: passing, failing, running, or "" (none). */
+  ci?: string
   /** Your own PR (gh's login): its tests and linters run by default. */
   mine?: boolean
   additions?: number
   deletions?: number
 }
 
+export interface PrGroup {
+  key: 'needs' | 'author' | 'approved' | 'merged' | 'other'
+  title: string
+  rows: PrRow[]
+}
+
 export interface PrInbox {
   available: boolean
-  waiting: PrRow[]
-  reviewed: PrRow[]
-  other: PrRow[]
+  groups: PrGroup[]
+  /** How many need you: the tab's count. */
+  needs: number
+  drafts_hidden: number
   /** Why the list is empty: gh's own words, or "No open pull requests." */
   reason?: string | null
 }
@@ -70,9 +81,9 @@ async function fetchInbox(session: string, refresh = false): Promise<PrInbox> {
   const d = (await getJson(
     `${getApiBase()}/sessions/${enc(session)}/prs${refresh ? '?refresh=1' : ''}`
   )) as unknown as PrInbox & { detail?: string }
-  return d && Array.isArray(d.waiting)
+  return d && Array.isArray(d.groups)
     ? d
-    : { available: false, waiting: [], reviewed: [], other: [], reason: d?.detail }
+    : { available: false, groups: [], needs: 0, drafts_hidden: 0, reason: d?.detail }
 }
 
 async function fetchJob(session: string): Promise<ReviewJob | null> {
@@ -80,7 +91,31 @@ async function fetchJob(session: string): Promise<ReviewJob | null> {
   return (d.job as ReviewJob | null) ?? null
 }
 
-/** One PR: number and title, then author, age, size, why it is here, and Review. */
+const CI_DOT: Record<string, { cls: string; label: string }> = {
+  passing: { cls: 'bg-success', label: 'CI passing' },
+  failing: { cls: 'bg-danger', label: 'CI failing' },
+  running: { cls: 'bg-warning', label: 'CI running' },
+}
+
+/** Author, age (since opened, or since merged), and lines added and removed. */
+function PrFacts({ p }: { p: PrRow }) {
+  const added = p.additions ?? 0
+  const removed = p.deletions ?? 0
+  return (
+    <>
+      <span className="truncate">{p.author}</span>
+      <span>{age(p.mergedAt ?? p.createdAt)}</span>
+      {added + removed > 0 && (
+        <span className="tabular-nums">
+          <span className="text-success">+{added}</span>{' '}
+          <span className="text-danger">-{removed}</span>
+        </span>
+      )}
+    </>
+  )
+}
+
+/** One PR: CI dot, number and title, then author, age, size, why it is here, and Review. */
 function PrItem({
   p,
   status,
@@ -93,14 +128,23 @@ function PrItem({
   busy: number | null
   onReview: (p: PrRow) => void
 }) {
-  const tag = status ?? p.tag ?? (p.approved ? 'approved' : '')
-  const size = (p.additions ?? 0) + (p.deletions ?? 0) > 0
+  const tags = status ? [status, ...(p.tags ?? [])] : (p.tags ?? [])
+  const dot = CI_DOT[p.ci ?? '']
+  const merged = Boolean(p.mergedAt)
   return (
     <li
       className="px-3 py-2 border-b border-border-subtle hover:bg-control-bg"
       data-testid={`pr-row-${p.number}`}
     >
       <div className="flex items-baseline gap-2 min-w-0">
+        {dot && (
+          <span
+            className={`shrink-0 inline-block w-2 h-2 rounded-full ${dot.cls}`}
+            title={dot.label}
+            aria-label={dot.label}
+            data-testid={`pr-ci-${p.number}`}
+          />
+        )}
         <a
           href={p.url}
           target="_blank"
@@ -115,25 +159,19 @@ function PrItem({
         </span>
       </div>
       <div className="mt-1 flex items-center gap-2 text-xs text-text-tertiary">
-        <span className="truncate">{p.author}</span>
-        <span>{age(p.updatedAt)}</span>
-        {size && (
-          <span className="tabular-nums">
-            <span className="text-success">+{p.additions ?? 0}</span>{' '}
-            <span className="text-danger">-{p.deletions ?? 0}</span>
-          </span>
-        )}
-        <span className="ml-auto flex items-center gap-2">
-          {tag && (
+        <PrFacts p={p} />
+        <span className="ml-auto flex items-center gap-1.5">
+          {tags.map((tag) => (
             <span
+              key={tag}
               className="px-1.5 py-0.5 rounded border border-border-default text-text-secondary"
               data-testid={`pr-tag-${p.number}`}
             >
               {tag}
             </span>
-          )}
-          {p.own ? (
-            <span>your branch</span>
+          ))}
+          {p.own || merged ? (
+            p.own && <span>your branch</span>
           ) : (
             <button
               onClick={() => onReview(p)}
@@ -146,13 +184,16 @@ function PrItem({
           )}
         </span>
       </div>
+      {p.detail && (
+        <p className="mt-1 text-xs text-text-secondary" data-testid={`pr-detail-${p.number}`}>
+          {p.detail}
+        </p>
+      )}
     </li>
   )
 }
 
-const visible = (list: PrRow[]) => list.filter((p) => !p.draft)
-
-/** The three groups, drafts hidden (and counted), or a quiet line when there is nothing. */
+/** The groups (Needs you first), or a quiet line when there is nothing. */
 function PrList({
   inbox,
   prJob,
@@ -169,8 +210,8 @@ function PrList({
   setRunChecks: (on: boolean) => void
 }) {
   if (!inbox) return <p className="px-3 py-3 text-text-tertiary">Loading pull requests…</p>
-  const all = [...inbox.waiting, ...(inbox.reviewed ?? []), ...inbox.other]
-  if (!inbox.available || visible(all).length === 0)
+  const shown = inbox.groups.filter((g) => g.rows.length > 0)
+  if (!inbox.available || shown.length === 0)
     return (
       <p className="px-3 py-3 text-text-tertiary" data-testid="prs-empty">
         {inbox.available
@@ -178,30 +219,33 @@ function PrList({
           : `Can't list pull requests: ${inbox.reason ?? 'gh gave no answer'}`}
       </p>
     )
-  const drafts = all.filter((p) => p.draft).length
   const statusOf = (p: PrRow) =>
     prJob && prJob.pr === p.number ? (JOB_WORDS[prJob.state] ?? null) : null
-  const group = (title: string, list: PrRow[], testid: string) =>
-    visible(list).length > 0 && (
-      <section data-testid={testid}>
-        <h3 className="px-3 pt-3 pb-1 text-xs text-text-tertiary">
-          {title} · {visible(list).length}
-        </h3>
-        <ul>
-          {visible(list).map((p) => (
-            <PrItem key={p.number} p={p} status={statusOf(p)} busy={busy} onReview={onReview} />
-          ))}
-        </ul>
-      </section>
-    )
   return (
     <>
-      {group('Waiting on you', inbox.waiting, 'prs-waiting')}
-      {group('You reviewed, not approved to merge yet', inbox.reviewed ?? [], 'prs-reviewed')}
-      {group('Other open', inbox.other, 'prs-other')}
-      {drafts > 0 && (
+      {shown.map((g) => (
+        <section
+          key={g.key}
+          data-testid={`prs-${g.key}`}
+          className={g.key === 'needs' ? 'bg-control-bg/40 border-b border-border-default' : ''}
+        >
+          <h3
+            className={`px-3 pt-3 pb-1 text-xs ${
+              g.key === 'needs' ? 'font-semibold text-text-primary' : 'text-text-tertiary'
+            }`}
+          >
+            {g.title} · {g.rows.length}
+          </h3>
+          <ul>
+            {g.rows.map((p) => (
+              <PrItem key={p.number} p={p} status={statusOf(p)} busy={busy} onReview={onReview} />
+            ))}
+          </ul>
+        </section>
+      ))}
+      {inbox.drafts_hidden > 0 && (
         <p className="px-3 py-2 text-xs text-text-tertiary">
-          {drafts} draft{drafts === 1 ? '' : 's'} hidden
+          {inbox.drafts_hidden} draft{inbox.drafts_hidden === 1 ? '' : 's'} hidden
         </p>
       )}
       <label className="flex items-center gap-2 px-3 py-3 text-xs text-text-tertiary">
@@ -217,7 +261,7 @@ function PrList({
   )
 }
 
-/** The session's repo's open pull requests, waiting-on-you first. Review starts the same
+/** The session's repo's pull requests, grouped by what each needs from you (Needs you first). Review starts the same
  * first-pass review as before (a throwaway copy, read-only on GitHub); its result opens
  * from the button at the top, and goes back to this session for its opinion. */
 export default function PrsTab({
@@ -225,7 +269,7 @@ export default function PrsTab({
   onWaiting,
 }: {
   sessionName: string
-  /** How many wait on you, for the tab's label. */
+  /** How many need you, for the tab's label. */
   onWaiting?: (n: number) => void
 }) {
   const [inbox, setInbox] = useState<PrInbox | null>(null)
@@ -238,7 +282,7 @@ export default function PrsTab({
   const apply = useCallback(
     (box: PrInbox) => {
       setInbox(box)
-      onWaiting?.(box.available ? box.waiting.length : 0)
+      onWaiting?.(box.available ? box.needs : 0)
     },
     [onWaiting]
   )
@@ -268,7 +312,9 @@ export default function PrsTab({
 
   // The latest PR review, while its PR is still open: its result opens from the top.
   const openNumbers = new Set(
-    inbox ? [...inbox.waiting, ...(inbox.reviewed ?? []), ...inbox.other].map((p) => p.number) : []
+    (inbox?.groups ?? [])
+      .filter((g) => g.key !== 'merged')
+      .flatMap((g) => g.rows.map((p) => p.number))
   )
   const prJob = job && job.pr && openNumbers.has(job.pr) && job.state !== 'dismissed' ? job : null
 

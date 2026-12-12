@@ -145,7 +145,7 @@ export default function SessionDetail() {
     fetch(`${getApiBase()}/sessions/${encodeURIComponent(name)}/prs`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
-        if (!gone && d?.available && Array.isArray(d.waiting)) setPrsWaiting(d.waiting.length)
+        if (!gone && d?.available && typeof d.needs === 'number') setPrsWaiting(d.needs)
       })
       .catch(() => {})
     return () => {

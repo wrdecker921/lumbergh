@@ -32,25 +32,9 @@ from lumbergh import review, review_pr
 logger = logging.getLogger(__name__)
 
 GH_TIMEOUT = 15
-LIST_LIMIT = 100
 CACHE_SECONDS = 60
 MAX_AGE_SECONDS = 24 * 3600
 FIELDS = "number,title,author,createdAt,updatedAt,isDraft,headRefName,baseRefName,body,url"
-LIST_FIELDS = FIELDS + ",reviewDecision,latestReviews,reviewRequests,additions,deletions"
-WAITING_QUERY = "review-requested:@me"
-# Per GitHub's docs, review-involves matches a PR "whether they were asked to review
-# directly, are on a team that was asked, or have already reviewed", and unlike
-# review-requested it keeps them after the review.
-INVOLVED_QUERY = "review-involves:@me"
-# reviewDecision is empty on a repo that requires no reviews (no branch protection):
-# there, a review is the end of it, as GitHub's review-requested already treats it.
-NOT_YET_MERGEABLE = frozenset({"REVIEW_REQUIRED", "CHANGES_REQUESTED"})
-MY_REVIEW = {
-    "APPROVED": "you approved; not approved to merge yet",
-    "CHANGES_REQUESTED": "you requested changes",
-    "COMMENTED": "you commented; not approved to merge yet",
-}
-
 _cache: dict[str, tuple[float, dict]] = {}
 
 
@@ -80,7 +64,7 @@ def _gh_binary() -> str | None:
     return tools.find("gh")
 
 
-def _gh_json(workdir: str, args: list[str]):
+def _gh_json(workdir: str, args: list[str], timeout: int | None = None):
     """Run a read-only ``gh`` command in ``workdir``: its JSON, or a GhError saying why
     not (never a token: anything token-shaped is masked)."""
     gh = _gh_binary()
@@ -95,11 +79,11 @@ def _gh_json(workdir: str, args: list[str]):
             cwd=workdir,
             capture_output=True,
             text=True,
-            timeout=GH_TIMEOUT,
+            timeout=timeout or GH_TIMEOUT,
             check=False,
         )
     except subprocess.TimeoutExpired:
-        return GhError(f"gh did not answer within {GH_TIMEOUT}s (offline?)")
+        return GhError(f"gh did not answer within {timeout or GH_TIMEOUT}s (offline?)")
     except (OSError, subprocess.SubprocessError) as e:
         return GhError(f"gh could not run: {e}")
     if r.returncode != 0:
@@ -119,51 +103,6 @@ def _git(cwd: str | Path, *args: str, timeout: int = 60) -> str:
     if r.returncode != 0:
         raise review.ReviewError(f"git {' '.join(args[:2])} failed: {r.stderr.strip()[:300]}")
     return r.stdout.strip()
-
-
-def _row(pr: dict, branch: str | None) -> dict:
-    return {
-        "number": pr.get("number"),
-        "title": str(pr.get("title") or ""),
-        "author": str((pr.get("author") or {}).get("login") or ""),
-        "createdAt": pr.get("createdAt"),
-        "updatedAt": pr.get("updatedAt"),
-        "draft": bool(pr.get("isDraft")),
-        "head": str(pr.get("headRefName") or ""),
-        "base": str(pr.get("baseRefName") or ""),
-        "url": str(pr.get("url") or ""),
-        # The PR of the branch this session is on: its own work, reviewed as today.
-        "own": bool(branch) and pr.get("headRefName") == branch,
-        "approved": pr.get("reviewDecision") == "APPROVED",
-        "additions": int(pr.get("additions") or 0),
-        "deletions": int(pr.get("deletions") or 0),
-        # Why the row is in its group, in a word or two (the PRs tab shows it).
-        "tag": "",
-    }
-
-
-def _mark_mine(row: dict, me: str | None) -> dict:
-    """Your own PR: its checks default on (your code, not a teammate's)."""
-    return {**row, "mine": bool(me) and row["author"] == me}
-
-
-def _numbers(workdir: str, query: str) -> set:
-    found = _gh_json(
-        workdir,
-        [
-            "pr",
-            "list",
-            "--state",
-            "open",
-            "--search",
-            query,
-            "--limit",
-            str(LIST_LIMIT),
-            "--json",
-            "number",
-        ],
-    )
-    return {p.get("number") for p in found} if isinstance(found, list) else set()
 
 
 _me: list[str] = []
@@ -198,92 +137,64 @@ def _my_teams(workdir: str) -> set[str]:
     return _teams[0]
 
 
-def _asked_via_team(pr: dict, teams: set[str]) -> bool:
-    """A review on this PR was requested of a team the account is in."""
-    for req in pr.get("reviewRequests") or []:
-        if not isinstance(req, dict) or req.get("__typename") != "Team":
-            continue
-        names = {str(req.get(k) or "").lower() for k in ("slug", "name", "login")}
-        if names & teams:
-            return True
-    return False
+GRAPHQL_TIMEOUT = 20
 
 
-def _asked_directly(pr: dict, me: str | None) -> bool:
-    return bool(me) and any(
-        isinstance(r, dict) and r.get("__typename") == "User" and r.get("login") == me
-        for r in pr.get("reviewRequests") or []
-    )
-
-
-def _my_review(pr: dict, me: str | None) -> str:
-    states = [
-        r.get("state")
-        for r in pr.get("latestReviews") or []
-        if me and (r.get("author") or {}).get("login") == me
-    ]
-    return MY_REVIEW.get(states[-1] if states else "", "you reviewed; not approved to merge yet")
+def _empty(reason: str) -> dict:
+    return {"available": False, "groups": [], "needs": 0, "drafts_hidden": 0, "reason": reason}
 
 
 def inbox(workdir: str, refresh: bool = False) -> dict:
-    """{available, waiting, other}: open PRs, those asking for your review first.
-    ``refresh`` (the PRs tab's refresh button) asks GitHub again instead of the cache."""
+    """The PRs tab: the repo's open PRs (and ones merged in the last hours) sorted by what
+    each needs from you (lumbergh.pr_triage). One ``gh api graphql`` call per refresh,
+    plus the login and teams, asked once. ``refresh`` skips the cache."""
     hit = _cache.get(workdir)
     if hit and not refresh and time.monotonic() - hit[0] < CACHE_SECONDS:
         return hit[1]
     try:
         _git(workdir, "rev-parse", "--git-dir", timeout=10)
     except review.ReviewError:
-        result = {
-            "available": False,
-            "waiting": [],
-            "reviewed": [],
-            "other": [],
-            "reason": "This folder is not a git repository.",
-        }
+        result = _empty("This folder is not a git repository.")
         _cache[workdir] = (time.monotonic(), result)
         return result
+    from lumbergh import pr_triage
+
     raw = _gh_json(
         workdir,
-        ["pr", "list", "--state", "open", "--limit", str(LIST_LIMIT), "--json", LIST_FIELDS],
+        [
+            "api",
+            "graphql",
+            "-F",
+            "owner={owner}",
+            "-F",
+            "name={repo}",
+            "-f",
+            "query=" + pr_triage.QUERY,
+        ],
+        timeout=GRAPHQL_TIMEOUT,
     )
-    prs = raw if isinstance(raw, list) else None
-    if prs is None:
+    repo = ((raw.get("data") or {}).get("repository") or None) if isinstance(raw, dict) else None
+    if not isinstance(repo, dict):
         reason = raw.reason if isinstance(raw, GhError) else "gh gave no list of pull requests"
-        result = {"available": False, "waiting": [], "reviewed": [], "other": [], "reason": reason}
+        result = _empty(reason)
     else:
-        asked = _numbers(workdir, WAITING_QUERY)
-        involved = _numbers(workdir, INVOLVED_QUERY)
-        me = _login(workdir)
-        teams = _my_teams(workdir)
+        open_prs = [p for p in (repo.get("open") or {}).get("nodes") or [] if isinstance(p, dict)]
+        merged = [p for p in (repo.get("merged") or {}).get("nodes") or [] if isinstance(p, dict)]
         try:
             branch = _git(workdir, "branch", "--show-current", timeout=10) or None
         except review.ReviewError:
             branch = None
-        waiting, reviewed, other = [], [], []
-        for p in sorted(prs, key=lambda p: p.get("updatedAt") or "", reverse=True):
-            row = _mark_mine(_row(p, branch), me)
-            open_for_review = p.get("reviewDecision") in NOT_YET_MERGEABLE
-            # GitHub's review-requested search can miss a request made to a team, so
-            # the PR's own request list is read too.
-            direct = p.get("number") in asked or _asked_directly(p, me)
-            via_team = _asked_via_team(p, teams)
-            if (direct or via_team) and not row["approved"]:
-                waiting.append(
-                    {**row, "state": "not reviewed yet", "tag": "" if direct else "team"}
-                )
-            elif p.get("number") in involved and open_for_review:
-                state = _my_review(p, me)
-                reviewed.append({**row, "state": state, "tag": state.split(";")[0]})
-            else:
-                other.append(row)
-        other.sort(key=lambda r: r["draft"])  # stable: drafts last, newest first within
         result = {
             "available": True,
-            "waiting": waiting,
-            "reviewed": reviewed,
-            "other": other,
-            "reason": None if prs else "No open pull requests.",
+            **pr_triage.triage(
+                open_prs,
+                merged,
+                _login(workdir) or "",
+                _my_teams(workdir),
+                pr_triage.now_utc(),
+                branch,
+            ),
+            "reason": None if open_prs or merged else "No open pull requests.",
         }
     _cache[workdir] = (time.monotonic(), result)
     return result
