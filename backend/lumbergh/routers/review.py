@@ -371,8 +371,8 @@ def stop_folder_loop(body: FolderBody):
 
 
 @router.get("/sessions/{name}/prs")
-def pull_requests(name: str):
-    return review_prs.inbox(str(get_session_workdir(name)))
+def pull_requests(name: str, refresh: bool = False):
+    return review_prs.inbox(str(get_session_workdir(name)), refresh=refresh)
 
 
 class PrReviewBody(BaseModel):

@@ -2,7 +2,7 @@
  * @vitest-environment jsdom
  */
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, cleanup, fireEvent } from '@testing-library/react'
 import ReviewChangesButton from './ReviewChanges'
 
 afterEach(() => {
@@ -56,76 +56,20 @@ function stub(inbox: object) {
   return calls
 }
 
-describe('Pull requests in the Review dialog', () => {
-  it('lists what waits on you first and reviews one with its tests off', async () => {
+describe('The Review dialog is for your own changes', () => {
+  it('points at the PRs tab instead of listing pull requests', async () => {
     const calls = stub({
       available: true,
-      waiting: [row(7, 'Teammate change', { state: 'not reviewed yet' })],
-      reviewed: [row(12, 'Needs fixes', { state: 'you requested changes' })],
-      other: [
-        row(10, 'Ready', { approved: true }),
-        row(9, 'Another one'),
-        row(8, 'A draft', { draft: true }),
-      ],
-    })
-    render(<ReviewChangesButton sessionName="pulse" />)
-    fireEvent.click(await screen.findByText('Review changes'))
-    const list = await screen.findByTestId('pr-inbox')
-    expect(list.textContent).toMatch(
-      /Waiting on you \(1\).*#7.*Teammate change.*not reviewed yet.*You reviewed, not approved to merge yet \(1\).*#12.*you requested changes.*Other open PRs.*#10.*approved.*#9.*#8/s
-    )
-    expect(list.textContent).toContain('draft')
-    fireEvent.click(screen.getByTestId('pr-review-7'))
-    await waitFor(() => expect(calls.some((c) => c.url.endsWith('/prs/7/review'))).toBe(true))
-    const post = calls.find((c) => c.url.endsWith('/prs/7/review'))!
-    expect(post.body).toMatchObject({ run_checks: false })
-  })
-
-  it('runs the tests of my own PRs by default, and only on request for others', async () => {
-    const calls = stub({
-      available: true,
-      waiting: [],
-      reviewed: [],
-      other: [row(37, 'Mine', { mine: true }), row(9, 'Theirs')],
-    })
-    render(<ReviewChangesButton sessionName="pulse" />)
-    fireEvent.click(await screen.findByText('Review changes'))
-    await screen.findByTestId('pr-inbox')
-    expect(screen.getByText(/other people's PRs/)).toBeTruthy()
-    fireEvent.click(screen.getByTestId('pr-review-37'))
-    await waitFor(() => expect(calls.some((c) => c.url.endsWith('/prs/37/review'))).toBe(true))
-    expect(calls.find((c) => c.url.endsWith('/prs/37/review'))!.body).toMatchObject({
-      run_checks: true,
-    })
-  })
-
-  it("offers no PR review for the branch the session is on: that's its own work", async () => {
-    stub({
-      available: true,
-      waiting: [],
-      reviewed: [],
-      other: [row(5, 'My branch', { own: true })],
-    })
-    render(<ReviewChangesButton sessionName="pulse" />)
-    fireEvent.click(await screen.findByText('Review changes'))
-    const list = await screen.findByTestId('pr-inbox')
-    expect(list.textContent).toContain('your branch')
-    expect(screen.queryByTestId('pr-review-5')).toBeNull()
-  })
-
-  it('says so plainly when gh cannot list pull requests', async () => {
-    stub({
-      available: false,
-      waiting: [],
+      waiting: [row(7, 'Teammate change')],
       reviewed: [],
       other: [],
-      reason: 'gh: GraphQL: Resource protected by organization SAML enforcement.',
     })
     render(<ReviewChangesButton sessionName="pulse" />)
     fireEvent.click(await screen.findByText('Review changes'))
-    expect((await screen.findByTestId('pr-inbox')).textContent).toContain(
-      "Can't list pull requests: gh: GraphQL: Resource protected by organization SAML"
-    )
+    expect((await screen.findByTestId('prs-pointer')).textContent).toContain('PRs tab')
+    expect(screen.queryByTestId('pr-inbox')).toBeNull()
+    expect(screen.queryByTestId('pr-review-7')).toBeNull()
+    expect(calls.some((c) => c.url.endsWith('/prs'))).toBe(false) // not even fetched
   })
 })
 
@@ -176,8 +120,8 @@ describe('A finished review does not block the next', () => {
     render(<ReviewChangesButton sessionName="pulse" />)
     expect(await screen.findByText('Review answered')).toBeTruthy()
     fireEvent.click(screen.getByTestId('review-new'))
-    fireEvent.click(await screen.findByTestId('pr-review-36'))
-    await waitFor(() => expect(calls.some((c) => c.url.endsWith('/prs/36/review'))).toBe(true))
+    expect(await screen.findByTestId('review-note-dialog')).toBeTruthy()
+    expect(calls.some((c) => c.url.endsWith('/prs/36/review'))).toBe(false)
   })
 
   it('has Review another inside the result window', async () => {

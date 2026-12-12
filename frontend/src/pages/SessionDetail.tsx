@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Folder,
   GitBranch,
+  GitPullRequest,
   ListTodo,
   Maximize2,
   MessageSquareText,
@@ -39,6 +40,7 @@ import { useSessionSwitchKeys } from '../hooks/useSessionSwitchKeys'
 import { useSessionView } from '../hooks/useSessionView'
 import { useConversationScale } from '../hooks/useConversationScale'
 import ZenTerminal from '../components/ZenTerminal'
+import PrsTab from '../components/PrsTab'
 import { useFocusMode } from '../hooks/useFocusMode'
 import { useSessionPanels } from '../hooks/useSessionPanels'
 import { adjacentSessionName, orderSessionsForNavigator } from '../utils/sessionOrder'
@@ -46,8 +48,8 @@ import { parseSessionsPayload } from '../utils/sessionStatus'
 import { HIDDEN_PANELS } from '../utils/uiTrim'
 import { paneLayout } from '../utils/focusMode'
 
-type RightPanel = 'git' | 'files' | 'todos' | 'prompts' | 'shared'
-type MobileTab = 'terminal' | 'git' | 'files' | 'todos' | 'prompts' | 'shared'
+type RightPanel = 'git' | 'files' | 'prs' | 'todos' | 'prompts' | 'shared'
+type MobileTab = 'terminal' | 'git' | 'files' | 'prs' | 'todos' | 'prompts' | 'shared'
 
 type DiffData = {
   files: Array<{ path: string; diff: string }>
@@ -59,6 +61,7 @@ type TabVisibility = Record<string, boolean>
 const ALL_TABS: { id: RightPanel; label: string; Icon: LucideIcon }[] = [
   { id: 'git', label: 'Git', Icon: GitBranch },
   { id: 'files', label: 'Files', Icon: Folder },
+  { id: 'prs', label: 'PRs', Icon: GitPullRequest },
   { id: 'todos', label: 'Todo', Icon: ListTodo },
   { id: 'prompts', label: 'Prompts', Icon: MessageSquareText },
   { id: 'shared', label: 'Shared', Icon: Share2 },
@@ -67,6 +70,7 @@ const ALL_TABS: { id: RightPanel; label: string; Icon: LucideIcon }[] = [
 const DEFAULT_TAB_VISIBILITY: TabVisibility = {
   git: true,
   files: true,
+  prs: true,
   todos: true,
   prompts: true,
   shared: true,
@@ -76,6 +80,7 @@ const DEFAULT_TAB_VISIBILITY: TabVisibility = {
 const PANEL_LABELS: Record<string, string> = {
   git: 'The git view',
   files: 'The file browser',
+  prs: 'The pull requests tab',
   todos: 'The todo panel',
   prompts: 'The prompts panel',
   shared: 'The shared files panel',
@@ -117,6 +122,7 @@ export default function SessionDetail() {
     if (
       saved === 'git' ||
       saved === 'files' ||
+      saved === 'prs' ||
       saved === 'todos' ||
       saved === 'prompts' ||
       saved === 'shared'
@@ -128,6 +134,24 @@ export default function SessionDetail() {
     return 'git'
   })
   const [sharedRefreshTrigger, setSharedRefreshTrigger] = useState(0)
+  // "Waiting on you" from the PRs tab, for its label (known once the tab has loaded).
+  const [prsWaiting, setPrsWaiting] = useState(0)
+  // One look when the session opens, so the label shows before the tab is visited
+  // (the backend caches gh's answer for a minute).
+  useEffect(() => {
+    if (!name) return
+    setPrsWaiting(0)
+    let gone = false
+    fetch(`${getApiBase()}/sessions/${encodeURIComponent(name)}/prs`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!gone && d?.available && Array.isArray(d.waiting)) setPrsWaiting(d.waiting.length)
+      })
+      .catch(() => {})
+    return () => {
+      gone = true
+    }
+  }, [name])
   const [gitTabResetTrigger, setGitTabResetTrigger] = useState(0)
   const [mobileTab, setMobileTab] = useState<MobileTab>('terminal')
   // Which pane the maximized view is showing. Only meaningful while focus is
@@ -613,6 +637,7 @@ export default function SessionDetail() {
       {mobileTab === 'files' && (
         <FileBrowser sessionName={name} onFocusTerminal={handleFocusTerminal} />
       )}
+      {mobileTab === 'prs' && name && <PrsTab sessionName={name} onWaiting={setPrsWaiting} />}
       {mobileTab === 'todos' && name && (
         <VerticalResizablePanes
           top={
@@ -685,6 +710,11 @@ export default function SessionDetail() {
           }`}
         >
           {tab.label}
+          {tab.id === 'prs' && prsWaiting > 0 && (
+            <span className="ml-1.5 text-xs" data-testid="prs-waiting-count">
+              {prsWaiting}
+            </span>
+          )}
           {tab.id === 'git' && diffStats && diffStats.files > 0 && (
             <span className="ml-2 text-xs">
               ({diffStats.files})<span className="text-success ml-1">+{diffStats.additions}</span>
@@ -790,6 +820,7 @@ export default function SessionDetail() {
           {rightPanel === 'files' && (
             <FileBrowser sessionName={name} onFocusTerminal={handleFocusTerminal} />
           )}
+          {rightPanel === 'prs' && name && <PrsTab sessionName={name} onWaiting={setPrsWaiting} />}
           {rightPanel === 'todos' && name && (
             <VerticalResizablePanes
               top={

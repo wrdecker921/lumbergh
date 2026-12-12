@@ -36,7 +36,7 @@ LIST_LIMIT = 100
 CACHE_SECONDS = 60
 MAX_AGE_SECONDS = 24 * 3600
 FIELDS = "number,title,author,createdAt,updatedAt,isDraft,headRefName,baseRefName,body,url"
-LIST_FIELDS = FIELDS + ",reviewDecision,latestReviews"
+LIST_FIELDS = FIELDS + ",reviewDecision,latestReviews,reviewRequests,additions,deletions"
 WAITING_QUERY = "review-requested:@me"
 # Per GitHub's docs, review-involves matches a PR "whether they were asked to review
 # directly, are on a team that was asked, or have already reviewed", and unlike
@@ -135,6 +135,10 @@ def _row(pr: dict, branch: str | None) -> dict:
         # The PR of the branch this session is on: its own work, reviewed as today.
         "own": bool(branch) and pr.get("headRefName") == branch,
         "approved": pr.get("reviewDecision") == "APPROVED",
+        "additions": int(pr.get("additions") or 0),
+        "deletions": int(pr.get("deletions") or 0),
+        # Why the row is in its group, in a word or two (the PRs tab shows it).
+        "tag": "",
     }
 
 
@@ -174,6 +178,44 @@ def _login(workdir: str) -> str | None:
     return _me[0] if _me else None
 
 
+_teams: list[set[str]] = []
+
+
+def _my_teams(workdir: str) -> set[str]:
+    """Names the signed-in account's teams go by (slug, name, org/slug), lower case;
+    asked once. Needs gh's read:org scope; without it, no teams."""
+    if not _teams:
+        found: set[str] = set()
+        data = _gh_json(workdir, ["api", "user/teams", "--paginate"])
+        for t in data if isinstance(data, list) else []:
+            if not isinstance(t, dict) or not t.get("slug"):
+                continue
+            org = str((t.get("organization") or {}).get("login") or "")
+            slug = str(t["slug"])
+            found |= {slug.lower(), str(t.get("name") or "").lower(), f"{org}/{slug}".lower()}
+        found.discard("")
+        _teams.append(found)
+    return _teams[0]
+
+
+def _asked_via_team(pr: dict, teams: set[str]) -> bool:
+    """A review on this PR was requested of a team the account is in."""
+    for req in pr.get("reviewRequests") or []:
+        if not isinstance(req, dict) or req.get("__typename") != "Team":
+            continue
+        names = {str(req.get(k) or "").lower() for k in ("slug", "name", "login")}
+        if names & teams:
+            return True
+    return False
+
+
+def _asked_directly(pr: dict, me: str | None) -> bool:
+    return bool(me) and any(
+        isinstance(r, dict) and r.get("__typename") == "User" and r.get("login") == me
+        for r in pr.get("reviewRequests") or []
+    )
+
+
 def _my_review(pr: dict, me: str | None) -> str:
     states = [
         r.get("state")
@@ -183,11 +225,24 @@ def _my_review(pr: dict, me: str | None) -> str:
     return MY_REVIEW.get(states[-1] if states else "", "you reviewed; not approved to merge yet")
 
 
-def inbox(workdir: str) -> dict:
-    """{available, waiting, other}: open PRs, those asking for your review first."""
+def inbox(workdir: str, refresh: bool = False) -> dict:
+    """{available, waiting, other}: open PRs, those asking for your review first.
+    ``refresh`` (the PRs tab's refresh button) asks GitHub again instead of the cache."""
     hit = _cache.get(workdir)
-    if hit and time.monotonic() - hit[0] < CACHE_SECONDS:
+    if hit and not refresh and time.monotonic() - hit[0] < CACHE_SECONDS:
         return hit[1]
+    try:
+        _git(workdir, "rev-parse", "--git-dir", timeout=10)
+    except review.ReviewError:
+        result = {
+            "available": False,
+            "waiting": [],
+            "reviewed": [],
+            "other": [],
+            "reason": "This folder is not a git repository.",
+        }
+        _cache[workdir] = (time.monotonic(), result)
+        return result
     raw = _gh_json(
         workdir,
         ["pr", "list", "--state", "open", "--limit", str(LIST_LIMIT), "--json", LIST_FIELDS],
@@ -200,6 +255,7 @@ def inbox(workdir: str) -> dict:
         asked = _numbers(workdir, WAITING_QUERY)
         involved = _numbers(workdir, INVOLVED_QUERY)
         me = _login(workdir)
+        teams = _my_teams(workdir)
         try:
             branch = _git(workdir, "branch", "--show-current", timeout=10) or None
         except review.ReviewError:
@@ -208,10 +264,17 @@ def inbox(workdir: str) -> dict:
         for p in sorted(prs, key=lambda p: p.get("updatedAt") or "", reverse=True):
             row = _mark_mine(_row(p, branch), me)
             open_for_review = p.get("reviewDecision") in NOT_YET_MERGEABLE
-            if p.get("number") in asked and not row["approved"]:
-                waiting.append({**row, "state": "not reviewed yet"})
+            # GitHub's review-requested search can miss a request made to a team, so
+            # the PR's own request list is read too.
+            direct = p.get("number") in asked or _asked_directly(p, me)
+            via_team = _asked_via_team(p, teams)
+            if (direct or via_team) and not row["approved"]:
+                waiting.append(
+                    {**row, "state": "not reviewed yet", "tag": "" if direct else "team"}
+                )
             elif p.get("number") in involved and open_for_review:
-                reviewed.append({**row, "state": _my_review(p, me)})
+                state = _my_review(p, me)
+                reviewed.append({**row, "state": state, "tag": state.split(";")[0]})
             else:
                 other.append(row)
         other.sort(key=lambda r: r["draft"])  # stable: drafts last, newest first within
@@ -367,4 +430,5 @@ def reset() -> None:
     """Forget cached inboxes (tests)."""
     _cache.clear()
     _me.clear()
+    _teams.clear()
     _heads.clear()

@@ -83,6 +83,7 @@ const TELEMETRY_QUOTES = [
 const TAB_OPTIONS: [string, string][] = [
   ['git', 'Git'],
   ['files', 'Files'],
+  ['prs', 'PRs'],
   ['todos', 'Todos'],
   ['prompts', 'Prompts'],
   ['shared', 'Shared'],

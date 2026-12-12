@@ -171,6 +171,7 @@ export default function SessionCardEditForm({
                   [
                     ['git', 'Git'],
                     ['files', 'Files'],
+                    ['prs', 'PRs'],
                     ['todos', 'Todos'],
                     ['prompts', 'Prompts'],
                     ['shared', 'Shared'],

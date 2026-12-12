@@ -290,11 +290,6 @@ function ReviewButton({
           target={target}
           selected={selected}
           worktrees={worktrees}
-          onPrStarted={(detail) => {
-            setAsking(false)
-            if (detail) setError(detail)
-            else void refresh()
-          }}
         />
       )}
       {error && <ErrorToast text={error} onClose={() => setError(null)} />}
@@ -577,14 +572,12 @@ function NoteDialog({
   onStart,
   selected,
   worktrees = [],
-  onPrStarted,
 }: {
   target: Target
   onCancel: () => void
   onStart: (req: StartRequest) => void
   selected?: ReviewTarget
   worktrees?: Worktree[]
-  onPrStarted?: (detail?: string) => void
 }) {
   const [where, setWhere] = useState('')
   const info = useScopeInfo(where ? { folder: where } : target)
@@ -613,7 +606,11 @@ function NoteDialog({
       <div className="p-4 space-y-3 text-sm" data-testid="review-note-dialog">
         <h2 className="font-semibold text-text-primary">Review changes in {targetLabel(target)}</h2>
         <WherePicker target={target} worktrees={worktrees} where={where} setWhere={setWhere} />
-        <PrInboxFor target={target} onStarted={onPrStarted} />
+        {!isFolder(target) && (
+          <p className="text-text-tertiary text-xs" data-testid="prs-pointer">
+            Pull requests (yours and your team's) are in the PRs tab, next to Git and Files.
+          </p>
+        )}
         <p className="text-text-tertiary text-xs">
           A fresh Claude (it has not seen this session's conversation) reads the changes and answers
           in a fixed format. It can read files but not change them.
@@ -1156,156 +1153,6 @@ function WherePicker({
         ))}
       </select>
     </label>
-  )
-}
-
-/** Only a session's own dialog has an inbox: a folder has no session to answer. */
-function PrInboxFor({
-  target,
-  onStarted,
-}: {
-  target: Target
-  onStarted?: (detail?: string) => void
-}) {
-  if (isFolder(target) || !onStarted) return null
-  return <PrInbox session={target.session} onStarted={onStarted} />
-}
-
-interface PrRow {
-  number: number
-  title: string
-  author: string
-  updatedAt: string | null
-  draft: boolean
-  head: string
-  url: string
-  /** The PR of the branch this session is on: its own work, reviewed as above. */
-  own: boolean
-  /** GitHub's review decision is APPROVED: ready to merge as far as reviews go. */
-  approved?: boolean
-  /** Where it stands with you, for the first two groups. */
-  state?: string
-  /** Your own PR (gh's login): its tests and linters run by default. */
-  mine?: boolean
-}
-
-function age(iso: string | null): string {
-  if (!iso) return ''
-  const days = Math.floor((Date.now() - Date.parse(iso)) / 86_400_000)
-  return days < 1 ? 'today' : `${days}d`
-}
-
-/** The repo's open pull requests, the ones asking for your review first. Reviewing one
- * uses a throwaway checkout; the result shows on this row and goes back to this session
- * for its opinion. Read-only on GitHub. */
-function PrInbox({
-  session,
-  onStarted,
-}: {
-  session: string
-  onStarted: (detail?: string) => void
-}) {
-  const [inbox, setInbox] = useState<{
-    available: boolean
-    waiting: PrRow[]
-    reviewed: PrRow[]
-    other: PrRow[]
-    /** Why the list is empty: gh's own words, or "No open pull requests." */
-    reason?: string | null
-  } | null>(null)
-  const [runChecks, setRunChecks] = useState(false)
-  const [busy, setBusy] = useState<number | null>(null)
-  useEffect(() => {
-    call(`${getApiBase()}/sessions/${enc(session)}/prs`)
-      .then((d) => setInbox(d as unknown as typeof inbox))
-      .catch(() => setInbox({ available: false, waiting: [], reviewed: [], other: [] }))
-  }, [session])
-  const review = async (p: PrRow) => {
-    setBusy(p.number)
-    const d = await call(`${getApiBase()}/sessions/${enc(session)}/prs/${p.number}/review`, {
-      run_checks: Boolean(p.mine) || runChecks,
-    })
-    setBusy(null)
-    onStarted(d.detail)
-  }
-  const rows = (list: PrRow[]) =>
-    list.map((p) => (
-      <li key={p.number} className="flex items-center gap-2">
-        <a
-          href={p.url}
-          target="_blank"
-          rel="noreferrer"
-          className="shrink-0 font-mono text-text-tertiary hover:underline"
-        >
-          #{p.number}
-        </a>
-        <span className="flex-1 min-w-0 truncate text-text-primary" title={p.title}>
-          {p.title}
-        </span>
-        <span className="shrink-0 text-text-tertiary">
-          {[p.author, age(p.updatedAt), p.draft && 'draft', p.approved && 'approved', p.state]
-            .filter(Boolean)
-            .join(' · ')}
-        </span>
-        {p.own ? (
-          <span className="shrink-0 text-text-tertiary">your branch</span>
-        ) : (
-          <button
-            onClick={() => void review(p)}
-            disabled={busy !== null}
-            data-testid={`pr-review-${p.number}`}
-            className="shrink-0 px-2.5 py-0.5 rounded border border-action bg-action/25 text-text-primary font-medium hover:bg-action/40 disabled:opacity-50"
-          >
-            {busy === p.number ? 'Starting…' : 'Review'}
-          </button>
-        )}
-      </li>
-    ))
-  return (
-    <details className="text-xs" data-testid="pr-inbox" open>
-      <summary className="cursor-pointer text-text-secondary">
-        Pull requests
-        {inbox?.available && inbox.waiting.length > 0
-          ? ` - ${inbox.waiting.length} waiting on you`
-          : ''}
-      </summary>
-      {!inbox ? (
-        <p className="mt-1 text-text-tertiary">Loading pull requests…</p>
-      ) : !inbox.available ||
-        inbox.waiting.length + (inbox.reviewed ?? []).length + inbox.other.length === 0 ? (
-        <p className="mt-1 text-text-tertiary" data-testid="pr-inbox-empty">
-          {inbox.available
-            ? (inbox.reason ?? 'No open pull requests.')
-            : `Can't list pull requests: ${inbox.reason ?? 'gh gave no answer'}`}
-        </p>
-      ) : (
-        <div className="mt-1 space-y-2 max-h-56 overflow-y-auto">
-          <p className="font-semibold text-text-secondary">
-            Waiting on you ({inbox.waiting.length})
-          </p>
-          <ul className="space-y-1">{rows(inbox.waiting)}</ul>
-          {(inbox.reviewed ?? []).length > 0 && (
-            <>
-              <p className="font-semibold text-text-secondary">
-                You reviewed, not approved to merge yet ({inbox.reviewed.length})
-              </p>
-              <ul className="space-y-1">{rows(inbox.reviewed)}</ul>
-            </>
-          )}
-          <p className="font-semibold text-text-secondary">Other open PRs ({inbox.other.length})</p>
-          <ul className="space-y-1">{rows(inbox.other)}</ul>
-          <label className="flex items-center gap-2 text-text-tertiary">
-            <input
-              type="checkbox"
-              checked={runChecks}
-              onChange={(e) => setRunChecks(e.target.checked)}
-            />
-            Also run tests and linters for other people's PRs (their unmerged code; your own PRs
-            always run them)
-          </label>
-        </div>
-      )}
-    </details>
   )
 }
 

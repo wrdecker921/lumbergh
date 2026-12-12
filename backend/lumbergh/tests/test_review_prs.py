@@ -838,3 +838,119 @@ def test_only_a_github_pull_request_url_is_typed_as_a_name():
         "",
     ):
         assert not fresh_start.safe_url(bad)
+
+
+# Review requests made to a team Billy is in count as waiting on him (recorded-shape
+# data, made up: gh pr list --json reviewRequests, and gh api user/teams).
+
+TEAM_PRS = [
+    {
+        "number": 20,
+        "title": "Asked of my team",
+        "author": {"login": "pat"},
+        "createdAt": "2026-12-08T10:00:00Z",
+        "updatedAt": "2026-12-09T10:00:00Z",
+        "isDraft": False,
+        "headRefName": "t20",
+        "baseRefName": "main",
+        "url": "https://github.com/acme/proj/pull/20",
+        "reviewDecision": "REVIEW_REQUIRED",
+        "latestReviews": [],
+        "additions": 51,
+        "deletions": 4,
+        "reviewRequests": [{"__typename": "Team", "name": "Data Eng", "slug": "data-eng"}],
+    },
+    {
+        "number": 21,
+        "title": "Asked of another team",
+        "author": {"login": "sam"},
+        "createdAt": "2026-12-08T10:00:00Z",
+        "updatedAt": "2026-12-09T09:00:00Z",
+        "isDraft": False,
+        "headRefName": "t21",
+        "baseRefName": "main",
+        "url": "https://github.com/acme/proj/pull/21",
+        "reviewDecision": "REVIEW_REQUIRED",
+        "latestReviews": [],
+        "additions": 3,
+        "deletions": 0,
+        "reviewRequests": [{"__typename": "Team", "name": "Platform", "slug": "platform"}],
+    },
+    {
+        "number": 22,
+        "title": "Asked of me by name",
+        "author": {"login": "lee"},
+        "createdAt": "2026-12-08T10:00:00Z",
+        "updatedAt": "2026-12-09T08:00:00Z",
+        "isDraft": False,
+        "headRefName": "t22",
+        "baseRefName": "main",
+        "url": "https://github.com/acme/proj/pull/22",
+        "reviewDecision": "REVIEW_REQUIRED",
+        "latestReviews": [],
+        "additions": 10,
+        "deletions": 2,
+        "reviewRequests": [{"__typename": "User", "login": "me"}],
+    },
+]
+
+
+@pytest.fixture
+def team_gh(monkeypatch):
+    def fake(_workdir, args):
+        if args[:2] == ["api", "user"]:
+            return {"login": "me"}
+        if args[:2] == ["api", "user/teams"]:
+            return [{"slug": "data-eng", "name": "Data Eng", "organization": {"login": "acme"}}]
+        if "--search" in args:
+            return []  # the search sees none of the team requests
+        return TEAM_PRS
+
+    monkeypatch.setattr(review_prs, "_gh_json", fake)
+
+
+@pytest.mark.usefixtures("team_gh")
+def test_a_review_asked_of_my_team_is_waiting_on_me_and_tagged_team(client):
+    box = client.get("/api/sessions/s/prs").json()
+    waiting = {r["number"]: r for r in box["waiting"]}
+    assert set(waiting) == {20, 22}
+    assert waiting[20]["tag"] == "team"
+    assert waiting[22]["tag"] == ""
+    assert [r["number"] for r in box["other"]] == [21]  # another team's request
+
+
+@pytest.mark.usefixtures("team_gh")
+def test_rows_carry_their_size(client):
+    box = client.get("/api/sessions/s/prs").json()
+    row = next(r for r in box["waiting"] if r["number"] == 20)
+    assert (row["additions"], row["deletions"]) == (51, 4)
+
+
+@pytest.mark.usefixtures("gh")
+def test_reviewed_rows_carry_a_short_tag(client):
+    tags = {r["number"]: r["tag"] for r in client.get("/api/sessions/s/prs").json()["reviewed"]}
+    assert tags[9] == "you approved"
+    assert tags[12] == "you requested changes"
+
+
+def test_refresh_skips_the_cache(client, monkeypatch):
+    calls = []
+
+    def fake(_w, args):
+        calls.append(args)
+        return []
+
+    monkeypatch.setattr(review_prs, "_gh_json", fake)
+    client.get("/api/sessions/s/prs")
+    n = len(calls)
+    client.get("/api/sessions/s/prs")
+    assert len(calls) == n  # cached
+    client.get("/api/sessions/s/prs?refresh=1")
+    assert len(calls) > n
+
+
+def test_a_folder_that_is_not_a_repo_says_so_quietly(tmp_path, monkeypatch):
+    monkeypatch.setattr(review_prs, "_gh_json", lambda *_a: pytest.fail("gh was asked"))
+    box = review_prs.inbox(str(tmp_path))
+    assert box["available"] is False
+    assert box["reason"] == "This folder is not a git repository."
