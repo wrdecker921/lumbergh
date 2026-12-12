@@ -22,6 +22,8 @@ export interface PrRow {
   tags?: string[]
   /** For "back to you": what happened since your review, e.g. "2 new commits, 3/3 threads resolved". */
   detail?: string
+  /** Your move (requested, mentioned, back to you): marked the same in Stale and Needs you. */
+  move?: boolean
   /** CI on the latest commit: passing, failing, running, or "" (none). */
   ci?: string
   /** Your own PR (gh's login): its tests and linters run by default. */
@@ -31,7 +33,7 @@ export interface PrRow {
 }
 
 export interface PrGroup {
-  key: 'needs' | 'author' | 'approved' | 'merged' | 'other'
+  key: 'stale' | 'needs' | 'author' | 'approved' | 'merged' | 'other'
   title: string
   rows: PrRow[]
 }
@@ -39,7 +41,7 @@ export interface PrGroup {
 export interface PrInbox {
   available: boolean
   groups: PrGroup[]
-  /** How many need you: the tab's count. */
+  /** How many are your move, in Stale or Needs you: the tab's count. */
   needs: number
   drafts_hidden: number
   /** Why the list is empty: gh's own words, or "No open pull requests." */
@@ -133,8 +135,11 @@ function PrItem({
   const merged = Boolean(p.mergedAt)
   return (
     <li
-      className="px-3 py-2 border-b border-border-subtle hover:bg-control-bg"
+      className={`px-3 py-2 border-b border-border-subtle hover:bg-control-bg ${
+        p.move ? 'border-l-2 border-l-action' : ''
+      }`}
       data-testid={`pr-row-${p.number}`}
+      data-move={p.move ? 'yes' : undefined}
     >
       <div className="flex items-baseline gap-2 min-w-0">
         {dot && (

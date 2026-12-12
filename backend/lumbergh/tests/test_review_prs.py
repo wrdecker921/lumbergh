@@ -288,6 +288,7 @@ def _wait(name):
 def test_the_inbox_sorts_prs_by_what_they_need_from_me(client):
     prs = client.get("/api/sessions/s/prs").json()
     assert _groups(prs) == {
+        "stale": [],
         "needs": [(7, ["requested"])],
         "author": [(11, ["you commented"]), (12, ["you asked for changes"]), (9, ["you approved"])],
         "approved": [(10, ["approved"])],

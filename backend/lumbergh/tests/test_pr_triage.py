@@ -195,14 +195,18 @@ def test_approved_open_and_merged_are_told_apart_and_old_merges_drop_off():
     ]
 
 
-def test_a_week_old_open_pr_is_pinned_whatever_else_it_is():
+def test_a_week_old_open_pr_is_pinned_in_stale_with_its_real_status():
     old_approved = pr(40, age_h=24 * 8, decision="APPROVED")
     old_requested = pr(41, age_h=24 * 9, requests=[USER_ME], request_events=[(USER_ME, 24 * 9)])
     res = run([old_approved, old_requested])
-    assert where(res, 40)[1]["tags"] == ["7d+"]
-    assert where(res, 41)[1]["tags"] == ["7d+", "requested"]
-    # Oldest first among the pinned.
-    assert [r["number"] for r in group(res, "needs")] == [41, 40]
+    assert where(res, 40)[1]["tags"] == ["approved"]
+    assert where(res, 40)[1]["move"] is False
+    assert where(res, 41)[1]["tags"] == ["requested"]
+    assert where(res, 41)[1]["move"] is True
+    # Oldest first, and only my move counts on the tab.
+    assert [r["number"] for r in group(res, "stale")] == [41, 40]
+    assert group(res, "needs") == []
+    assert res["needs"] == 1
 
 
 def test_needs_you_orders_by_what_pinned_it_then_longest_waiting():
@@ -212,10 +216,9 @@ def test_needs_you_orders_by_what_pinned_it_then_longest_waiting():
             pr(51, requests=[USER_ME], request_events=[(USER_ME, 30)]),
             pr(52, comments=[("pat", 1, "@me")]),
             pr(53, age_h=40, reviews=[(ME, "COMMENTED", 30, "")], commits=[40, 1]),
-            pr(54, age_h=24 * 8),
         ]
     )
-    assert [r["number"] for r in group(res, "needs")] == [54, 53, 52, 51, 50]
+    assert [r["number"] for r in group(res, "needs")] == [53, 52, 51, 50]
 
 
 def test_other_groups_are_oldest_first_and_merged_newest_first():
@@ -240,3 +243,75 @@ def test_my_approval_waiting_on_other_reviewers_is_with_others_not_me():
     key, row = where(res, 80)
     assert key == "author"
     assert row["tags"] == ["you approved"]
+
+
+# An old PR you approved, waiting on other required approvers, is not your move.
+
+
+def test_old_prs_i_approved_are_stale_not_my_move():
+    res = run(
+        [
+            pr(90, age_h=24 * 150, reviews=[(ME, "APPROVED", 24 * 100, "")]),
+            pr(91, age_h=24 * 56, reviews=[(ME, "APPROVED", 24 * 50, "")]),
+            pr(92, age_h=10, reviews=[(ME, "APPROVED", 5, "")]),
+        ]
+    )
+    assert res["needs"] == 0
+    assert [(r["number"], r["tags"], r["move"]) for r in group(res, "stale")] == [
+        (90, ["you approved"], False),
+        (91, ["you approved"], False),
+    ]
+    assert group(res, "needs") == []
+    assert where(res, 92) == ("author", where(res, 92)[1])  # recent: waiting on others
+
+
+def test_after_my_approval_only_a_real_signal_makes_it_my_move():
+    approved = [(ME, "APPROVED", 24 * 20, "")]
+    rerequested = pr(
+        94, age_h=24 * 30, reviews=approved, requests=[USER_ME], request_events=[(USER_ME, 2)]
+    )
+    mentioned = pr(95, age_h=24 * 30, reviews=approved, comments=[("pat", 3, "@me one more look?")])
+    new_commits = pr(96, age_h=24 * 30, reviews=approved, commits=[24 * 30, 5])  # approval stands
+    old_request = pr(  # the request I answered with my approval
+        89, age_h=24 * 30, reviews=approved, requests=[MY_TEAM], request_events=[(MY_TEAM, 24 * 29)]
+    )
+    res = run([rerequested, mentioned, new_commits, old_request])
+    row = where(res, 94)[1]
+    assert (row["tags"], row["detail"], row["move"]) == (["back to you"], "re-requested", True)
+    assert where(res, 95)[1]["tags"] == ["mentioned"]
+    assert where(res, 96)[1]["tags"] == ["you approved"]
+    assert where(res, 89)[1]["tags"] == ["you approved"]
+    assert res["needs"] == 2
+
+
+def test_a_dismissed_approval_is_back_with_me():
+    res = run(
+        [
+            pr(
+                97,
+                age_h=30,
+                reviews=[(ME, "APPROVED", 20, ""), (ME, "DISMISSED", 20, "")],
+                commits=[30, 6],
+            )
+        ]
+    )
+    key, row = where(res, 97)
+    assert key == "needs"
+    assert row["tags"] == ["back to you"]
+    assert row["detail"] == "your approval was dismissed, 1 new commit"
+
+
+def test_commented_then_silent_and_untouched_old_prs_are_stale_not_my_move():
+    commented = pr(98, age_h=24 * 10, reviews=[(ME, "COMMENTED", 24 * 9, "")])
+    untouched = pr(99, age_h=24 * 12)
+    res = run([commented, untouched])
+    assert [(r["number"], r["tags"], r["move"]) for r in group(res, "stale")] == [
+        (99, ["no review yet"], False),
+        (98, ["waiting on author"], False),
+    ]
+    assert res["needs"] == 0
+
+
+def test_a_recent_draft_that_asks_for_me_is_in_needs_you():
+    res = run([pr(88, draft=True, requests=[USER_ME])])
+    assert where(res, 88)[0] == "needs"

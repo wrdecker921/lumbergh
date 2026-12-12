@@ -60,22 +60,31 @@ const box = (groups: Record<string, object[]>, extra: object = {}) => ({
     ['approved', 'Approved, not merged'],
     ['merged', 'Merged (last 12 hours)'],
     ['other', 'Other open'],
-  ].map(([key, title]) => ({ key, title, rows: groups[key] ?? [] })),
-  needs: (groups.needs ?? []).length,
+  ]
+    .concat([['stale', 'Stale (7d+)']])
+    .sort((a) => (a[0] === 'stale' ? -1 : 0))
+    .map(([key, title]) => ({ key, title, rows: groups[key] ?? [] })),
+  needs: [...(groups.stale ?? []), ...(groups.needs ?? [])].filter(
+    (r) => (r as { move?: boolean }).move
+  ).length,
   drafts_hidden: 0,
   ...extra,
 })
 
 const INBOX = box(
   {
+    stale: [
+      row(102, 'Old one, approved by me', { tags: ['you approved'] }),
+      row(103, 'Old one, asked of me', { tags: ['requested'], move: true }),
+    ],
     needs: [
-      row(102, 'Old one', { tags: ['7d+'] }),
       row(101, 'Docs update', {
+        move: true,
         tags: ['back to you'],
         detail: '2 new commits, 3/3 threads resolved',
         ci: 'failing',
       }),
-      row(7, 'Asked of me', { tags: ['requested'], ci: 'running' }),
+      row(7, 'Asked of me', { tags: ['requested'], ci: 'running', move: true }),
     ],
     author: [row(12, 'Needs fixes', { tags: ['you asked for changes'] })],
     approved: [row(30, 'Ready', { tags: ['approved'], approved: true })],
@@ -93,13 +102,16 @@ describe('The PRs tab', () => {
     const tab = await screen.findByTestId('prs-tab')
     await screen.findByTestId('prs-needs')
     expect(tab.textContent).toMatch(
-      /Needs you · 3.*#102.*7d\+.*#101.*back to you.*2 new commits, 3\/3 threads resolved.*#7.*requested.*Waiting on others · 1.*#12.*Approved, not merged · 1.*#30.*Merged \(last 12 hours\) · 1.*#31.*merged.*you.*Other open · 2.*#9/s
+      /Stale \(7d\+\) · 2.*#102.*you approved.*#103.*requested.*Needs you · 2.*#101.*back to you.*2 new commits, 3\/3 threads resolved.*#7.*requested.*Waiting on others · 1.*#12.*Approved, not merged · 1.*#30.*Merged \(last 12 hours\) · 1.*#31.*merged.*you.*Other open · 2.*#9/s
     )
     expect(screen.getByTestId('pr-ci-101').getAttribute('aria-label')).toBe('CI failing')
     expect(screen.getByTestId('pr-ci-7').getAttribute('aria-label')).toBe('CI running')
     expect(screen.getByTestId('pr-row-101').textContent).toContain('+51')
     expect(tab.textContent).toContain('1 draft hidden')
+    // My move counts wherever it is listed: 103 in Stale, 101 and 7 in Needs you.
     expect(needs).toHaveBeenCalledWith(3)
+    expect(screen.getByTestId('pr-row-103').dataset.move).toBe('yes')
+    expect(screen.getByTestId('pr-row-102').dataset.move).toBeUndefined()
   })
 
   it('offers no review for a merged PR', async () => {

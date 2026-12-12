@@ -3,19 +3,23 @@
 Pure functions over GitHub's GraphQL shape (``QUERY`` below, one ``gh api graphql`` call
 per refresh): no gh, no clock of their own, so every rule is testable on made-up data.
 
-Groups, top to bottom; a PR appears once, in the first group it qualifies for, and may
-carry more than one tag:
+Groups, top to bottom; a PR appears once, in the first group it qualifies for:
 
-1. needs   - your to-do box: open 7+ days ("7d+", pinned first), the ball is back with
-             you after your review ("back to you"), you were @mentioned and have not
-             answered ("mentioned"), or a review is asked of you or a team you are in
-             ("requested"). Drafts only when requested or mentioned.
-2. author  - you reviewed and nothing has happened since: the author (after your comments or
-             change requests) or other reviewers (after your approval) are next.
+0. stale   - open STALE_DAYS+ since it was opened (drafts exempt), oldest first, tagged
+             with what it really is: your move (requested / mentioned / back to you) or
+             not (you approved / waiting on author / approved / no review yet).
+1. needs   - your move: back to you after your review, an unanswered @mention, or a
+             review asked of you or your team. Drafts only when they are your move.
+2. author  - you reviewed and nothing has happened since: the author (after your comments)
+             or other reviewers (after your approval) are next.
 3. approved - approved by GitHub's review rules, not merged yet.
 4. merged  - everything merged in the last MERGED_HOURS; the ones you were involved in
-             (authored, reviewed, requested, mentioned) are tagged "you" and listed first.
+             are tagged "you" and listed first.
 5. other   - everything else open that is not a draft (drafts are counted, not listed).
+
+An approval of yours that stands is never your move; only a re-request, an @mention
+after it, or GitHub dismissing it brings the PR back. The tab's count is every row
+that is your move, in Stale or Needs you.
 """
 
 from __future__ import annotations
@@ -57,6 +61,7 @@ QUERY = (
 )
 
 GROUPS = [
+    ("stale", f"Stale ({STALE_DAYS}d+)"),
     ("needs", "Needs you"),
     ("author", "Waiting on others"),
     ("approved", "Approved, not merged"),
@@ -64,7 +69,7 @@ GROUPS = [
     ("other", "Other open"),
 ]
 # Inside "Needs you": what pinned it there, most urgent first.
-_NEEDS_ORDER = ["7d+", "back to you", "mentioned", "requested"]
+_NEEDS_ORDER = ["back to you", "mentioned", "requested"]
 
 _CI = {
     "SUCCESS": "passing",
@@ -164,7 +169,8 @@ def _my_review(pr: dict, me: str) -> dict | None:
     mine = [
         r
         for r in _nodes(pr, "reviews")
-        if _login(r) == me and r.get("state") in ("COMMENTED", "CHANGES_REQUESTED", "APPROVED")
+        if _login(r) == me
+        and r.get("state") in ("COMMENTED", "CHANGES_REQUESTED", "APPROVED", "DISMISSED")
     ]
     mine.sort(key=lambda r: r.get("submittedAt") or "")
     return mine[-1] if mine else None
@@ -238,6 +244,8 @@ def _row(pr: dict, branch: str | None, me: str) -> dict:
         "ci": _ci(pr),
         "tags": [],
         "detail": "",
+        # Your move: requested, mentioned, or back to you (counted on the tab).
+        "move": False,
     }
 
 
@@ -252,39 +260,77 @@ def _involved(pr: dict, me: str, teams: set[str]) -> bool:
     return any(pattern.search(text) for _, _, text in _texts(pr))
 
 
-def _place(pr: dict, me: str, teams: set[str], now: datetime, branch: str | None):
-    """(group, sort key, row) for one open PR, or None for a draft that stays hidden."""
-    row = _row(pr, branch, me)
-    created = _t(pr.get("createdAt")) or now
+def _moves(pr: dict, me: str, teams: set[str], created: datetime) -> tuple[list, str, list]:
+    """What makes this PR your move right now: (tags, detail, wait times).
+
+    requested: asked of you or your team (after an approval only a re-request counts,
+    as "back to you"); mentioned: an @mention you have not answered; back to you: after
+    your comment or change request, new commits, your threads resolved or replied to,
+    or a re-request - or your approval was dismissed (GitHub drops it, usually on new
+    commits). An approval of yours that stands is not your move.
+    """
     asked, asked_at = _requested(pr, me, teams)
     mention_at = _mentioned(pr, me, teams)
     review = _my_review(pr, me)
-    open_review = review is not None and review.get("state") in ("COMMENTED", "CHANGES_REQUESTED")
+    state = review.get("state") if review else None
     reviewed_at = (_t(review.get("submittedAt")) if review else None) or created
-    back = (
-        _back_to_me(pr, me, reviewed_at, asked_at if asked else None)
-        if review is not None and open_review
-        else []
-    )
-    tags, waits = [], []
-    if not row["draft"] and created <= now - timedelta(days=STALE_DAYS):
-        tags.append("7d+")
-        waits.append(created)
+    tags: list[str] = []
+    waits: list[datetime] = []
+    back: list[str] = []
+    if state in ("COMMENTED", "CHANGES_REQUESTED"):
+        back = _back_to_me(pr, me, reviewed_at, asked_at if asked else None)
+    elif state == "DISMISSED":
+        back = ["your approval was dismissed"] + [
+            x for x in _back_to_me(pr, me, reviewed_at, None) if "commit" in x
+        ]
+    elif state == "APPROVED" and asked and asked_at and asked_at > reviewed_at:
+        back = ["re-requested"]
     if back:
         tags.append("back to you")
         waits.append(reviewed_at)
     if mention_at:
         tags.append("mentioned")
         waits.append(mention_at)
-    if asked and not row["approved"] and not back:
+    if asked and state is None and pr.get("reviewDecision") != "APPROVED":
         tags.append("requested")
         waits.append(asked_at or created)
-    if row["draft"] and not ({"mentioned", "requested", "back to you"} & set(tags)):
-        return None
-    if tags:
-        row["tags"], row["detail"] = tags, ", ".join(back)
+    return tags, ", ".join(back), waits
+
+
+def _status(pr: dict, me: str) -> str:
+    """Where a PR stands when it is not your move, in a word or two."""
+    review = _my_review(pr, me)
+    state = review.get("state") if review else None
+    if state == "APPROVED":
+        return "you approved"
+    if state in ("COMMENTED", "CHANGES_REQUESTED"):
+        return "waiting on author"
+    if pr.get("reviewDecision") == "APPROVED":
+        return "approved"
+    return "no review yet"
+
+
+def _place(pr: dict, me: str, teams: set[str], now: datetime, branch: str | None):
+    """(group, sort key, row) for one open PR, or None for a draft that stays hidden."""
+    row = _row(pr, branch, me)
+    created = _t(pr.get("createdAt")) or now
+    tags, detail, waits = _moves(pr, me, teams, created)
+    row["move"] = bool(tags)
+    row["detail"] = detail
+    if row["draft"]:
+        if not tags:
+            return None
+        row["tags"] = tags
         return "needs", (min(_NEEDS_ORDER.index(x) for x in tags), min(waits)), row
-    if review and not row["approved"]:
+    if created <= now - timedelta(days=STALE_DAYS):
+        # Pinned on top whatever it is, with what it really is: your move or not.
+        row["tags"] = tags or [_status(pr, me)]
+        return "stale", (created,), row
+    if tags:
+        row["tags"] = tags
+        return "needs", (min(_NEEDS_ORDER.index(x) for x in tags), min(waits)), row
+    review = _my_review(pr, me)
+    if review and review.get("state") != "DISMISSED" and not row["approved"]:
         said = {"COMMENTED": "commented", "CHANGES_REQUESTED": "asked for changes"}
         row["tags"] = [f"you {said.get(review['state'], 'approved')}"]
         return "author", (created,), row
@@ -329,7 +375,8 @@ def triage(
         }
         for key, title in GROUPS
     ]
-    return {"groups": out, "needs": len(groups["needs"]), "drafts_hidden": drafts_hidden}
+    moves = sum(1 for key in ("stale", "needs") for _, r in groups[key] if r.get("move"))
+    return {"groups": out, "needs": moves, "drafts_hidden": drafts_hidden}
 
 
 def now_utc() -> datetime:
