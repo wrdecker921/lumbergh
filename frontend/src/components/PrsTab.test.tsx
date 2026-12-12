@@ -89,7 +89,7 @@ describe('The PRs tab', () => {
   it('puts what needs me first, with why, size, CI, and the drafts count', async () => {
     const needs = vi.fn()
     stub(INBOX)
-    render(<PrsTab sessionName="pulse" onWaiting={needs} />)
+    render(<PrsTab sessionName="demo" onWaiting={needs} />)
     const tab = await screen.findByTestId('prs-tab')
     await screen.findByTestId('prs-needs')
     expect(tab.textContent).toMatch(
@@ -104,7 +104,7 @@ describe('The PRs tab', () => {
 
   it('offers no review for a merged PR', async () => {
     stub(INBOX)
-    render(<PrsTab sessionName="pulse" />)
+    render(<PrsTab sessionName="demo" />)
     await screen.findByTestId('pr-row-31')
     expect(screen.queryByTestId('pr-review-31')).toBeNull()
   })
@@ -113,7 +113,7 @@ describe('The PRs tab', () => {
     const calls = stub(
       box({ needs: [row(7, 'Asked of me')], other: [row(37, 'My PR', { mine: true })] })
     )
-    render(<PrsTab sessionName="pulse" />)
+    render(<PrsTab sessionName="demo" />)
     fireEvent.click(await screen.findByTestId('pr-review-7'))
     await waitFor(() => expect(calls.some((c) => c.url.endsWith('/prs/7/review'))).toBe(true))
     expect(calls.find((c) => c.url.endsWith('/prs/7/review'))!.body).toMatchObject({
@@ -127,12 +127,12 @@ describe('The PRs tab', () => {
     // Nothing else is started: no worktree, no session, nothing posted to GitHub.
     expect(
       calls.filter((c) => c.method === 'POST').map((c) => c.url.replace(/.*\/api/, ''))
-    ).toEqual(['/sessions/pulse/prs/7/review', '/sessions/pulse/prs/37/review'])
+    ).toEqual(['/sessions/demo/prs/7/review', '/sessions/demo/prs/37/review'])
   })
 
   it("offers no review for the session's own branch", async () => {
     stub(INBOX)
-    render(<PrsTab sessionName="pulse" />)
+    render(<PrsTab sessionName="demo" />)
     expect((await screen.findByTestId('pr-row-5')).textContent).toContain('your branch')
     expect(screen.queryByTestId('pr-review-5')).toBeNull()
   })
@@ -148,10 +148,10 @@ describe('The PRs tab', () => {
       duration_s: 30,
       files: [],
       pr: 101,
-      owner: 'pulse',
-      folder: '/c/pr-checkouts/p-pr101',
+      owner: 'demo',
+      folder: '/c/pr-checkouts/demo-pr101',
     })
-    render(<PrsTab sessionName="pulse" />)
+    render(<PrsTab sessionName="demo" />)
     await waitFor(() =>
       expect(screen.getAllByTestId('pr-tag-101')[0].textContent).toBe('review ready')
     )
@@ -160,20 +160,20 @@ describe('The PRs tab', () => {
 
   it('refresh asks GitHub again', async () => {
     const calls = stub(INBOX)
-    render(<PrsTab sessionName="pulse" />)
+    render(<PrsTab sessionName="demo" />)
     fireEvent.click(await screen.findByTestId('prs-refresh'))
     await waitFor(() => expect(calls.some((c) => c.url.endsWith('/prs?refresh=1'))).toBe(true))
   })
 
   it('is quiet when there is nothing or gh cannot list', async () => {
     stub({ ...box({}), available: false, reason: 'gh is not installed' })
-    render(<PrsTab sessionName="pulse" />)
+    render(<PrsTab sessionName="demo" />)
     expect((await screen.findByTestId('prs-empty')).textContent).toContain(
       "Can't list pull requests: gh is not installed"
     )
     cleanup()
     stub(box({}, { reason: 'No open pull requests.' }))
-    render(<PrsTab sessionName="pulse" />)
+    render(<PrsTab sessionName="demo" />)
     expect((await screen.findByTestId('prs-empty')).textContent).toContain('No open pull requests.')
   })
 
@@ -188,10 +188,10 @@ describe('The PRs tab', () => {
       duration_s: 30,
       files: [],
       pr: 35,
-      owner: 'pulse',
-      folder: '/c/pr-checkouts/p-pr35',
+      owner: 'demo',
+      folder: '/c/pr-checkouts/demo-pr35',
     })
-    render(<PrsTab sessionName="pulse" />)
+    render(<PrsTab sessionName="demo" />)
     await screen.findByTestId('prs-needs')
     expect(screen.queryByText('Review changes')).toBeNull()
     expect(screen.queryByText('Review sent')).toBeNull()

@@ -10,7 +10,7 @@ def test_the_update_footer_is_recognised():
 
 
 def test_the_newer_wording_is_recognised():
-    # Claude Code 2.1.3xx, seen on the laptop 2026-12-09 (rhythm-pulse).
+    # Claude Code 2.1.3xx, seen on the laptop 2026-12-09.
     assert update_pending_in("  ⏵⏵ auto mode on\n  ✓ Update installed · Restart to update")
 
 

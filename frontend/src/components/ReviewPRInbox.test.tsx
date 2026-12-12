@@ -64,7 +64,7 @@ describe('The Review dialog is for your own changes', () => {
       reviewed: [],
       other: [],
     })
-    render(<ReviewChangesButton sessionName="pulse" />)
+    render(<ReviewChangesButton sessionName="demo" />)
     fireEvent.click(await screen.findByText('Review changes'))
     expect((await screen.findByTestId('prs-pointer')).textContent).toContain('PRs tab')
     expect(screen.queryByTestId('pr-inbox')).toBeNull()
@@ -84,7 +84,7 @@ describe('A finished review does not block the next', () => {
     duration_s: 30,
     files: ['a.py'],
     pr: 37,
-    owner: 'pulse',
+    owner: 'demo',
     folder: '/c/pr-checkouts/k-pr37',
   }
 
@@ -117,7 +117,7 @@ describe('A finished review does not block the next', () => {
 
   it('offers a new review next to the finished one', async () => {
     const calls = stubWithJob()
-    render(<ReviewChangesButton sessionName="pulse" />)
+    render(<ReviewChangesButton sessionName="demo" />)
     expect(await screen.findByText('Review answered')).toBeTruthy()
     fireEvent.click(screen.getByTestId('review-new'))
     expect(await screen.findByTestId('review-note-dialog')).toBeTruthy()
@@ -126,7 +126,7 @@ describe('A finished review does not block the next', () => {
 
   it('has Review another inside the result window', async () => {
     stubWithJob()
-    render(<ReviewChangesButton sessionName="pulse" />)
+    render(<ReviewChangesButton sessionName="demo" />)
     fireEvent.click(await screen.findByText('Review answered'))
     fireEvent.click(await screen.findByText('Review another'))
     expect(await screen.findByTestId('review-note-dialog')).toBeTruthy()
@@ -150,7 +150,7 @@ describe('A PR that moved on after its review', () => {
             duration_s: 30,
             files: ['a.py'],
             pr: 36,
-            owner: 'pulse',
+            owner: 'demo',
             folder: '/c/pr-checkouts/k-pr36',
           },
           loop: null,
@@ -164,7 +164,7 @@ describe('A PR that moved on after its review', () => {
         }),
       }))
     )
-    render(<ReviewChangesButton sessionName="pulse" />)
+    render(<ReviewChangesButton sessionName="demo" />)
     fireEvent.click(await screen.findByText('Review ready'))
     expect(
       await screen.findByText(

@@ -724,7 +724,7 @@ def test_the_pr_opinion_opens_with_a_brief_and_points_at_the_full_description(cl
 def test_the_pr_description_reaches_the_reviewer_whole():
     from lumbergh import review_pr
 
-    table = "| reader | column |\n" + "| baw | 7 |\n" * 600  # ~7.8k characters
+    table = "| reader | column |\n" + "| report | 7 |\n" * 600  # ~7.8k characters
     goal = review_pr.goal({"number": 1, "title": "t", "body": table})
     assert table.strip() in goal
     assert "truncated" not in goal.lower()

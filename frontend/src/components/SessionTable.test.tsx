@@ -126,7 +126,7 @@ describe('SessionTable scheduled work', () => {
 
 describe('SessionTable update marker', () => {
   it('marks a session whose Claude Code has an update waiting for a restart', () => {
-    renderTable([s('pulse', { updatePending: true }), s('api')])
+    renderTable([s('demo', { updatePending: true }), s('api')])
     expect(screen.getAllByTestId('update-pending')).toHaveLength(1)
   })
 })
