@@ -709,13 +709,17 @@ def test_the_pr_opinion_opens_with_a_brief_and_points_at_the_full_description(cl
     client.post("/api/review/folder/send", json={"path": job["folder"], "session": "s"})
     line = typed[0]
     order = [
+        '"Approve."',
         "Answer to review",
         "What this PR does",
+        "Does it do what it says",
         "What the first reviewer found",
         "My read",
-        "Recommendation",
         '"R1: ',
+        '"S1: must fix',
+        "Approval comment (optional)",
         "NEEDS FROM BILLY",
+        "stop and wait",
     ]
     assert [line.index(s) for s in order] == sorted(line.index(s) for s in order)
     assert "follow-up" in line  # keep the brief short; Billy asks for more

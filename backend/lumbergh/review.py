@@ -168,6 +168,9 @@ class Job:
     files: list[str] = field(default_factory=list)
     # The reviewed session's answer, captured from its next finished turn after Send.
     answers: list[dict] = field(default_factory=list)
+    # For a pull request: what the session says the first review missed ("S1: must fix -
+    # file:line - what"), recorded alongside its answers to the R findings.
+    missed: list[dict] = field(default_factory=list)
     feedback: str | None = None
     response_path: str | None = None
     # A folder review (no session of its own) names the session it was handed to.
@@ -1012,6 +1015,7 @@ def _run(name: str, workdir: str, job: Job, bundle: Bundle) -> None:
 _ANSWER = re.compile(
     r"^\W*R(\d+)\W+(confirmed|wrong|unsure)\b\W*(.*)$", re.IGNORECASE | re.MULTILINE
 )
+_MISSED = re.compile(r"^\W*S(\d+)\W+(must fix|nit|idea)\b\W*(.*)$", re.IGNORECASE | re.MULTILINE)
 _FEEDBACK = re.compile(r"^\W*Review feedback\W+(.+)$", re.IGNORECASE | re.MULTILINE)
 RESPONSE_MAX_CHARS = 20_000
 
@@ -1033,6 +1037,21 @@ def parse_answers(text: str) -> tuple[list[dict], str | None]:
     if feedback and feedback.lower().rstrip(".") in ("none", "nothing", "n/a"):
         feedback = None
     return sorted(answers.values(), key=lambda a: int(a["id"][1:])), feedback
+
+
+def parse_missed(text: str) -> list[dict]:
+    """What the session says the first review missed: "S1: must fix - file:line - what",
+    severity must fix / nit / idea. Only the first line per number counts."""
+    missed: dict[str, dict] = {}
+    for m in _MISSED.finditer(text):
+        sid = f"S{m.group(1)}"
+        if sid not in missed:
+            missed[sid] = {
+                "id": sid,
+                "severity": m.group(2).lower(),
+                "text": m.group(3).strip(" -:")[:300],
+            }
+    return sorted(missed.values(), key=lambda a: int(a["id"][1:]))
 
 
 def folder_key(path: str) -> str:
@@ -1113,6 +1132,7 @@ def _capture(name: str, job: Job, text: str) -> bool:
     if not answers:
         return False  # a turn that isn't the answer (e.g. a quick aside): keep waiting
     job.answers, job.feedback = answers, feedback
+    job.missed = parse_missed(text) if job.pr else []
     response = Path(job.path).with_suffix(".response.md")
     try:
         response.write_text(text[:RESPONSE_MAX_CHARS] + "\n")
@@ -1136,6 +1156,7 @@ def _capture(name: str, job: Job, text: str) -> bool:
             "path": job.path,
             "accepted": counts,
             "answers": answers,
+            **({"missed": job.missed} if job.missed else {}),
             "unanswered": [
                 f["id"] for f in job.findings if f["id"] not in {a["id"] for a in answers}
             ],

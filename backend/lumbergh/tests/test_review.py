@@ -1301,3 +1301,43 @@ def test_the_claims_section_is_not_read_as_findings():
     )
     findings = review.parse_findings(text)
     assert [f["id"] for f in findings] == ["R1"]
+
+
+PR_ANSWER = (
+    "Approve with follow-ups. The change does what it says; one gap in the tests.\n"
+    "Answer to review {id}\n"
+    "R1: confirmed - store.py:12 really drops the row.\n"
+    "S1: must fix - api.py:88 - the retry never gives up\n"
+    "S2: nit - api.py:3 - unused import\n"
+    "- S3: Idea - a follow-up ticket for paging\n"
+    "S1: nit - a later line doesn't count\n"
+    "Review feedback: none\n\n"
+    "NEEDS FROM BILLY\n- Post S1 as a must-fix? yes / no"
+)
+
+
+def test_what_the_first_review_missed_is_read_as_plain_data():
+    missed = review.parse_missed(PR_ANSWER)
+    assert [(m["id"], m["severity"]) for m in missed] == [
+        ("S1", "must fix"),
+        ("S2", "nit"),
+        ("S3", "idea"),
+    ]
+    assert missed[0]["text"] == "api.py:88 - the retry never gives up"
+    assert review.parse_missed("S: none") == []
+
+
+def test_a_pr_answer_with_its_verdict_first_is_recorded_with_its_s_lines(
+    repo, monkeypatch, tmp_path
+):
+    _sent_job(repo, monkeypatch)
+    job = review.get("s")
+    job.pr = 7
+    rid = review.review_id(job.path)
+    assert review.capture_response("s", PR_ANSWER.replace("{id}", rid)) is True
+    job = review.get("s")
+    assert job.state == "answered"
+    assert [a["id"] for a in job.answers] == ["R1"]
+    assert [m["id"] for m in job.missed] == ["S1", "S2", "S3"]
+    entry = json.loads((tmp_path / "config" / "reviews" / "log.jsonl").read_text().splitlines()[-1])
+    assert [m["id"] for m in entry["missed"]] == ["S1", "S2", "S3"]
