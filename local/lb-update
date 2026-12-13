@@ -11,6 +11,10 @@
 #      checkout. Then it stops exactly those processes (by pid, never by a loose name
 #      pattern) and lets autostart.sh bring Lumbergh back. Anything else: it says
 #      "Updated. Restart Lumbergh yourself, then hard reload." and leaves it running.
+#      If the backend runs inside a systemd user service (the desktop: home-services.service
+#      runs ensure_services.sh, which heals :8420 every 30 s), it only stops the pids and
+#      waits for that supervisor to start Lumbergh again, so Lumbergh stays inside the
+#      service. Otherwise (the laptop) it starts autostart.sh itself, as before.
 #
 # Works from wherever the checkout lives (~/projects/lumbergh, ~/repos/lumbergh, ...):
 # the repo is the folder this script is in, one level up.
@@ -117,6 +121,14 @@ if [ -z "${LUMBERGH_PORT:-}" ] && [ -f "$AUTOSTART" ]; then
   port=$(autostart_value PORT)
   [[ $port =~ ^[0-9]+$ ]] && PORT=$port
 fi
+service_unit() {  # $1 = pid: the systemd user service it runs in, if that service is active
+  local unit
+  unit=$(grep -oE '[^/]+\.service$' "/proc/$1/cgroup" 2>/dev/null | head -n1 || true)
+  case "$unit" in "" | user@*) return 0 ;; esac
+  systemctl --user is-active --quiet "$unit" 2>/dev/null && echo "$unit"
+  return 0
+}
+
 pids=$(backend_pids)
 if ! autostart_runs_this_checkout || [ -z "$pids" ]; then
   step "Updated. Restart Lumbergh yourself, then hard reload."
@@ -124,9 +136,19 @@ if ! autostart_runs_this_checkout || [ -z "$pids" ]; then
 fi
 kill_list="$pids"
 for pid in $pids; do kill_list="$kill_list $(uv_parent "$pid")"; done
-step "restart Lumbergh (stop pids:$(echo " $kill_list" | tr -s ' '), start $AUTOSTART)"
+unit=$(service_unit "$(echo "$pids" | head -n1)")
+if [ -n "$unit" ]; then
+  how="its supervisor in $unit starts it again"
+else
+  how="start $AUTOSTART"
+fi
+step "restart Lumbergh (stop pids:$(echo " $kill_list" | tr -s ' '), $how)"
 if [ "$DRY" = 1 ]; then
-  echo "    (dry run) kill$kill_list; setsid nohup bash $AUTOSTART"
+  if [ -n "$unit" ]; then
+    echo "    (dry run) kill$kill_list; wait for $unit to bring :$PORT back"
+  else
+    echo "    (dry run) kill$kill_list; setsid nohup bash $AUTOSTART"
+  fi
   exit 0
 fi
 # shellcheck disable=SC2086
@@ -135,8 +157,12 @@ for _ in $(seq 1 20); do
   [ -z "$(backend_pids)" ] && break
   sleep 0.5
 done
-setsid nohup bash "$AUTOSTART" >/dev/null 2>&1 &
-for _ in $(seq 1 40); do
+# Under a systemd service the supervisor heals :8420 within 30 s, inside the service;
+# starting autostart.sh from here would put Lumbergh outside it.
+if [ -z "$unit" ]; then
+  setsid nohup bash "$AUTOSTART" >/dev/null 2>&1 &
+fi
+for _ in $(seq 1 75); do
   curl -s -o /dev/null --max-time 2 "http://localhost:$PORT/api/sessions" && break
   sleep 1
 done
