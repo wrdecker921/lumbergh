@@ -47,6 +47,7 @@ import { adjacentSessionName, orderSessionsForNavigator } from '../utils/session
 import { parseSessionsPayload } from '../utils/sessionStatus'
 import { HIDDEN_PANELS } from '../utils/uiTrim'
 import { paneLayout } from '../utils/focusMode'
+import { readViewParams } from '../utils/viewParams'
 
 type RightPanel = 'git' | 'files' | 'prs' | 'todos' | 'prompts' | 'shared'
 type MobileTab = 'terminal' | 'git' | 'files' | 'prs' | 'todos' | 'prompts' | 'shared'
@@ -117,7 +118,14 @@ export default function SessionDetail() {
   const [notFound, setNotFound] = useState(false)
   const [countdown, setCountdown] = useState(5)
 
+  // A bookmark can open a given arrangement (?tab=prs&focus=panel); read once.
+  const [linkView] = useState(() => readViewParams(window.location.search))
+  useEffect(() => {
+    if (linkView.focus) setFocus(linkView.focus)
+  }, [linkView, setFocus])
+
   const [rightPanel, setRightPanel] = useState<RightPanel>(() => {
+    if (linkView.tab) return linkView.tab
     const saved = localStorage.getItem('lumbergh:rightPanel')
     if (
       saved === 'git' ||
@@ -153,7 +161,7 @@ export default function SessionDetail() {
     }
   }, [name])
   const [gitTabResetTrigger, setGitTabResetTrigger] = useState(0)
-  const [mobileTab, setMobileTab] = useState<MobileTab>('terminal')
+  const [mobileTab, setMobileTab] = useState<MobileTab>(() => linkView.tab ?? 'terminal')
   // Which pane the maximized view is showing. Only meaningful while focus is
   // 'panel'; it always resets to the panel on the way out of full screen.
   const [fullPane, setFullPane] = useState<'panel' | 'terminal'>('panel')
