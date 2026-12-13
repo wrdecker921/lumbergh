@@ -23,6 +23,15 @@ SHELL_TIMEOUT = 5
 
 _found: dict[str, str | None] = {}
 
+# Install folders outside HOME, searched after the per-user ones. A module constant so the
+# tests can empty it: on a machine with Homebrew (Bazzite) the real gh and npx live here.
+SYSTEM_DIRS: tuple[Path, ...] = (
+    Path("/usr/local/bin"),
+    Path("/usr/bin"),
+    Path("/home/linuxbrew/.linuxbrew/bin"),
+    Path("/snap/bin"),
+)
+
 
 def _usual_places(name: str) -> list[Path]:
     home = Path(os.environ.get("HOME") or Path.home())
@@ -31,10 +40,7 @@ def _usual_places(name: str) -> list[Path]:
         home / "anaconda3" / "bin",
         home / "miniforge3" / "bin",
         home / ".local" / "bin",
-        Path("/usr/local/bin"),
-        Path("/usr/bin"),
-        Path("/home/linuxbrew/.linuxbrew/bin"),
-        Path("/snap/bin"),
+        *SYSTEM_DIRS,
     ]
     nvm = sorted((home / ".nvm" / "versions" / "node").glob("*/bin"), reverse=True)
     return [d / name for d in dirs + nvm]

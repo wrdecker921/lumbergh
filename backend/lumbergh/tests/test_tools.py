@@ -10,6 +10,8 @@ from lumbergh import tools
 def _fresh(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    # Only the fake HOME's folders: the machine's own /usr/bin or Homebrew may hold a real gh.
+    monkeypatch.setattr(tools, "SYSTEM_DIRS", ())
     tools.reset()
     yield
     tools.reset()
