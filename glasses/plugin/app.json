@@ -9,16 +9,12 @@
   "description": "Shows a swipeable deck of your live Lumbergh AI coding sessions \u2014 one card per session, state and next line at a glance \u2014 and lets you dictate a reply into whichever one you're looking at.",
   "author": "Jim Vogel",
   "entrypoint": "index.html",
-  "supported_languages": [
-    "en"
-  ],
+  "supported_languages": ["en"],
   "permissions": [
     {
       "name": "network",
       "desc": "Reads the session board and sends dictated replies to your Lumbergh server.",
-      "whitelist": [
-        "https://desktop.tail1a4967.ts.net"
-      ]
+      "whitelist": ["https://billy-desktop.tailf7ffa0.ts.net:8444"]
     },
     {
       "name": "phone-microphone",
