@@ -933,3 +933,53 @@ def test_the_second_opinion_checks_the_claims_right_after_what_the_pr_does(clien
     line = typed[0]
     order = ["What this PR does", "Does it do what it says", "What the first reviewer found"]
     assert [line.index(s) for s in order] == sorted(line.index(s) for s in order)
+
+
+# -- a fork checkout: origin is upstream, the user's fork is another remote ------------------
+
+
+def _fork_checkout(tmp_path):
+    repo = tmp_path / "forked"
+    _git(tmp_path, "init", "-q", "-b", "main", str(repo))
+    _git(repo, "remote", "add", "origin", "https://github.com/upstream-owner/tool")
+    _git(repo, "remote", "add", "fork", "git@github.com:Me-Myself/tool.git")
+    return repo
+
+
+def _fake_gh_login(monkeypatch, login="me-myself"):
+    calls = []
+
+    def fake(_workdir, args, timeout=None):  # noqa: ARG001 - _gh_json's signature
+        calls.append(args)
+        if args == ["api", "user"]:
+            return {"login": login}
+        if args[:2] == ["api", "graphql"]:
+            return {"data": {"repository": {"open": {"nodes": []}, "merged": {"nodes": []}}}}
+        return [] if args[:2] == ["api", "user/teams"] else None
+
+    monkeypatch.setattr(review_prs, "_gh_json", fake)
+    monkeypatch.setattr(review_prs, "_me", [])
+    monkeypatch.setattr(review_prs, "_teams", [])
+    monkeypatch.setattr(review_prs, "_cache", {})
+    return calls
+
+
+def test_a_fork_checkout_lists_the_users_fork_not_upstream(tmp_path, monkeypatch):
+    repo = _fork_checkout(tmp_path)
+    calls = _fake_gh_login(monkeypatch)
+    review_prs.inbox(str(repo))
+    graphql = next(a for a in calls if a[:2] == ["api", "graphql"])
+    assert "owner=Me-Myself" in graphql
+    assert "name=tool" in graphql
+    assert review_prs._repo_args(str(repo)) == ["-R", "Me-Myself/tool"]
+    assert review_prs._your_fork(str(repo)) == ("fork", "Me-Myself", "tool")
+
+
+def test_with_no_remote_of_the_users_own_gh_picks_as_before(tmp_path, monkeypatch):
+    repo = _fork_checkout(tmp_path)
+    calls = _fake_gh_login(monkeypatch, login="someone-else")
+    review_prs.inbox(str(repo))
+    graphql = next(a for a in calls if a[:2] == ["api", "graphql"])
+    assert "owner={owner}" in graphql
+    assert "name={repo}" in graphql
+    assert review_prs._repo_args(str(repo)) == []

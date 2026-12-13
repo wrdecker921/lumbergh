@@ -137,6 +137,38 @@ def _my_teams(workdir: str) -> set[str]:
     return _teams[0]
 
 
+_GITHUB_URL = re.compile(r"github\.com[:/]+([^/\s]+)/([^/\s]+?)(?:\.git)?/?$")
+
+
+def _your_fork(workdir: str) -> tuple[str, str, str] | None:
+    """(remote, owner, name) of the checkout's GitHub remote that the signed-in account
+    owns, when there is one. A fork checkout often has ``origin`` pointing at upstream
+    and the user's fork under another name; gh's own default would then list upstream's
+    pull requests. None (keep gh's default) when no remote is the user's."""
+    try:
+        out = _git(workdir, "remote", "-v", timeout=10)
+    except review.ReviewError:
+        return None
+    remotes: list[tuple[str, str, str]] = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) < 3 or parts[2] != "(fetch)":
+            continue
+        m = _GITHUB_URL.search(parts[1])
+        if m:
+            remotes.append((parts[0], m.group(1), m.group(2)))
+    if not remotes:
+        return None
+    me = (_login(workdir) or "").lower()
+    return next((r for r in remotes if me and r[1].lower() == me), None)
+
+
+def _repo_args(workdir: str) -> list[str]:
+    """``-R owner/name`` for gh when the checkout has the user's fork, else nothing."""
+    fork = _your_fork(workdir)
+    return ["-R", f"{fork[1]}/{fork[2]}"] if fork else []
+
+
 GRAPHQL_TIMEOUT = 20
 
 
@@ -159,15 +191,16 @@ def inbox(workdir: str, refresh: bool = False) -> dict:
         return result
     from lumbergh import pr_triage
 
+    fork = _your_fork(workdir)
     raw = _gh_json(
         workdir,
         [
             "api",
             "graphql",
             "-F",
-            "owner={owner}",
+            f"owner={fork[1]}" if fork else "owner={owner}",
             "-F",
-            "name={repo}",
+            f"name={fork[2]}" if fork else "name={repo}",
             "-f",
             "query=" + pr_triage.QUERY,
         ],
@@ -203,7 +236,14 @@ def inbox(workdir: str, refresh: bool = False) -> dict:
 def _pr(workdir: str, number: int) -> dict:
     data = _gh_json(
         workdir,
-        ["pr", "view", str(number), "--json", FIELDS + ",state,statusCheckRollup,headRefOid"],
+        [
+            "pr",
+            "view",
+            str(number),
+            *_repo_args(workdir),
+            "--json",
+            FIELDS + ",state,statusCheckRollup,headRefOid",
+        ],
     )
     if not isinstance(data, dict) or data.get("state") != "OPEN":
         raise review.ReviewError(f"no open pull request #{number} found with gh")
@@ -240,11 +280,13 @@ def prune(owner: str) -> None:
 def prepare(workdir: str, number: int, owner: str) -> tuple[str, dict, str]:
     """Fetch PR ``number`` and make its throwaway checkout: (folder, pr, base_sha)."""
     pr = _pr(workdir, number)
-    _git(workdir, "fetch", "--quiet", "origin", f"pull/{number}/head", timeout=120)
+    fork = _your_fork(workdir)
+    remote = fork[0] if fork else "origin"
+    _git(workdir, "fetch", "--quiet", remote, f"pull/{number}/head", timeout=120)
     head = _git(workdir, "rev-parse", "FETCH_HEAD")
     base_name = str(pr.get("baseRefName") or "")
     base_sha = None
-    for ref in (f"origin/{base_name}", base_name):
+    for ref in (f"{remote}/{base_name}", base_name):
         try:
             base_sha = _git(workdir, "merge-base", ref, head)
             break
@@ -321,7 +363,9 @@ def head_now(workdir: str, number: int) -> str | None:
     hit = _heads.get(key)
     if hit and time.monotonic() - hit[0] < CACHE_SECONDS:
         return hit[1]
-    data = _gh_json(workdir, ["pr", "view", str(number), "--json", "headRefOid"])
+    data = _gh_json(
+        workdir, ["pr", "view", str(number), *_repo_args(workdir), "--json", "headRefOid"]
+    )
     head = (str(data.get("headRefOid") or "") or None) if isinstance(data, dict) else None
     _heads[key] = (time.monotonic(), head)
     return head
