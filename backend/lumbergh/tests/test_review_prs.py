@@ -987,3 +987,10 @@ def test_with_no_remote_of_the_users_own_gh_picks_as_before(tmp_path, monkeypatc
     assert "owner={owner}" in graphql
     assert "name={repo}" in graphql
     assert review_prs._repo_args(str(repo)) == []
+
+
+@pytest.mark.usefixtures("gh")
+def test_merged_prs_sit_below_every_open_section(client):
+    keys = [g["key"] for g in client.get("/api/sessions/s/prs").json()["groups"]]
+    assert keys[-1] == "merged"
+    assert keys.index("other") < keys.index("merged")

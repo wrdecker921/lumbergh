@@ -65,8 +65,9 @@ GROUPS = [
     ("needs", "Needs you"),
     ("author", "Waiting on others"),
     ("approved", "Approved, not merged"),
-    ("merged", f"Merged (last {MERGED_HOURS} hours)"),
     ("other", "Other open"),
+    # Nice to see, but below every open section: nothing left to do on these.
+    ("merged", f"Merged (last {MERGED_HOURS} hours)"),
 ]
 # Inside "Needs you": what pinned it there, most urgent first.
 _NEEDS_ORDER = ["back to you", "mentioned", "requested"]
