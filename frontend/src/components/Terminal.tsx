@@ -2,6 +2,7 @@ import { useRef, useEffect, useCallback, useState, memo } from 'react'
 import { Terminal as XTerm } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
+import { openTerminalLink } from '../utils/terminalLinks'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import '@xterm/xterm/css/xterm.css'
 import { useTerminalSocket } from '../hooks/useTerminalSocket'
@@ -551,6 +552,7 @@ export default memo(function Terminal({
       logLevel: debugEnabledRef.current ? 'debug' : 'info',
       // Required so we can set term.unicode.activeVersion below (Unicode11Addon's API)
       allowProposedApi: true,
+      linkHandler: { activate: (event, uri) => openTerminalLink(event, uri) },
       theme: {
         background: termBg,
         foreground: termFg,
@@ -729,6 +731,17 @@ export default memo(function Terminal({
     let clickStartX = 0
     let clickStartY = 0
     let isClick = false
+    // The replay runs on the click's pointerup, and the browser's mouseup for that
+    // same release follows it: a second release of the same click, which a link
+    // under the pointer answers by opening a second time. Only that one mouseup is
+    // swallowed. A flag left set would also stop the releases of drags that began
+    // outside the terminal (the pane splitter, the sidebar edge), whose
+    // document-level mouseup then never fires and the drag never ends.
+    let swallowNextMouseup = false
+    // Any new press, anywhere, means that mouseup is never coming.
+    const forgetSwallow = () => {
+      swallowNextMouseup = false
+    }
 
     // Freeze/thaw output around a drag-select so it survives Claude Code's live
     // redraws: while frozen, incoming output is buffered (see handleData) and
@@ -814,63 +827,75 @@ export default memo(function Terminal({
     const isMove = (t: string) => t === 'mousemove' || t === 'pointermove'
     const isUp = (t: string) => t === 'mouseup' || t === 'pointerup'
 
+    // The primary button: a click is replayed for tmux, a drag becomes a selection.
+    const onLeftButton = (e: MouseEvent | PointerEvent) => {
+      if (swallowNextMouseup && e.type === 'mouseup') {
+        swallowNextMouseup = false
+        e.stopImmediatePropagation()
+        return
+      }
+      if (isDown(e.type)) {
+        clickStartX = e.clientX
+        clickStartY = e.clientY
+        isClick = true
+      } else if (isMove(e.type) && isClick) {
+        const dx = e.clientX - clickStartX
+        const dy = e.clientY - clickStartY
+        // Crossed the drag threshold: this is a selection, not a click. Freeze
+        // output now so a spinner redraw can't wipe the in-progress selection.
+        if (dx * dx + dy * dy > 25) {
+          isClick = false
+          beginFreeze()
+        }
+      } else if (isUp(e.type) && isClick && onFileLinkRef.current) {
+        // A click on a file path Lumbergh linked opens it in the Files tab, and nothing
+        // else: not replayed, so the program in the terminal (Claude opening the file in
+        // its own view) never sees the press or the release.
+        isClick = false
+        fakeShift(e)
+        return
+      } else if (isUp(e.type) && isClick) {
+        // Plain click (no drag): replay it unmodified so tmux sees it (e.g.
+        // tab switching). No freeze was started, so there is nothing to thaw.
+        isClick = false
+        fakeShift(e)
+        bypass = true
+        const target = e.target as Element
+        target.dispatchEvent(
+          new MouseEvent('mousedown', {
+            bubbles: true,
+            cancelable: true,
+            clientX: clickStartX,
+            clientY: clickStartY,
+            button: 0,
+            buttons: 1,
+          })
+        )
+        target.dispatchEvent(
+          new MouseEvent('mouseup', {
+            bubbles: true,
+            cancelable: true,
+            clientX: e.clientX,
+            clientY: e.clientY,
+            button: 0,
+            buttons: 0,
+          })
+        )
+        bypass = false
+        swallowNextMouseup = e.type === 'pointerup'
+        e.stopImmediatePropagation()
+        return
+      }
+      // A drag's mouseup falls through to here: fakeShift so xterm finalizes
+      // the selection instead of reporting the click to tmux. Thaw + copy are
+      // handled by onWindowPointerUp.
+      fakeShift(e)
+    }
+
     const onMouseEvent = (e: MouseEvent | PointerEvent) => {
       if (isTouch || bypass) return
       if (e.button === 0) {
-        if (isDown(e.type)) {
-          clickStartX = e.clientX
-          clickStartY = e.clientY
-          isClick = true
-        } else if (isMove(e.type) && isClick) {
-          const dx = e.clientX - clickStartX
-          const dy = e.clientY - clickStartY
-          // Crossed the drag threshold: this is a selection, not a click. Freeze
-          // output now so a spinner redraw can't wipe the in-progress selection.
-          if (dx * dx + dy * dy > 25) {
-            isClick = false
-            beginFreeze()
-          }
-        } else if (isUp(e.type) && isClick && onFileLinkRef.current) {
-          // A click on a file path Lumbergh linked opens it in the Files tab, and nothing
-          // else: not replayed, so the program in the terminal (Claude opening the file in
-          // its own view) never sees the press or the release.
-          isClick = false
-          fakeShift(e)
-          return
-        } else if (isUp(e.type) && isClick) {
-          // Plain click (no drag): replay it unmodified so tmux sees it (e.g.
-          // tab switching). No freeze was started, so there is nothing to thaw.
-          isClick = false
-          fakeShift(e)
-          bypass = true
-          const target = e.target as Element
-          target.dispatchEvent(
-            new MouseEvent('mousedown', {
-              bubbles: true,
-              cancelable: true,
-              clientX: clickStartX,
-              clientY: clickStartY,
-              button: 0,
-              buttons: 1,
-            })
-          )
-          target.dispatchEvent(
-            new MouseEvent('mouseup', {
-              bubbles: true,
-              cancelable: true,
-              clientX: e.clientX,
-              clientY: e.clientY,
-              button: 0,
-              buttons: 0,
-            })
-          )
-          bypass = false
-          return
-        }
-        // A drag's mouseup falls through to here: fakeShift so xterm finalizes
-        // the selection instead of reporting the click to tmux. Thaw + copy are
-        // handled by onWindowPointerUp.
-        fakeShift(e)
+        onLeftButton(e)
       } else if (e.button === 1 || e.button === 2) {
         // Middle-click (1): prevent tmux from seeing it so only the browser's
         // native X11 PRIMARY paste fires (avoids double-paste on Linux).
@@ -987,6 +1012,7 @@ export default memo(function Terminal({
     if (!isTouch) {
       window.addEventListener('pointerup', onWindowPointerUp)
       window.addEventListener('mouseup', onWindowPointerUp)
+      window.addEventListener('pointerdown', forgetSwallow, true)
     }
 
     return () => {
@@ -1012,6 +1038,7 @@ export default memo(function Terminal({
       if (!isTouch) {
         window.removeEventListener('pointerup', onWindowPointerUp)
         window.removeEventListener('mouseup', onWindowPointerUp)
+        window.removeEventListener('pointerdown', forgetSwallow, true)
       }
       term.dispose()
       // xterm never says "leave" on dispose: a pointer resting on a link must not
