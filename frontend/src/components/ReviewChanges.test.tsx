@@ -88,6 +88,23 @@ describe('ReviewChangesButton', () => {
       expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/review/send'))).toBe(true)
     )
   })
+
+  it('says why a send was refused, outside the scrolling review', async () => {
+    const why = 'api is still waiting on your answer. Reply there, then send again.'
+    stub(READY)
+    const answer = globalThis.fetch
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) =>
+      String(url).endsWith('/send')
+        ? Promise.resolve({ ok: false, status: 409, json: async () => ({ detail: why }) })
+        : answer(url, init)
+    )
+    render(<ReviewChangesButton sessionName="api" />)
+    fireEvent.click(await screen.findByText('Review ready'))
+    fireEvent.click(await screen.findByTestId('review-send'))
+    const shown = await screen.findByRole('alert')
+    expect(shown.textContent).toBe(why)
+    expect(screen.getByTestId('review-panel').contains(shown)).toBe(false)
+  })
 })
 
 describe('ReviewChangesButton scope', () => {

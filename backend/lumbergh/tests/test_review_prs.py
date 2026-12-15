@@ -994,3 +994,42 @@ def test_merged_prs_sit_below_every_open_section(client):
     keys = [g["key"] for g in client.get("/api/sessions/s/prs").json()["groups"]]
     assert keys[-1] == "merged"
     assert keys.index("other") < keys.index("merged")
+
+
+@pytest.mark.usefixtures("gh")
+@pytest.mark.parametrize("fresh", [True, False])
+@pytest.mark.parametrize(
+    ("state", "said"),
+    [
+        ("blocked", "s is still waiting on your answer"),
+        ("working", "s is still working"),
+        ("error", "s is not idle (error)"),
+    ],
+)
+def test_a_refused_send_says_what_the_session_is_waiting_for(
+    client, monkeypatch, idle_session, fresh, state, said
+):
+    from lumbergh.idle_detector import SessionState
+
+    folder = _pr_review(client, monkeypatch)
+    typed = _typist(monkeypatch, idle_session)
+    monkeypatch.setattr(review_router.idle_monitor, "get_state", lambda _n: SessionState(state))
+    r = client.post(
+        "/api/review/folder/send", json={"path": folder, "session": "s", "fresh": fresh}
+    )
+    assert r.status_code == 409
+    assert said in r.json()["detail"]
+    assert typed == []
+    assert review.get(review.folder_key(folder)).state == "ready"  # can be sent again
+
+
+@pytest.mark.usefixtures("gh")
+def test_a_loop_still_sees_a_session_that_is_not_idle(client, monkeypatch, idle_session):
+    from lumbergh import review_loop
+    from lumbergh.idle_detector import SessionState
+
+    folder = _pr_review(client, monkeypatch)
+    _typist(monkeypatch, idle_session)
+    monkeypatch.setattr(review_router.idle_monitor, "get_state", lambda _n: SessionState.BLOCKED)
+    with pytest.raises(review_loop.NotIdleError):
+        review_router._loop_hand_back(review.folder_key(folder), "s", "fix what you confirm")

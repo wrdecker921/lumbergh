@@ -129,8 +129,9 @@ def _hand_back(key: str, session: str, prompt: str | None = None, fresh: bool = 
         raise HTTPException(
             status_code=409, detail=f"{session} has no Claude running to answer the review"
         )
-    if idle_monitor.get_state(session) is not SessionState.IDLE:
-        raise HTTPException(status_code=409, detail=BUSY)
+    state = idle_monitor.get_state(session)
+    if state is not SessionState.IDLE:
+        raise _NotIdle(session, state)
     if fresh:
         _start_fresh(session, job.pr_url or "")
     line = prompt or review.handback_prompt(job.path, pr=job.pr, folder=job.folder)
@@ -143,7 +144,21 @@ def _hand_back(key: str, session: str, prompt: str | None = None, fresh: bool = 
     return {"job": review.as_dict(job)}
 
 
-BUSY = "the session is busy; send it when idle"
+class _NotIdle(HTTPException):
+    """A send refused because the session is not idle, saying what it is waiting for."""
+
+    def __init__(self, session: str, state: SessionState):
+        if state is SessionState.BLOCKED:
+            # Often the last review's NEEDS FROM BILLY list, but a permission prompt too.
+            why = (
+                f"{session} is still waiting on your answer, to its last reply or to a prompt. "
+                "Reply there, or /clear it if you are done with that, then send again."
+            )
+        elif state is SessionState.WORKING:
+            why = f"{session} is still working. Send again when it finishes."
+        else:
+            why = f"{session} is not idle ({state.value}). Check its terminal, then send again."
+        super().__init__(status_code=409, detail=why)
 
 
 def _start_fresh(session: str, url: str) -> None:
@@ -165,9 +180,9 @@ def _start_fresh(session: str, url: str) -> None:
 def _loop_hand_back(key: str, session: str, prompt: str) -> None:
     try:
         _hand_back(key, session, prompt)
+    except _NotIdle as e:
+        raise review_loop.NotIdleError(str(e.detail)) from e
     except HTTPException as e:
-        if e.detail == BUSY:
-            raise review_loop.NotIdleError(BUSY) from e
         raise review_loop.LoopError(str(e.detail)) from e
 
 

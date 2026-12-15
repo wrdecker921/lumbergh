@@ -719,6 +719,7 @@ function ReviewPanel({
     writeFresh(on)
   }
   const act = async (what: 'send' | 'dismiss') => {
+    setProblem(null)
     const d = await actOn(
       target,
       what,
@@ -762,8 +763,17 @@ function ReviewPanel({
         <SessionAnswer job={job} />
         <ReviewFooterNotes job={job} />
         {job.path && <p className="mt-3 text-xs text-text-muted break-all">Saved: {job.path}</p>}
-        {problem && <p className="mt-2 text-xs text-danger">{problem}</p>}
       </div>
+      {/* Outside the scrolling review, so a refused Send is seen without scrolling. */}
+      {problem && (
+        <p
+          role="alert"
+          className="px-4 py-2 border-t border-border-default text-sm text-danger"
+          data-testid="review-problem"
+        >
+          {problem}
+        </p>
+      )}
       <ReviewFooter
         target={target}
         job={job}
