@@ -234,12 +234,8 @@ function PrList({
           data-testid={`prs-${g.key}`}
           className={g.key === 'needs' ? 'bg-control-bg/40 border-b border-border-default' : ''}
         >
-          <h3
-            className={`px-3 pt-3 pb-1 text-xs ${
-              g.key === 'needs' ? 'font-semibold text-text-primary' : 'text-text-tertiary'
-            }`}
-          >
-            {g.title} · {g.rows.length}
+          <h3 className="px-3 pt-5 pb-1.5 text-sm font-semibold text-text-primary">
+            {g.title} <span className="font-normal text-text-secondary">· {g.rows.length}</span>
           </h3>
           <ul>
             {g.rows.map((p) => (
