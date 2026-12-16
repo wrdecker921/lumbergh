@@ -25,6 +25,17 @@ for _var in ("TMUX", "TMUX_PANE"):  # set inside tmux, and it would win over TMU
     os.environ.pop(_var, None)
 
 
+def pytest_sessionstart():
+    """Keep the suite's private tmux server up when it has no sessions. By default tmux
+    shuts down with its last session, and a test that starts one while the previous test's
+    server is still going away fails with "server exited"."""
+    if shutil.which("tmux"):
+        subprocess.run(
+            ["tmux", "start-server", ";", "set-option", "-s", "exit-empty", "off"],
+            capture_output=True,
+        )
+
+
 def pytest_sessionfinish():
     """Stop the suite's private tmux server (by its own socket path) and drop the folder."""
     for sock in (_SUITE_DIR / "tmux").glob("tmux-*/*"):
