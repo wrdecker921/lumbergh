@@ -486,3 +486,16 @@ code while installing, which is how hijacked npm packages usually get in. It com
 repo, so every machine gets it, and it applies to the next `npm ci` or `npm install`. Only
 esbuild (and fsevents, on macOS) has such a script, and the build and tests pass without it.
 It does not stop bad code inside a package from running later, during a build or in the page.
+
+## Secret check before every push (added 2026-12-16)
+
+`.githooks/pre-push` scans the commits no remote has yet and stops the push if one contains
+something that looks like a password or key. It names the file and line, never the value. The
+scanner (betterleaks, at one pinned version) runs in a sandbox with no network that sees only
+this repo's git data. It does not read commit messages. Turn it on once per clone, and again
+when the file changes; this covers every branch and worktree of the clone:
+`install -m755 .githooks/pre-push "$(git rev-parse --git-common-dir)/hooks/pre-push"`
+
+With the hook on, a missing or different scanner stops the push too. A machine that only
+pulls, such as the work laptop, needs none of this. A fake value
+in a test can be allowed with a `betterleaks:allow` comment on its line.

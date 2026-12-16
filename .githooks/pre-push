@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Stop a push if any commit being pushed contains something that looks like a secret.
+# Turn on once per clone, and again when this file changes:
+#   install -m755 .githooks/pre-push "$(git rev-parse --git-common-dir)/hooks/pre-push"
+# A copy, not core.hooksPath=.githooks: that would skip the check on a branch without this
+# file, and run a stranger's version on theirs.
+# Known-safe test value: add a "betterleaks:allow" comment on that line.
+#
+# The scanner is not trusted: it runs only if it is the exact reviewed build, and inside
+# a sandbox with no network, no environment variables, no home folder and no working
+# files. It can only read this repo's git data.
+set -uo pipefail
+
+# betterleaks 1.10.1, linux x64. Change this only after reviewing a new version.
+PINNED=506082605cad984abd6ecf979a5f00fd6d701bc3ab2104a6029b1d068b3e320c
+
+stop() { echo "pre-push: $1 Push stopped." >&2; exit 1; }
+
+command -v bwrap >/dev/null || stop "bubblewrap (bwrap) is not installed, so the scanner cannot be sandboxed."
+scanner=$(command -v betterleaks) || stop "betterleaks is not installed, so the secret check cannot run."
+scanner=$(readlink -f "$scanner")
+[[ $(sha256sum < "$scanner" | cut -d' ' -f1) == "$PINNED" ]] ||
+  stop "betterleaks is not the reviewed build, so it was not run."
+gitdir=$(readlink -f "$(git rev-parse --git-common-dir)") || stop "cannot find the git data."
+
+sandbox=(bwrap --unshare-all --die-with-parent --new-session --clearenv
+  --setenv PATH /usr/bin --setenv HOME /tmp
+  --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64
+  --proc /proc --dev /dev --tmpfs /tmp
+  --ro-bind "$scanner" /scanner --ro-bind "$gitdir" /repo.git --chdir /tmp)
+
+while read -r _ local_sha _ _; do
+  [[ $local_sha =~ ^0+$ ]] && continue   # deleting a remote branch
+  # Only commits no remote has yet; history that is already pushed is not re-checked.
+  # -m: git shows nothing for a merge commit otherwise, and a conflict fix can add a secret.
+  if ! "${sandbox[@]}" /scanner git --no-banner --redact=100 --verbose \
+      --log-opts="-m $local_sha --not --remotes" /repo.git </dev/null; then
+    echo "pre-push: possible secret found, or the check failed (see above). Push stopped." >&2
+    echo "Take the secret out of the commit itself; a later commit that deletes it is not enough." >&2
+    exit 1
+  fi
+done
