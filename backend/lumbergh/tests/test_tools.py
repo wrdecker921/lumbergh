@@ -1,6 +1,8 @@
 """Finding gh / npx when Lumbergh runs in the background with a smaller PATH than a
 terminal (the laptop: gh in ~/miniconda3/bin, on PATH only after conda init in .bashrc)."""
 
+import shutil
+
 import pytest
 
 from lumbergh import tools
@@ -9,8 +11,12 @@ from lumbergh import tools
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("PATH", "/usr/bin:/bin")
-    # Only the fake HOME's folders: the machine's own /usr/bin or Homebrew may hold a real gh.
+    # Only the fake HOME's folders: the machine's own /usr/bin (Fedora) or Homebrew may hold
+    # a real gh or npx. bash is what find() asks, so it stays.
+    slim = tmp_path / "slim"
+    slim.mkdir()
+    (slim / "bash").symlink_to(shutil.which("bash"))
+    monkeypatch.setenv("PATH", str(slim))
     monkeypatch.setattr(tools, "SYSTEM_DIRS", ())
     tools.reset()
     yield

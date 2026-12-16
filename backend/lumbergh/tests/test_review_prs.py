@@ -5,6 +5,7 @@ GitHub is faked twice over: ``gh`` is stubbed, and "origin" is a local bare repo
 carries ``refs/pull/7/head`` the way GitHub does.
 """
 
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -680,7 +681,12 @@ def test_gh_outside_the_backends_path_is_found_where_conda_put_it(client, monkey
     )
     gh.chmod(0o755)
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("PATH", "/usr/bin:/bin")  # as a slim autostart PATH would be
+    # As a slim autostart PATH would be, without the machine's own gh (/usr/bin on Fedora).
+    slim = tmp_path / "slim"
+    slim.mkdir()
+    for name in ("bash", "git"):
+        (slim / name).symlink_to(shutil.which(name))
+    monkeypatch.setenv("PATH", str(slim))
     tools.reset()
     review_prs.reset()
     prs = client.get("/api/sessions/s/prs").json()
