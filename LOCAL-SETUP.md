@@ -431,3 +431,50 @@ when its prompt comes back or after a week, a recurring one after Claude Code's 
 limit, a loop wake-up a few minutes after it was due unless the loop schedules the next.
 A reboot still cancels everything. The record is cleared when a new Claude process
 starts (SessionStart startup/resume), not on /compact or /clear, which keep the process.
+
+## Fedora Workstation (prepared 2026-12-15, not in use yet)
+
+Only for a machine running Fedora Workstation. The templates in `local/fedora/` are not read
+or installed by the Bazzite or Windows/WSL setups, or by `lb-update`.
+
+Checked in Fedora 45 containers: install, build, user service, a tmux session
+seen, and `lb-update` end to end. Not checked: a real Fedora desktop, Claude sign-in,
+Tailscale, Zed.
+
+```bash
+# 1. Packages. nodejs24 installs node-24, npm-24 and npx-24, so add the plain names.
+sudo dnf install git tmux nodejs24 nodejs24-npm uv gh jq
+mkdir -p ~/.local/bin
+for b in node npm npx; do ln -s "/usr/bin/$b-24" ~/.local/bin/"$b"; done
+
+# 2. Sign-ins
+curl -fsSL https://claude.ai/install.sh | bash   # then run `claude` once to sign in
+gh auth login
+
+# 3. Code
+mkdir -p ~/repos && cd ~/repos
+git clone -b my-local-changes https://github.com/wrdecker921/lumbergh && cd lumbergh
+(cd frontend && npm ci && npm run build)
+(cd backend && uv sync)
+
+# 4. Helpers
+install -m755 local/lb-hook local/lb-read local/lb-send local/lb-spin ~/.local/bin/
+mkdir -p ~/.config/lumbergh ~/.config/systemd/user
+cp local/active-projects.example ~/.config/lumbergh/active-projects   # then edit
+
+# 5. Service
+install -m755 local/fedora/autostart.sh.example ~/.config/lumbergh/autostart.sh
+cp local/fedora/lumbergh.service.example ~/.config/systemd/user/lumbergh.service
+systemctl --user daemon-reload && systemctl --user enable --now lumbergh
+loginctl enable-linger "$USER"   # optional: start at boot, before login
+```
+
+Then add the `lb-hook` block above to each project. Update with
+`local/lb-update`: it sees the service and restarts Lumbergh inside it.
+
+**Keep `--host 127.0.0.1`.** Lumbergh listens on every network interface by default, with no
+password unless you set one, and Fedora Workstation's firewall allows incoming ports
+1025-65535. `tailscale serve` still works with it.
+
+Skip `ensure_services.sh` and the Windows Task Scheduler steps above, and
+`contrib/systemd` (a system-wide service for the PyPI version).
