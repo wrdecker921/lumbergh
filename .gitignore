@@ -31,8 +31,14 @@ npm-debug.log*
 
 # Environment
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+
+# Keys and certificates
+*.pem
+*.key
 
 # Build outputs
 build/
