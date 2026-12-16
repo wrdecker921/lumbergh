@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Starts Lumbergh from this checkout; run by lumbergh.service. Install as
+# ~/.config/lumbergh/autostart.sh (lb-update reads CHECKOUT from there).
+set -euo pipefail
+CHECKOUT="$HOME/repos/lumbergh"
+cd "$CHECKOUT/backend"
+exec uv run --no-sync lumbergh --host 127.0.0.1

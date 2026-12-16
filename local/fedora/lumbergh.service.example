@@ -1,0 +1,14 @@
+# systemd *user* service. Install as ~/.config/systemd/user/lumbergh.service
+[Unit]
+Description=Lumbergh dashboard on 127.0.0.1:8420
+
+[Service]
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/bin/bash %h/.config/lumbergh/autostart.sh
+Restart=always
+RestartSec=5
+# Restarting Lumbergh must not kill the tmux sessions it started.
+KillMode=process
+
+[Install]
+WantedBy=default.target
