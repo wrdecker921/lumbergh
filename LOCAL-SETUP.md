@@ -478,3 +478,11 @@ password unless you set one, and Fedora Workstation's firewall allows incoming p
 
 Skip `ensure_services.sh` and the Windows Task Scheduler steps above, and
 `contrib/systemd` (a system-wide service for the PyPI version).
+
+## npm install scripts are off (added 2026-12-16)
+
+`frontend/.npmrc` sets `ignore-scripts=true`: packages still install, but none may run its own
+code while installing, which is how hijacked npm packages usually get in. It comes with the
+repo, so every machine gets it, and it applies to the next `npm ci` or `npm install`. Only
+esbuild (and fsevents, on macOS) has such a script, and the build and tests pass without it.
+It does not stop bad code inside a package from running later, during a build or in the page.
