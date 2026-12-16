@@ -66,6 +66,33 @@ def test_concurrent_writes_do_not_lose_documents(tmp_path):
     assert sorted(row["who"] for row in db.all()) == [0, 1, 2, 3]
 
 
+def test_first_use_from_several_threads_shares_one_table(tmp_path, monkeypatch):
+    """Two Table objects for one table would each count document ids on their own."""
+
+    class SlowTable(db_utils._SerializedTable):
+        def __init__(self, *args, **kwargs):
+            time.sleep(0.05)  # every thread arrives while the first is still creating it
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(db_utils._SerializedTinyDB, "table_class", SlowTable)
+    db = db_utils._get_cached_db(tmp_path / "fresh.json")
+    ready = threading.Barrier(4)
+    tables = []
+
+    def first_use():
+        ready.wait()
+        tables.append(db.table("_default"))
+
+    threads = [threading.Thread(target=first_use) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert len(tables) == 4
+    assert len({id(t) for t in tables}) == 1
+
+
 def test_sustained_concurrent_inserts_all_land(tmp_path, request):
     """Doc ids are allocated before the write, so the lock has to span both.
 

@@ -147,6 +147,12 @@ class _SerializedTinyDB(TinyDB):
     table_class = _SerializedTable
     default_storage_class: type[JSONStorage] = _SerializedJSONStorage
 
+    def table(self, name: str, **kwargs) -> Table:
+        # TinyDB creates a table on first use with a plain check-then-set. Two threads in
+        # that gap would get a Table each, with separate id counters that later collide.
+        with self.storage.lock:  # type: ignore[attr-defined]
+            return super().table(name, **kwargs)
+
 
 def _get_cached_db(path: Path) -> TinyDB:
     """Return a process-wide cached TinyDB for ``path``, creating it once."""
