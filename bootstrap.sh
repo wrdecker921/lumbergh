@@ -30,10 +30,10 @@ for cmd in tmux git uv node; do
         echo "Missing: $cmd"
         case "$cmd" in
             tmux)
-                echo "  Install: sudo apt install tmux  (or: brew install tmux)"
+                echo "  Install: sudo apt install tmux  (or: sudo dnf install tmux, brew install tmux)"
                 ;;
             git)
-                echo "  Install: sudo apt install git  (or: brew install git)"
+                echo "  Install: sudo apt install git  (or: sudo dnf install git, brew install git)"
                 ;;
             uv)
                 echo "  Install: curl -LsSf https://astral.sh/uv/install.sh | sh"

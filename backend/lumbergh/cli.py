@@ -14,9 +14,11 @@ IS_WINDOWS = platform.system() == "Windows"
 
 REQUIRED_TOOLS = {
     TMUX_CMD: (
-        "uv tool install psmux" if IS_WINDOWS else "sudo apt install tmux  (or: brew install tmux)"
+        "uv tool install psmux"
+        if IS_WINDOWS
+        else "sudo apt install tmux  (or: sudo dnf install tmux, brew install tmux)"
     ),
-    "git": "sudo apt install git  (or: brew install git)",
+    "git": "sudo apt install git  (or: sudo dnf install git, brew install git)",
 }
 
 
