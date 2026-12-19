@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""lb-gripe-receive [--inbox DIR]: take one gripe as a tar on stdin and file it in the inbox.
+"""lb-gripe-receive [--inbox DIR] [--from laptop[-NAME]]: take one gripe as a tar on stdin and file it in the inbox.
 
 Runs on the desktop. It is the forced command of the laptop's gripe key in
 ~/.ssh/authorized_keys, so this script is all that key can run; Lumbergh's "local" gripe
@@ -14,8 +14,13 @@ It extracts into <inbox>/../.incoming and renames the folder into <inbox>/<id> o
 is all checked, so a gripe appears whole or not at all. A gripe that is already there is a
 success (the sender retried).
 
+--from says who is at the other end; it is part of the forced command, so the sender has no
+say in it. It is written over the gripe's own "host", and such a gripe counts towards
+MAX_PER_HOUR. Such a sender has a lock of its own and MAX_SECONDS for everything, so one that
+connects and then says nothing holds up neither the desktop's own gripes nor, for long, its own.
+
 It also refuses for now (exit 3, "busy: ...", the sender keeps it and tries later) while
-MAX_WAITING gripes have no ticket yet, or the disk has under MIN_FREE left: whoever holds
+MAX_WAITING gripes have no ticket yet (MAX_WAITING_LAPTOP of a laptop's), or the disk has under MIN_FREE left: whoever holds
 the key cannot fill the disk or keep the friction session busy forever. Only one receiver
 runs at a time (a lock taken before any input is read; a second one is "busy"), so many
 connections at once can neither dodge those caps nor hold many inputs in memory.
@@ -31,6 +36,7 @@ import os
 import time
 import re
 import shutil
+import signal
 import sys
 import tarfile
 import tempfile
@@ -42,9 +48,16 @@ MAX_IMAGES = 5
 MAX_JSON = 64 * 1024
 MAX_NOTE = 5000
 MAX_WAITING = 20
+MAX_WAITING_LAPTOP = 10  # counted apart, so that a laptop can never use up the desktop's own room
+MAX_PER_HOUR = 30
+MAX_SECONDS = 900
+# All a gripe may say; anything else in it is left behind.
+FIELDS = {"version": int, "id": str, "created_at": str, "lumbergh_commit": str, "page": str,
+          "note": str, "attachments": list}
 MIN_FREE = 2 * 1024 * 1024 * 1024
 ID = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{4}")
 IMAGE = re.compile(r"img-([1-5])\.(png|jpg|webp)")
+SENDER = re.compile(r"laptop(?:-[a-z0-9]{1,12})?")
 MAGIC = {
     "png": lambda b: b.startswith(b"\x89PNG\r\n\x1a\n"),
     "jpg": lambda b: b.startswith(b"\xff\xd8\xff"),
@@ -120,18 +133,48 @@ def check(data: bytes) -> tuple[str, dict[str, bytes]]:
     return gid, files
 
 
-def room(inbox: Path) -> None:
-    """Busy if too many gripes still wait for a ticket, or the disk is nearly full."""
+def sent_by_laptop(gripe: Path) -> bool:
+    try:
+        host = json.loads((gripe / "gripe.json").read_text()).get("host")
+    except (OSError, ValueError, AttributeError, RecursionError):
+        return False
+    return isinstance(host, str) and SENDER.fullmatch(host) is not None
+
+
+def room(inbox: Path, sender: str | None) -> None:
+    """Busy if too many gripes still wait for a ticket, or the disk is nearly full. Those of a
+    laptop and the desktop's own are counted apart."""
     tickets = inbox.parent / "tickets"
     waiting = sum(
         1
         for d in inbox.iterdir()
         if d.is_dir() and ID.fullmatch(d.name) and not (tickets / f"{d.name}.md").exists()
+        and sent_by_laptop(d) == bool(sender)
     )
-    if waiting >= MAX_WAITING:
+    if waiting >= (MAX_WAITING_LAPTOP if sender else MAX_WAITING):
         raise Busy(f"{waiting} gripes are still waiting for a ticket")
     if shutil.disk_usage(inbox).free < MIN_FREE:
         raise Busy("the desktop is low on disk space")
+
+
+def pace(inbox: Path) -> None:
+    """Busy if this many came in within the hour: nobody gripes that fast."""
+    hour_ago = time.time() - 3600
+    if sum(1 for d in inbox.iterdir() if d.is_dir() and d.stat().st_mtime > hour_ago) >= MAX_PER_HOUR:
+        raise Busy(f"{MAX_PER_HOUR} gripes came in within the hour")
+
+
+def mark(files: dict[str, bytes], sender: str) -> None:
+    """Say who sent it, whatever the gripe says of itself, and keep only what a gripe has."""
+    doc = json.loads(files["gripe.json"])
+    kept = {}
+    for key, kind in FIELDS.items():
+        value = doc.get(key)
+        if isinstance(value, kind):
+            if kind is str:  # half a character, say, would break the page that shows it
+                value = value.encode("utf-8", "replace").decode()
+            kept[key] = value[:300] if kind is str and key != "note" else value
+    files["gripe.json"] = (json.dumps({**kept, "host": sender}, indent=2) + "\n").encode()
 
 
 def _sweep(staging: Path) -> None:
@@ -144,12 +187,15 @@ def _sweep(staging: Path) -> None:
             continue
 
 
-def store(inbox: Path, gid: str, files: dict[str, bytes]) -> Path:
+def store(inbox: Path, gid: str, files: dict[str, bytes], sender: str | None = None) -> Path:
     inbox.mkdir(parents=True, exist_ok=True, mode=0o700)
     final = inbox / gid
     if final.exists():
         return final
-    room(inbox)
+    room(inbox, sender)
+    if sender:
+        pace(inbox)
+        mark(files, sender)
     staging = inbox.parent / ".incoming"
     staging.mkdir(exist_ok=True, mode=0o700)
     _sweep(staging)
@@ -172,14 +218,19 @@ def store(inbox: Path, gid: str, files: dict[str, bytes]) -> Path:
 
 
 def main(argv: list[str]) -> int:
-    inbox = Path.home() / "lb-inbox" / "gripes"
-    if len(argv) == 2 and argv[0] == "--inbox":
-        inbox = Path(argv[1]).expanduser()
-    elif argv:
-        print("usage: lb-gripe-receive [--inbox DIR] < gripe.tar", file=sys.stderr)
+    inbox, sender = Path.home() / "lb-inbox" / "gripes", None
+    given = dict(zip(argv[::2], argv[1::2]))
+    if len(argv) % 2 or not set(given) <= {"--inbox", "--from"} or not SENDER.fullmatch(given.get("--from", "laptop")):
+        print("usage: lb-gripe-receive [--inbox DIR] [--from laptop[-NAME]] < gripe.tar", file=sys.stderr)
         return 2
+    if "--inbox" in given:
+        inbox = Path(given["--inbox"]).expanduser()
+    sender = given.get("--from")
     inbox.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    lock = open(inbox.parent / ".receive.lock", "w")  # noqa: SIM115 - held until exit
+    if sender:
+        signal.alarm(MAX_SECONDS)  # the end of this process, whatever it is waiting for
+    # Held until exit.
+    lock = open(inbox.parent / (".receive-laptop.lock" if sender else ".receive.lock"), "w")  # noqa: SIM115
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
@@ -195,7 +246,7 @@ def main(argv: list[str]) -> int:
         print(f"refused: {e}", file=sys.stderr)
         return 1
     try:
-        store(inbox, gid, files)
+        store(inbox, gid, files, sender)
     except Busy as e:
         print(f"busy: {e}", file=sys.stderr)
         return 3

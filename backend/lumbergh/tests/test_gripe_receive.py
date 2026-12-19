@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tarfile
+import time
 from pathlib import Path
 
 import pytest
@@ -36,9 +37,9 @@ def _tar(entries):
     return buf.getvalue()
 
 
-def _run(data, inbox):
+def _run(data, inbox, *args):
     return subprocess.run(
-        [sys.executable, str(SCRIPT), "--inbox", str(inbox)],
+        [sys.executable, str(SCRIPT), "--inbox", str(inbox), *args],
         input=data,
         capture_output=True,
         timeout=30,
@@ -194,3 +195,93 @@ def test_only_one_receiver_at_a_time(inbox):
     assert r.returncode == 3
     assert b"busy" in r.stderr
     assert not inbox.exists() or not any(inbox.iterdir())
+
+
+def test_who_sent_it_is_said_by_the_forced_command_not_by_the_gripe(inbox):
+    good = _tar([(f"{GID}/gripe.json", _doc(host="desktop"))])
+    assert _run(good, inbox, "--from", "laptop-fedora").returncode == 0
+    doc = json.loads((inbox / GID / "gripe.json").read_text())
+    assert (doc["host"], doc["note"]) == ("laptop-fedora", "the button is too small")
+    for name in ("somewhere", "laptop-", "laptop-A B", "laptop-" + "x" * 13):
+        assert _run(good, inbox, "--from", name).returncode == 2
+    assert _run(good, inbox, "--from").returncode == 2
+
+
+def test_a_flood_from_the_laptop_is_told_to_wait(inbox):
+    tickets = inbox.parent / "tickets"
+    tickets.mkdir(parents=True)
+    for n in range(30):
+        gid = f"20261217-1200{n:02d}-ab12"
+        (inbox / gid).mkdir(parents=True)
+        (tickets / f"{gid}.md").write_text("# done\n")
+    r = _run(
+        _tar([("20261218-120000-ab12/gripe.json", _doc(id="20261218-120000-ab12"))]),
+        inbox,
+        "--from",
+        "laptop",
+    )
+    assert (r.returncode, b"within the hour" in r.stderr) == (3, True)
+    # His own, on the desktop, is not slowed down.
+    r = _run(_tar([("20261218-120001-ab12/gripe.json", _doc(id="20261218-120001-ab12"))]), inbox)
+    assert r.returncode == 0
+
+
+def test_only_what_a_gripe_has_is_kept_from_the_laptop(inbox):
+    """Extra fields could grow the file past what a later reader looks at."""
+    doc = _doc(x=[0] * 20_000, page="p" * 5000, host="desktop", created_at=5)
+    assert _run(_tar([(f"{GID}/gripe.json", doc)]), inbox, "--from", "laptop-wsl").returncode == 0
+    kept = json.loads((inbox / GID / "gripe.json").read_text())
+    assert set(kept) == {"version", "id", "note", "attachments", "page", "host"}
+    assert (len(kept["page"]), kept["host"]) == (300, "laptop-wsl")
+
+
+def test_a_laptop_that_connects_and_says_nothing_holds_up_nobody_here(inbox):
+    silent = subprocess.Popen(
+        [sys.executable, str(SCRIPT), "--inbox", str(inbox), "--from", "laptop"],
+        stdin=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        lock = inbox.parent / ".receive-laptop.lock"
+        for _ in range(100):
+            if lock.exists():
+                break
+            time.sleep(0.05)
+        good = _tar([(f"{GID}/gripe.json", _doc())])
+        for _ in range(100):  # its own next one waits for it
+            if _run(good, inbox, "--from", "laptop").returncode == 3:
+                break
+        else:
+            raise AssertionError("the silent one never held its lock")
+        assert _run(good, inbox).returncode == 0  # the desktop's own goes through
+    finally:
+        silent.kill()
+        silent.wait()
+
+
+def test_it_ends_by_itself(inbox, tmp_path):
+    text = SCRIPT.read_text()
+    assert "MAX_SECONDS = 900" in text
+    quick = tmp_path / "receive"
+    quick.write_text(text.replace("MAX_SECONDS = 900", "MAX_SECONDS = 1"))
+    with subprocess.Popen(
+        [sys.executable, str(quick), "--inbox", str(inbox), "--from", "laptop"],
+        stdin=subprocess.PIPE,
+    ) as p:
+        assert p.wait(timeout=10) != 0
+
+
+def test_a_laptop_cannot_use_up_the_desktops_own_room(inbox):
+    for n in range(10):
+        gid = f"20261217-1300{n:02d}-ab12"
+        data = _tar([(f"{gid}/gripe.json", _doc(id=gid))])
+        assert _run(data, inbox, "--from", "laptop").returncode == 0
+    good = _tar([(f"{GID}/gripe.json", _doc())])
+    assert _run(good, inbox, "--from", "laptop").returncode == 3
+    assert _run(good, inbox).returncode == 0
+
+
+def test_a_broken_character_does_not_travel_on(inbox):
+    doc = json.dumps({**json.loads(_doc()), "note": "x\ud800y"}).encode()
+    assert _run(_tar([(f"{GID}/gripe.json", doc)]), inbox, "--from", "laptop").returncode == 0
+    assert json.loads((inbox / GID / "gripe.json").read_text())["note"] == "x?y"

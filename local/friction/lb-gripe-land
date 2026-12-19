@@ -924,6 +924,9 @@ def why_held(st: dict, mark: dict | None) -> str | None:
     enough. Anything missing, or not exactly as expected, holds it."""
     if mark is None:
         return "its ticket is not marked good to go"
+    if st.get("from"):  # from another machine, over the network: a person looks first
+        return ("it can't be told who sent it" if st["from"] == "unknown" else "it came from the laptop"
+                ) + ", so it waits for your Launch"
     said = plain(mark.get("reason"))
     files = mark_files(mark)
     if mark.get("kind") == "feature":
@@ -1168,6 +1171,21 @@ def take_in_linear(gid: str, st: dict) -> None:
             st.pop(key, None)
 
 
+def sent_from(gid: str) -> str | None:
+    """"laptop" or "laptop-<name>" if the receiver marked it so (lb-gripe-receive --from), None
+    for the desktop's own, "unknown" if that can't be told: then it is not treated as his own."""
+    try:
+        doc = json.loads((INBOX / "gripes" / gid / "gripe.json").read_text())
+        host = doc.get("host")
+    except FileNotFoundError:
+        return None  # nothing was sent: why_held says so
+    except (OSError, ValueError, RecursionError, AttributeError):
+        return "unknown"
+    if not isinstance(host, str) or host in ("", "desktop"):
+        return None
+    return host if re.fullmatch(r"laptop(-[a-z0-9]{1,12})?", host) else "unknown"
+
+
 def one_gripe(gid: str, ticket: Path, st: dict, sync_only: bool, mark_shipped: bool) -> bool:
     """One gripe's pass: its record brought up to date, any asks acted on, a finished
     worker landed. True if the dev backend should restart."""
@@ -1179,6 +1197,8 @@ def one_gripe(gid: str, ticket: Path, st: dict, sync_only: bool, mark_shipped: b
     st["id"] = gid
     st["title"], st["size"] = ticket_title(gid)
     st["ticket"] = str(ticket)
+    if "from" not in st:
+        st["from"] = sent_from(gid)
     st.setdefault("status", "new")
     st.setdefault("created", time.time())
     if st["status"] == "dropped":  # records dropped before dropped_at existed

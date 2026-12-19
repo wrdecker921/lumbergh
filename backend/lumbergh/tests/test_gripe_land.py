@@ -2243,3 +2243,26 @@ def test_undo_takes_the_first_out_and_the_choice_with_it(world):
     r = record(world, A)
     assert "second" not in r
     assert (world["dev"] / "backend" / "lumbergh" / "app.py").read_text() == "x = 1\n"
+
+
+def test_one_from_the_laptop_says_so_and_waits_for_his_launch(world):
+    starts(world)
+    ticket(world, A)
+    mark(world, A)
+    doc = world["inbox"] / "gripes" / A / "gripe.json"
+    doc.write_text(json.dumps({**json.loads(doc.read_text() or "{}"), "host": "laptop-wsl"}))
+    land(world)
+    assert world["todos"].launched == []
+    assert record(world, A)["from"] == "laptop-wsl"
+    assert why(world, A) == "it came from the laptop, so it waits for your Launch"
+
+
+@pytest.mark.parametrize("text", ["not json", '{"host": "laptop <x>"}', '{"host": "elsewhere"}'])
+def test_one_whose_sender_cannot_be_told_is_not_taken_for_his_own(world, text):
+    starts(world)
+    ticket(world, A)
+    mark(world, A)
+    (world["inbox"] / "gripes" / A / "gripe.json").write_text(text)
+    land(world)
+    assert world["todos"].launched == []
+    assert "who sent it" in why(world, A)

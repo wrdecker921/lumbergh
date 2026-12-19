@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""lb-gripe-key add NAME [FILE|-] | remove NAME | show - on the desktop: who may hand in gripes.
+
+add      puts a laptop's PUBLIC key (from a file, or pasted: -) into ~/.ssh/authorized_keys so
+         that it can do one thing: hand one gripe to lb-gripe-receive. No shell, no other command,
+         no terminal, no forwarding, and only from Tailscale's addresses. NAME is yours to pick,
+         one per install (fedora, wsl): its gripes say "from laptop-NAME". The same NAME again
+         replaces that key. Then it prints the lines to paste on that laptop.
+remove   takes that one out again. Nothing else in the file is touched.
+show     lists them.
+
+It changes that one file and nothing else; whether the ssh server runs is up to you.
+"""
+
+import base64
+import getpass
+import os
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+MARK = "lb-gripe-laptop"
+NAME = re.compile(r"[a-z0-9]{1,12}")
+HOST_KEY = Path(os.environ.get("LB_HOST_KEY") or "/etc/ssh/ssh_host_ed25519_key.pub")
+TAILSCALE = "100.64.0.0/10,fd7a:115c:a1e0::/48"
+RECEIVER = Path(__file__).resolve().with_name("lb-gripe-receive")
+PUBLIC = re.compile(r"ssh-ed25519 ([A-Za-z0-9+/]{68})(?: [^\r\n]*)?")
+
+
+def keys_file() -> Path:
+    return Path(os.environ.get("LB_AUTHORIZED_KEYS") or Path.home() / ".ssh" / "authorized_keys")
+
+
+def line_for(name: str, text: str, allowed: str = TAILSCALE) -> str:
+    """The authorized_keys line for this public key, or ValueError."""
+    if "PRIVATE KEY" in text:
+        raise ValueError("that is the PRIVATE key. It stays on the laptop; paste the .pub file")
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    m = PUBLIC.fullmatch(lines[0]) if len(lines) == 1 else None
+    if not m:
+        raise ValueError("expected one line: ssh-ed25519 AAAA... (the .pub file)")
+    blob = base64.b64decode(m.group(1))
+    if blob[:19] != struct.pack(">I", 11) + b"ssh-ed25519" + struct.pack(">I", 32) or len(blob) != 51:
+        raise ValueError("that is not a whole ssh-ed25519 public key")
+    if re.search(r"[\s\"'\\$`]", str(RECEIVER)):
+        raise ValueError(f"cannot use a path like {RECEIVER}")
+    # restrict: no terminal, no forwarding of any kind, no ~/.ssh/rc, also whatever comes later.
+    command = f"/usr/bin/python3 -I {RECEIVER} --from laptop-{name}"
+    return f'from="{allowed}",restrict,command="{command}" ssh-ed25519 {m.group(1)} {MARK}-{name}'
+
+
+def read() -> list[str]:
+    try:
+        return keys_file().read_text().splitlines()
+    except FileNotFoundError:
+        return []
+
+
+def ours(line: str, name: str | None = None) -> bool:
+    mark = line.split(" ")[-1]
+    return mark == f"{MARK}-{name}" if name else mark.startswith(MARK)
+
+
+def write(lines: list[str]) -> None:
+    path = keys_file()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".lb-gripe-key-")
+    with os.fdopen(fd, "w") as f:
+        f.write("".join(ln + "\n" for ln in lines))
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+def paste_there() -> str:
+    """What the laptop needs to know, ready to paste: where this desktop is, and its host key,
+    so that it can never be fooled by another machine at that address."""
+    try:
+        address = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True,
+                                 timeout=10, check=True).stdout.split()[0]
+        host_key = " ".join(HOST_KEY.read_text().split()[:2])
+    except (OSError, subprocess.SubprocessError, IndexError):
+        return ("\nStill missing here: Tailscale up and the ssh server's own key (docs/laptop-gripes.md). "
+                "Then: lb-gripe-key show")
+    who = f"{getpass.getuser()}@{address}"
+    return f"""
+Paste this on the laptop:
+
+mkdir -p ~/.config/lumbergh
+echo '{{"mode": "ssh", "targets": ["{who}"]}}' > ~/.config/lumbergh/gripe.json
+echo '{address} {host_key}' > ~/.config/lumbergh/gripe_known_hosts"""
+
+
+def main(argv: list[str]) -> int:
+    what, *rest = argv or [""]
+    if what == "show" and not rest:
+        lines = [ln for ln in read() if ours(ln)]
+        print("\n".join(lines) or "there is no gripe key here")
+        if lines:
+            print(paste_there())
+        return 0
+    if what not in ("add", "remove") or not rest or not NAME.fullmatch(rest[0]) or len(rest) > (2 if what == "add" else 1):
+        print(__doc__, file=sys.stderr)
+        return 2
+    name = rest[0]
+    if what == "add":
+        source = rest[1] if len(rest) == 2 else "-"
+        if source == "-" and sys.stdin.isatty():
+            print("Paste the laptop's public key (one line), then Enter and Ctrl-D:", file=sys.stderr)
+        try:
+            new = line_for(name, sys.stdin.read(4096) if source == "-" else Path(source).expanduser().read_text())
+        except (ValueError, OSError) as e:
+            print(f"nothing changed: {e}", file=sys.stderr)
+            return 1
+        write([ln for ln in read() if not ours(ln, name)] + [new])
+        print(f"added to {keys_file()}:\n{new}\n{paste_there()}")
+        return 0
+    before = read()
+    kept = [ln for ln in before if not ours(ln, name)]
+    if kept == before:
+        print(f"there is no gripe key called {name} here")
+        return 1
+    write(kept)
+    print(f"removed {name} from {keys_file()}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
