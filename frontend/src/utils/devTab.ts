@@ -1,7 +1,8 @@
-/** Mark the browser tab of the Vite dev server so it can't be mistaken for prod's:
- * "DEV " in front of the title (kept there whenever anything changes the title) and
- * an orange-tinted favicon. Only called under import.meta.env.DEV; production
- * builds never include it, so prod's title and icon stay exactly as they are. */
+/** Mark the Vite dev server's page so it can't be mistaken for prod's: "DEV " in
+ * front of the title (kept there whenever anything changes the title), an
+ * orange-tinted favicon, and a `dev-ui` class on <html> that gives the page its own
+ * background greys (see index.css). Only called under import.meta.env.DEV; production
+ * builds never include it, so prod's title, icon and colours stay exactly as they are. */
 export const DEV_PREFIX = 'DEV '
 
 export function withDevPrefix(title: string): string {
@@ -9,6 +10,7 @@ export function withDevPrefix(title: string): string {
 }
 
 export function markDevTab(doc: Document = document): void {
+  doc.documentElement.classList.add('dev-ui')
   const apply = () => {
     const next = withDevPrefix(doc.title)
     if (doc.title !== next) doc.title = next

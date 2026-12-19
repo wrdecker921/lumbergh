@@ -127,6 +127,23 @@
   --shadow-high: 0 8px 32px rgba(0, 0, 0, 0.16);
 }
 
+/* ── Dev server only: warmer greys, so dev can't be mistaken for prod ──
+   markDevTab() adds .dev-ui; production builds never do. Backgrounds only. */
+:root.dark.dev-ui {
+  --bg-base: #1a1916;
+  --bg-surface: #282622;
+  --bg-elevated: #36332e;
+  --bg-sunken: #201e1b;
+  --terminal-bg: #1a1916;
+}
+:root.dev-ui:not(.dark) {
+  --bg-base: #e9e6df;
+  --bg-surface: #f6f4ef;
+  --bg-elevated: #dcd8cf;
+  --bg-sunken: #d8d4ca;
+  --terminal-bg: #e9e6df;
+}
+
 html,
 body,
 #root {

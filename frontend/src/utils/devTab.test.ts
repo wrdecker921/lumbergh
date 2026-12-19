@@ -20,3 +20,11 @@ describe('dev tab title', () => {
     expect(document.title).toBe('DEV api · Lumbergh')
   })
 })
+
+describe('dev greys', () => {
+  it('puts dev-ui on <html> and leaves the theme class alone', () => {
+    document.documentElement.className = 'dark'
+    markDevTab(document)
+    expect([...document.documentElement.classList]).toEqual(['dark', 'dev-ui'])
+  })
+})

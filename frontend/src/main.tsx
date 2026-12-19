@@ -7,7 +7,7 @@ import './index.css'
 import App from './App.tsx'
 import { markDevTab } from './utils/devTab'
 
-// Dev server only: "DEV " title prefix + tinted favicon (production builds drop this).
+// Dev server only: "DEV " title prefix, tinted favicon, own greys (production builds drop this).
 if (import.meta.env.DEV) markDevTab()
 
 // Ensure .dark class is on <html> before first paint (prevents flash)
