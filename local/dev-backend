@@ -18,6 +18,11 @@ DATA="${LUMBERGH_DEV_DATA:-$HOME/.local/state/lumbergh-dev-data}"
 PORT="${LUMBERGH_DEV_PORT:-8421}"
 API_SESSION=lumbergh-dev-api
 UI_SESSION=lumbergh-dev-ui
+# Who can open the dev page: every network, unless this machine's workstation.env says
+# otherwise (LUMBERGH_DEV_PAGE_HOST=127.0.0.1: this machine only).
+UI_HOST="$(sed -n 's/^LUMBERGH_DEV_PAGE_HOST=\([0-9a-zA-Z.:]*\).*/\1/p' \
+  "$PROD_DATA/workstation.env" 2>/dev/null | tail -n1 || true)"
+UI_HOST="${UI_HOST:-0.0.0.0}"
 # The dev servers run on their own tmux server (socket "lumbergh-dev"), so Lumbergh, which
 # watches the default tmux server, never lists or monitors them as sessions. Look at
 # them with: tmux -L lumbergh-dev attach -t lumbergh-dev-api   (or lumbergh-dev-ui)
@@ -31,7 +36,7 @@ up() { curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$PORT/api/sandbox"; }
 restart_ui() {  # $1 = backend port the dev UI should proxy to
   "${DTMUX[@]}" kill-session -t "=$UI_SESSION" 2>/dev/null || true
   "${DTMUX[@]}" new-session -d -s "$UI_SESSION" -c "$DEV_TREE/frontend" \
-    "LUMBERGH_DEV_API_PORT=$1 npx vite --host 0.0.0.0 --port 5173 --strictPort; exec bash"
+    "LUMBERGH_DEV_API_PORT=$1 npx vite --host $UI_HOST --port 5173 --strictPort; exec bash"
 }
 
 start_api() {
