@@ -11,20 +11,32 @@ type Result = { kind: 'sent' } | { kind: 'saved' } | { kind: 'error'; text: stri
 /** A small header button that sends a gripe about Lumbergh: text plus pictures. Shows
  * nothing on a machine without the gripe config. */
 export default function GripeButton({ iconSize = 14 }: { iconSize?: number }) {
-  const { enabled } = useGripes()
+  const { enabled, local, pending } = useGripes()
   const [open, setOpen] = useState(false)
   if (!enabled) return null
+  const waiting = local ? 0 : pending
+  const label = waiting
+    ? `Gripe about Lumbergh (${waiting} waiting to send)`
+    : 'Gripe about Lumbergh'
   return (
     <>
       <button
         onClick={() => setOpen(true)}
-        title="Gripe about Lumbergh"
-        aria-label="Gripe about Lumbergh"
+        title={label}
+        aria-label={label}
         data-testid="gripe-btn"
         data-track="gripe.megaphone"
-        className="w-8 h-8 rounded-[var(--radius-md)] bg-control-bg hover:bg-control-bg-hover flex items-center justify-center text-text-tertiary hover:text-text-primary transition-colors cursor-pointer"
+        className="relative w-8 h-8 rounded-[var(--radius-md)] bg-control-bg hover:bg-control-bg-hover flex items-center justify-center text-text-tertiary hover:text-text-primary transition-colors cursor-pointer"
       >
         <Megaphone size={iconSize} />
+        {waiting > 0 && (
+          <span
+            className="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-control-bg-hover text-text-secondary text-[10px] leading-4 text-center"
+            data-testid="gripe-waiting"
+          >
+            {waiting}
+          </span>
+        )}
       </button>
       {/* On document.body: a header with a backdrop blur would otherwise hold the
           full-screen form inside its own box. */}
@@ -33,7 +45,28 @@ export default function GripeButton({ iconSize = 14 }: { iconSize?: number }) {
   )
 }
 
+/** Off the desktop: where it goes, and how the ones before it are doing. */
+function AwayNotes() {
+  const { pending, refused } = useGripes()
+  return (
+    <div className="space-y-1 text-xs" data-testid="gripe-away">
+      <p className="text-text-primary">
+        Your words and pictures go to your desktop at home. Keep work screens out of pictures.
+      </p>
+      {pending > 0 && (
+        <p className="text-text-tertiary">
+          {pending} waiting to send. Tried again every 15 minutes.
+        </p>
+      )}
+      {refused && (
+        <p className="text-text-tertiary">The desktop turned one down lately: {refused}</p>
+      )}
+    </div>
+  )
+}
+
 function GripeForm({ onClose }: { onClose: () => void }) {
+  const { local, look } = useGripes()
   const [note, setNote] = useState('')
   const [files, setFiles] = useState<File[]>([])
   const [problem, setProblem] = useState<string | null>(null)
@@ -73,6 +106,7 @@ function GripeForm({ onClose }: { onClose: () => void }) {
       const d = await r.json().catch(() => ({}))
       if (!r.ok) setResult({ kind: 'error', text: d.detail ?? `HTTP ${r.status}` })
       else setResult({ kind: d.sent ? 'sent' : 'saved' })
+      look()
     } catch {
       setResult({ kind: 'error', text: 'Could not reach Lumbergh.' })
     } finally {
@@ -113,7 +147,7 @@ function GripeForm({ onClose }: { onClose: () => void }) {
         <p className="text-sm text-text-primary" data-testid="gripe-result">
           {result.kind === 'sent'
             ? 'Sent. It will turn into a ticket on the desktop.'
-            : "Saved. The desktop can't be reached right now; it will be sent when it can."}
+            : 'Waiting to send: it did not get through to the desktop yet. It is kept here and tried again every 15 minutes.'}
         </p>
       ) : (
         <div
@@ -124,6 +158,7 @@ function GripeForm({ onClose }: { onClose: () => void }) {
             add(e.dataTransfer.files)
           }}
         >
+          {!local && <AwayNotes />}
           <textarea
             value={note}
             onChange={(e) => setNote(e.target.value)}

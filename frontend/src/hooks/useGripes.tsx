@@ -23,8 +23,14 @@ interface Gripes {
   local: boolean
   /** How many wait for him: needs you, ready to try, needs a look. */
   count: number
+  /** Gripes still on this machine, to be sent when the desktop answers. */
+  pending: number
+  /** Why the desktop turned one down lately, if it did. */
+  refused: string | null
   open: boolean
   setOpen: (open: boolean) => void
+  /** Ask again, after sending one. */
+  look: () => void
   setCount: (count: number) => void
 }
 
@@ -33,8 +39,11 @@ const GripesContext = createContext<Gripes>({
   enabled: false,
   local: false,
   count: 0,
+  pending: 0,
+  refused: null,
   open: false,
   setOpen: nothing,
+  look: nothing,
   setCount: nothing,
 })
 
@@ -44,6 +53,8 @@ export function GripesProvider({ children }: { children: ReactNode }) {
   const [enabled, setEnabled] = useState(false)
   const [local, setLocal] = useState(false)
   const [count, setCount] = useState(0)
+  const [pending, setPending] = useState(0)
+  const [refused, setRefused] = useState<string | null>(null)
   const { search, key } = useLocation()
   // Links to the Gripes tab from when it was one: they open the panel, once per visit.
   const asked = new URLSearchParams(search).get('tab')?.toLowerCase() === 'gripes'
@@ -63,6 +74,8 @@ export function GripesProvider({ children }: { children: ReactNode }) {
           setEnabled(Boolean(d?.enabled))
           setLocal(Boolean(d?.local))
           setCount(typeof d?.needs === 'number' ? d.needs : 0)
+          setPending(typeof d?.pending === 'number' ? d.pending : 0)
+          setRefused(typeof d?.refused === 'string' ? d.refused : null)
           return true
         })
         .catch(() => false),
@@ -84,7 +97,8 @@ export function GripesProvider({ children }: { children: ReactNode }) {
   }, [look])
 
   useEffect(() => {
-    if (!local || open) return // the open panel keeps the count itself
+    // The open panel keeps the count itself; elsewhere only what waits can change.
+    if ((!local && pending === 0) || open) return
     const again = () => {
       if (document.visibilityState === 'visible') void look()
     }
@@ -94,11 +108,21 @@ export function GripesProvider({ children }: { children: ReactNode }) {
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', again)
     }
-  }, [local, open, look])
+  }, [local, open, look, pending])
 
   const value = useMemo(
-    () => ({ enabled, local, count, open: open && local, setOpen: setOpenState, setCount }),
-    [enabled, local, count, open]
+    () => ({
+      enabled,
+      local,
+      count,
+      pending,
+      refused,
+      open: open && local,
+      setOpen: setOpenState,
+      look: () => void look(),
+      setCount,
+    }),
+    [enabled, local, count, pending, refused, open, look]
   )
   return <GripesContext.Provider value={value}>{children}</GripesContext.Provider>
 }

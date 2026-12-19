@@ -251,6 +251,7 @@ function GripeItem({
         <span data-testid={`gripe-age-${g.id}`}>
           {kept ? `in dev ${waited(since(g), now)}` : waited(since(g), now)}
         </span>
+        {g.sender && <span data-testid={`gripe-from-${g.id}`}>from {g.sender}</span>}
         {g.status === 'ready_to_try' && g.how_to_check && (
           <span className="min-w-0 flex-1 truncate text-text-secondary" title={g.how_to_check}>
             {g.how_to_check}

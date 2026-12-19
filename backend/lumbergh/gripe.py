@@ -10,10 +10,12 @@ piped into ``local/lb-gripe-receive`` (the same checks both ways):
     is that receiver.
 Unsent gripes are retried with the next gripe, at start, and every RETRY_SECONDS. One the
 receiver refuses (exit 1: it got there, but failed a check) is moved to ``refused/`` with
-the reason, so it cannot hold up the ones behind it.
+the reason, so it cannot hold up the ones behind it. Sent over ssh, a gripe is deleted here as
+soon as the desktop says it has it.
 
-On only where the workstation switch says desktop (lumbergh.workstation) and
-``CONFIG_DIR/gripe.json`` exists; everything about gripes asks ``config()`` first. Only
+The desktop (lumbergh.workstation) with a ``CONFIG_DIR/gripe.json`` has the whole gripe system.
+Any other machine can at most send: only if its ``gripe.json`` names the desktop as target, and
+then it has the megaphone and nothing else. Everything about gripes asks ``config()`` first. Only
 what the user typed or picked is sent, plus the page, the Lumbergh commit and the time.
 """
 
@@ -23,6 +25,7 @@ import asyncio
 import io
 import json
 import logging
+import re
 import secrets
 import shutil
 import subprocess
@@ -43,8 +46,12 @@ MAX_IMAGES = 5
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_NOTE = 5000
 SEND_TIMEOUT = 60
+SLOWEST = 100_000  # bytes a second: pictures get that much longer to go through
 RETRY_SECONDS = 15 * 60
 SENT_KEEP_DAYS = 30
+REFUSED_SHOW_DAYS = 3
+# user@name or user@address, and nothing ssh could take for an option.
+_TARGET = re.compile(r"[a-z_][a-z0-9_-]*@[A-Za-z0-9][A-Za-z0-9.:-]*")
 _KINDS = {"png": b"\x89PNG\r\n\x1a\n", "jpg": b"\xff\xd8\xff"}
 
 _send_lock = threading.Lock()
@@ -72,28 +79,32 @@ def refused_dir() -> Path:
 
 
 def config() -> dict | None:
-    """This machine's gripe settings, or None: not the desktop, no file, or not usable.
-    None switches off the whole gripe system, its endpoints included."""
-    if not workstation.is_desktop():
-        return None
+    """This machine's gripe settings, or None: no file, or not usable here. None switches off
+    the whole gripe system, its endpoints included. Off the desktop only mode "ssh" counts:
+    sending, never a list, a worker or a choice (those all ask for mode "local")."""
     try:
         cfg = json.loads((CONFIG_DIR / "gripe.json").read_text())
     except (OSError, ValueError):
         return None
     if not isinstance(cfg, dict) or not isinstance(cfg.get("key", ""), str):
         return None
-    if cfg.get("mode") == "local" and isinstance(cfg.get("inbox"), str):
-        return cfg
+    if cfg.get("mode") == "local":
+        return cfg if workstation.is_desktop() and isinstance(cfg.get("inbox"), str) else None
     targets = cfg.get("targets", [cfg["target"]] if isinstance(cfg.get("target"), str) else [])
     if (
         cfg.get("mode") == "ssh"
         and isinstance(targets, list)
         and targets
-        and all(isinstance(t, str) and t for t in targets)
+        and all(isinstance(t, str) and _TARGET.fullmatch(t) for t in targets)
     ):
         return {**cfg, "targets": targets}
     logger.warning("gripe.json is not a usable gripe config; the gripe button stays off")
     return None
+
+
+def known_hosts() -> Path:
+    """Where the desktop's host key is pinned: written once, by hand, when it is set up."""
+    return CONFIG_DIR / "gripe_known_hosts"
 
 
 def image_kind(data: bytes) -> str | None:
@@ -181,12 +192,33 @@ def _commands(cfg: dict) -> list[list[str]]:
     return [
         [
             "ssh",
+            "-F",
+            "/dev/null",  # nothing from his own ssh settings: this line is all there is
+            "-T",
             "-i",
             key,
+            # This key and no other, never a question, and only the desktop it was set up with:
+            # its host key is pinned in a file of its own (LOCAL-SETUP.md).
+            "-o",
+            "IdentitiesOnly=yes",
             "-o",
             "BatchMode=yes",
             "-o",
+            "PreferredAuthentications=publickey",
+            "-o",
+            "StrictHostKeyChecking=yes",
+            "-o",
+            f"UserKnownHostsFile={known_hosts()}",
+            "-o",
+            "GlobalKnownHostsFile=/dev/null",
+            "-o",
+            "ClearAllForwardings=yes",
+            "-o",
             "ConnectTimeout=5",
+            "-o",
+            "ServerAliveInterval=5",
+            "-o",
+            "ServerAliveCountMax=3",
             # A shared connection's master would hold the output open past the send.
             "-o",
             "ControlMaster=no",
@@ -200,19 +232,32 @@ def _commands(cfg: dict) -> list[list[str]]:
 
 def _send(folder: Path, cfg: dict) -> tuple[str, str]:
     """("sent", ""), ("refused", why) when the receiver turned it down, or
-    ("unreachable", why) when no target could be reached."""
+    ("unreachable", why) when no target could be reached, ("slow", why) when one was reached
+    and it took too long or was busy."""
     data = _tar(folder)
-    why = "no target"
+    outcome, why = "unreachable", "no target"
     for cmd in _commands(cfg):
         try:
             r = subprocess.run(
-                cmd, input=data, capture_output=True, timeout=SEND_TIMEOUT, check=False
+                cmd,
+                input=data,
+                capture_output=True,
+                timeout=SEND_TIMEOUT + len(data) / SLOWEST,
+                check=False,
             )
+        except subprocess.TimeoutExpired:  # not "away": ssh itself gives up on that in seconds
+            logger.info("a gripe was not sent: it took too long")
+            outcome, why = "slow", "it took too long"
+            continue
         except (OSError, subprocess.SubprocessError) as e:
             why = str(e)
-            logger.info("gripe %s not sent via %s: %s", folder.name, cmd[-1], why)
+            logger.info("a gripe was not sent: %s", type(e).__name__)
             continue
-        if r.returncode == 0:
+        # Over ssh only the receiver's own word counts: the copy here is deleted on it.
+        if r.returncode == 0 and (
+            cfg["mode"] == "local"
+            or r.stdout.decode(errors="replace").strip() == f"stored {folder.name}"
+        ):
             return "sent", ""
         said = (r.stderr or r.stdout).decode(errors="replace").strip()
         why = said[:300]
@@ -220,16 +265,22 @@ def _send(folder: Path, cfg: dict) -> tuple[str, str]:
         refusal = next((ln for ln in said.splitlines() if ln.startswith("refused:")), None)
         if r.returncode == 1 and refusal:  # it got there: final answer
             why = refusal[:300]
-            logger.warning("gripe %s refused by the receiver: %s", folder.name, why)
+            logger.warning("a gripe was refused by the receiver")  # why is for the page
             return "refused", why
-        logger.info("gripe %s not sent via %s: %s", folder.name, cmd[-1], why)
-    return "unreachable", why
+        if r.returncode == 3 and "busy:" in said:  # it answers: the next one may get in
+            outcome = "slow"
+        logger.info("a gripe was not sent (exit %s)", r.returncode)
+    return outcome, why
 
 
 def _move(folder: Path, to: Path) -> None:
     to.mkdir(parents=True, exist_ok=True, mode=0o700)
     shutil.rmtree(to / folder.name, ignore_errors=True)
     folder.rename(to / folder.name)
+
+
+def _weight(folder: Path) -> tuple[int, str]:
+    return sum(f.stat().st_size for f in folder.iterdir()) // 100_000, folder.name
 
 
 def send_pending() -> dict[str, list[str]]:
@@ -241,29 +292,34 @@ def send_pending() -> dict[str, list[str]]:
         return done
     with _send_lock:
         reachable = True
-        for folder in sorted(p for p in outbox().iterdir() if p.is_dir()):
+        # Smallest first: a word of complaint does not wait behind ten megabytes of pictures.
+        for folder in sorted((p for p in outbox().iterdir() if p.is_dir()), key=_weight):
             # Once the other end can't be reached, don't wait out every timeout again
             # for each gripe behind it.
             outcome, why = _send(folder, cfg) if reachable else ("unreachable", "")
             if outcome == "sent":
-                _move(folder, sent_dir())
+                if cfg["mode"] == "local":
+                    _move(folder, sent_dir())
+                else:
+                    shutil.rmtree(folder, ignore_errors=True)  # the desktop has it
                 done["sent"].append(folder.name)
             elif outcome == "refused":
                 (folder / "refused.txt").write_text(why + "\n")
                 _move(folder, refused_dir())
                 done["refused"].append(folder.name)
             else:
-                reachable = False
+                reachable = outcome == "slow"  # a big one on a slow line must not hold up the rest
                 done["waiting"].append(folder.name)
-        _prune_sent()
+        _prune(sent_dir())
+        _prune(refused_dir())
     return done
 
 
-def _prune_sent() -> None:
-    if not sent_dir().is_dir():
+def _prune(where: Path) -> None:
+    if not where.is_dir():
         return
     cutoff = time.time() - SENT_KEEP_DAYS * 86400
-    for folder in sent_dir().iterdir():
+    for folder in where.iterdir():
         try:
             if folder.stat().st_mtime < cutoff:
                 shutil.rmtree(folder, ignore_errors=True)
@@ -280,6 +336,17 @@ def _look_for_usage() -> None:
     from lumbergh.routers.gripe import look
 
     look()
+
+
+def turned_down() -> str | None:
+    """Why the desktop refused a gripe in the last days, the latest one: a retry nobody was
+    looking at may have found out."""
+    cutoff = time.time() - REFUSED_SHOW_DAYS * 86400
+    said = list(refused_dir().glob("*/refused.txt")) if refused_dir().is_dir() else []
+    recent = [f for f in said if f.stat().st_mtime > cutoff]
+    if not recent:
+        return None
+    return max(recent, key=lambda f: f.stat().st_mtime).read_text().strip()[:300]
 
 
 async def retry_loop() -> None:

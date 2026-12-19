@@ -105,6 +105,7 @@ def test_any_other_machine_shows_nothing_and_refuses_every_gripe_call(
     assert client.get("/api/gripe").json() == {
         "enabled": False,
         "pending": 0,
+        "refused": None,
         "local": False,
         "needs": 0,
     }
@@ -116,3 +117,32 @@ def test_any_other_machine_shows_nothing_and_refuses_every_gripe_call(
     assert not (tmp_path / "gripes").exists()  # nothing saved, nothing to send later
     assert not (tmp_path / "lb-inbox" / "requests").exists()
     assert gripe.send_pending() == {"sent": [], "waiting": [], "refused": []}
+
+
+def _points_at_the_desktop(tmp_path):
+    (tmp_path / "gripe.json").write_text(
+        json.dumps({"mode": "ssh", "targets": ["me@100.64.0.1"], "host_label": "laptop"})
+    )
+
+
+@pytest.mark.parametrize("file", ["LUMBERGH_WORKSTATION=laptop\n", None], ids=["laptop", "no file"])
+def test_a_laptop_that_names_the_desktop_can_send_and_nothing_else(
+    machine, client, tmp_path, monkeypatch, file
+):
+    machine(file, config=False)
+    _points_at_the_desktop(tmp_path)
+    monkeypatch.setattr(gripe, "_send", lambda *_a: ("unreachable", "away"))
+    d = client.get("/api/gripe").json()
+    assert (d["enabled"], d["local"], d["needs"]) == (True, False, 0)
+    r = client.post("/api/gripe", data={"note": "too dark"})
+    assert (r.status_code, r.json()["sent"], r.json()["waiting"]) == (200, False, 1)
+    assert client.get("/api/gripe").json()["pending"] == 1
+    for method, path in _calls():
+        if path != "/api/gripe":
+            assert client.request(method, path).status_code == 404, (method, path)
+
+
+def test_a_laptop_with_the_desktops_own_config_still_has_nothing(machine, client):
+    """Copied over by mistake: no inbox is worked on there."""
+    machine("LUMBERGH_WORKSTATION=laptop\n", config=True)
+    assert client.get("/api/gripe").json()["enabled"] is False

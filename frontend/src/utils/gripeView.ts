@@ -19,6 +19,8 @@ export interface GripeRecord {
   second?: { merge: boolean; head: string } | null
   /** The version in dev (its commit). */
   version?: string | null
+  /** "laptop" or "laptop-<name>" when another machine sent it. */
+  sender?: string | null
   /** His Merge is being tested. */
   merging?: boolean
   /** He kept the first version over a second one: the branch that one is still on. */

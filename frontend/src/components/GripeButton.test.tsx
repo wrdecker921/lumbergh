@@ -14,7 +14,12 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function stub(enabled: boolean, answer: object = { id: 'x', sent: true, waiting: 0 }, ok = true) {
+function stub(
+  enabled: boolean,
+  answer: object = { id: 'x', sent: true, waiting: 0 },
+  ok = true,
+  status: object = {}
+) {
   const posts: FormData[] = []
   vi.stubGlobal('URL', { ...URL, createObjectURL: () => 'blob:x', revokeObjectURL: () => {} })
   vi.stubGlobal(
@@ -24,7 +29,7 @@ function stub(enabled: boolean, answer: object = { id: 'x', sent: true, waiting:
         posts.push(init.body as FormData)
         return { ok, status: ok ? 200 : 400, json: async () => answer }
       }
-      return { ok: true, json: async () => ({ enabled, pending: 0 }) }
+      return { ok: true, json: async () => ({ enabled, pending: 0, ...status }) }
     })
   )
   return posts
@@ -69,7 +74,7 @@ describe('GripeButton', () => {
     fireEvent.click(await screen.findByTestId('gripe-btn'))
     fireEvent.change(screen.getByTestId('gripe-note'), { target: { value: 'x' } })
     fireEvent.click(screen.getByTestId('gripe-send'))
-    expect((await screen.findByTestId('gripe-result')).textContent).toMatch(/^Saved/)
+    expect((await screen.findByTestId('gripe-result')).textContent).toMatch(/^Waiting to send/)
 
     cleanup()
     stub(true, { detail: 'picture 1 is not a PNG, JPEG or WebP image' }, false)
@@ -151,5 +156,31 @@ describe('pickImages', () => {
     const r = pickImages(five, [png('6.png')])
     expect(r.files).toHaveLength(5)
     expect(r.problem).toMatch(/At most 5/)
+  })
+
+  it('on the laptop says where it goes, what waits, and what was turned down', async () => {
+    stub(true, { id: 'x', sent: false, waiting: 2 }, true, {
+      local: false,
+      pending: 2,
+      refused: 'refused: the gripe is too big',
+    })
+    render(<GripeButton />)
+    expect((await screen.findByTestId('gripe-waiting')).textContent).toBe('2')
+    fireEvent.click(screen.getByTestId('gripe-btn'))
+    const notes = screen.getByTestId('gripe-away').textContent
+    expect(notes).toContain('Keep work screens out of pictures.')
+    expect(notes).toContain('2 waiting to send')
+    expect(notes).toContain('the gripe is too big')
+    fireEvent.change(screen.getByTestId('gripe-note'), { target: { value: 'x' } })
+    fireEvent.click(screen.getByTestId('gripe-send'))
+    expect((await screen.findByTestId('gripe-result')).textContent).toMatch(/^Waiting to send/)
+  })
+
+  it('says none of that on the desktop', async () => {
+    stub(true, undefined, true, { local: true, pending: 1 })
+    render(<GripeButton />)
+    fireEvent.click(await screen.findByTestId('gripe-btn'))
+    expect(screen.queryByTestId('gripe-away')).toBeNull()
+    expect(screen.queryByTestId('gripe-waiting')).toBeNull()
   })
 })

@@ -31,7 +31,9 @@ def gripe_status():
     cfg = gripe.config()
     return {
         "enabled": cfg is not None,
+        # Still here, to be sent when the desktop answers; and why one was turned down lately.
         "pending": gripe.pending() if cfg else 0,
+        "refused": gripe.turned_down() if cfg and cfg["mode"] == "ssh" else None,
         # The gripe flow runs here (gripes are filed on this machine): the Gripes view.
         "local": bool(cfg and cfg.get("mode") == "local"),
         # How many wait for Billy: the number on the header's Gripes button. In the one answer
@@ -103,6 +105,7 @@ _RECORD_FIELDS = (
     "shipped_at",
 )
 _TICKET_MAX = 20_000
+_SENDER = re.compile(r"laptop(?:-[a-z0-9]{1,12})?")  # the receiver's word for another machine
 _IMAGE_NAME = re.compile(r"img-[0-9]{1,2}\.(png|jpg|webp)")
 _MEDIA = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
 _CHOICES = ("undo", "keep", "keep_first", "unkeep", "drop", "merge")
@@ -157,6 +160,8 @@ def _rows(inbox: Path) -> list[dict]:
         if isinstance(record, dict):
             row = {k: record.get(k) for k in _RECORD_FIELDS}
             row["in_dev"] = bool(record.get("merges"))
+            sender = str(record.get("from") or "")
+            row["sender"] = sender if _SENDER.fullmatch(sender) else None
             row["second"] = _second(record.get("second"))
             row["version"] = record.get("landed_head")  # what is in dev, for his Keep
             row["merging"] = (inbox / "requests" / f"{path.stem}.merge").exists()

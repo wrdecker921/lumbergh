@@ -73,6 +73,7 @@ def test_no_config_means_no_button(client, data_dir):
     assert client.get("/api/gripe").json() == {
         "enabled": False,
         "pending": 0,
+        "refused": None,
         "local": False,
         "needs": 0,
     }
@@ -103,6 +104,7 @@ def test_a_local_gripe_lands_in_the_inbox_with_its_pictures(client, local, data_
     assert client.get("/api/gripe").json() == {
         "enabled": True,
         "pending": 0,
+        "refused": None,
         "local": True,
         "needs": 0,
     }
@@ -134,6 +136,17 @@ def test_over_ssh_it_uses_the_key_and_short_timeouts(client, fake_ssh):
     assert args[args.index("-i") + 1].endswith("/.ssh/lb_gripe_ed25519")
     assert "BatchMode=yes" in args
     assert "ConnectTimeout=5" in args
+    # Only to the desktop it was set up with, with this key, and with nothing else going along.
+    assert "StrictHostKeyChecking=yes" in args
+    assert any(
+        a.startswith("UserKnownHostsFile=") and a.endswith("gripe_known_hosts") for a in args
+    )
+    assert args[args.index("-F") + 1] == "/dev/null"
+    assert {
+        "IdentitiesOnly=yes",
+        "ClearAllForwardings=yes",
+        "GlobalKnownHostsFile=/dev/null",
+    } <= set(args)
     assert args[-1] == "me@desktop"
     assert (fake_ssh["inbox"] / r.json()["id"] / "gripe.json").is_file()
 
@@ -153,6 +166,69 @@ def test_when_the_desktop_is_away_the_gripe_waits_and_is_sent_later(client, fake
     assert sorted(done["sent"]) == sorted([first["id"], second["id"]])
     assert done["waiting"] == []
     assert sorted(p.name for p in fake_ssh["inbox"].iterdir()) == sorted(done["sent"])
+
+
+def test_sent_over_ssh_it_is_gone_from_here_only_once_the_desktop_has_it(
+    client, fake_ssh, data_dir
+):
+    body = _post(client, images=[PNG]).json()
+    assert body["sent"] is True
+    assert (fake_ssh["inbox"] / body["id"] / "img-1.png").is_file()
+    left = [p for p in (data_dir / "gripes").rglob("*") if p.is_file()]
+    assert left == []
+    # Something that answers and is not our receiver (a shell, another machine's) got nothing.
+    ssh = Path(fake_ssh["log"]).parent / "bin" / "ssh"
+    ssh.write_text("#!/bin/sh\ncat >/dev/null\necho welcome\nexit 0\n")
+    body = _post(client).json()
+    assert (body["sent"], gripe.pending()) == (False, 1)
+
+
+@pytest.mark.usefixtures("fake_ssh")
+def test_a_big_one_on_a_slow_line_does_not_hold_up_the_rest(client, monkeypatch):
+    real, limits = subprocess.run, []
+
+    def slow_for_pictures(cmd, **kw):
+        if cmd[0] == "ssh":
+            limits.append(kw["timeout"])
+            if len(kw["input"]) > 100_000:
+                raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+        return real(cmd, **kw)
+
+    monkeypatch.setattr(gripe.subprocess, "run", slow_for_pictures)
+    assert _post(client, images=[PNG + b"\0" * 5_000_000]).json()["sent"] is False
+    assert limits[0] > 100  # it was given longer, for its size
+    body = _post(client, note="a small one").json()
+    assert (body["sent"], body["waiting"]) == (True, 1)
+
+
+def test_small_ones_go_first(client, fake_ssh):
+    fake_ssh["down"].touch()
+    big = _post(client, images=[PNG + b"\0" * 500_000]).json()["id"]
+    small = _post(client, note="a small one").json()["id"]
+    fake_ssh["down"].unlink()
+    assert gripe.send_pending()["sent"] == [small, big]
+
+
+def test_no_log_line_says_what_a_gripe_holds(client, fake_ssh, caplog):
+    caplog.set_level("DEBUG", logger="lumbergh")
+    _receiver_says(fake_ssh, 1, "refused: img-1.png is not a png image")
+    _post(client, note="hunter2 on the page", images=[PNG])
+    fake_ssh["down"].touch()
+    _post(client, note="hunter2 again")
+    said = caplog.text
+    assert "refused by the receiver" in said
+    for word in ("hunter2", "img-1", "png image"):
+        assert word not in said
+
+
+def test_one_turned_down_by_a_retry_is_told_on_the_form(client, fake_ssh):
+    fake_ssh["down"].touch()
+    _post(client)
+    _receiver_says(fake_ssh, 1, "refused: the gripe is too big")
+    gripe.send_pending()
+    d = client.get("/api/gripe").json()
+    assert (d["pending"], d["refused"]) == (0, "refused: the gripe is too big")
+    assert gripe.send_pending() == {"sent": [], "waiting": [], "refused": []}  # not tried again
 
 
 def test_a_second_target_is_tried_when_the_first_fails(client, data_dir, fake_ssh):
@@ -184,10 +260,20 @@ def test_the_receiver_refusing_counts_as_not_sent(client, data_dir, tmp_path, mo
         {"mode": "ssh", "targets": "me@desktop"},
         {"mode": "ssh", "targets": [""]},
         {"mode": "ssh", "target": "me@desktop", "key": 5},
+        {"mode": "ssh", "target": "-oProxyCommand=x@desktop"},
+        {"mode": "ssh", "target": "me@desktop -oX"},
         {"mode": "carrier-pigeon"},
         ["mode", "local"],
     ],
-    ids=["targets-string", "empty-target", "key-not-text", "unknown-mode", "not-an-object"],
+    ids=[
+        "targets-string",
+        "empty-target",
+        "key-not-text",
+        "an-option",
+        "two-words",
+        "unknown-mode",
+        "not-an-object",
+    ],
 )
 def test_a_malformed_config_turns_the_button_off(client, data_dir, cfg):
     (data_dir / "gripe.json").write_text(json.dumps(cfg))
@@ -572,6 +658,16 @@ def test_the_list_says_a_merge_is_under_way(client, local):
     assert client.get("/api/gripe/list").json()["gripes"][0]["merging"] is False
     client.post(f"/api/gripe/{GID}/merge", json={"head": "y"})
     assert client.get("/api/gripe/list").json()["gripes"][0]["merging"] is True
+
+
+def test_a_row_says_when_it_came_from_the_laptop(client, local):
+    inbox = _gripe(local)
+    (inbox / ".state").mkdir(exist_ok=True)
+    for said, shown in (("laptop-wsl", "laptop-wsl"), ("laptop <b>", None), (None, None)):
+        (inbox / ".state" / f"{GID}.json").write_text(
+            json.dumps({"id": GID, "status": "new", "from": said})
+        )
+        assert client.get("/api/gripe/list").json()["gripes"][0]["sender"] == shown
 
 
 def test_a_second_version_he_left_out_is_named_by_its_branch(client, local):
