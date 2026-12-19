@@ -25,6 +25,7 @@ import OverseerCard from '../components/OverseerCard'
 import BillHeroCard from '../components/BillHeroCard'
 import CreateSessionModal from '../components/CreateSessionModal'
 import SettingsModal from '../components/SettingsModal'
+import GripeButton from '../components/GripeButton'
 import ReapPanel from '../components/ReapPanel'
 import WorktreePanel from '../components/WorktreePanel'
 import type { BabysitEntry } from '../utils/babysit'
@@ -887,6 +888,7 @@ export default function Dashboard() {
           >
             <FolderGit2 size={20} />
           </button>
+          <GripeButton iconSize={20} />
           <button
             onClick={() => setShowSettingsModal(true)}
             title="Settings"

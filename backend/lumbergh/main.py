@@ -48,6 +48,7 @@ from lumbergh.routers import bill as bill_router
 from lumbergh.routers import comms as comms_router
 from lumbergh.routers import editor as editor_router
 from lumbergh.routers import glasses as glasses_router
+from lumbergh.routers import gripe as gripe_router
 from lumbergh.routers import review as review_router
 from lumbergh.routers import worktrees as worktrees_router
 
@@ -106,10 +107,12 @@ async def lifespan(app: FastAPI):  # noqa: ARG001 - required by FastAPI
     idle_monitor.start()
     diff_cache.start()
 
+    from lumbergh import gripe
     from lumbergh.backup_scheduler import backup_scheduler
     from lumbergh.routers.settings import get_settings
     from lumbergh.tunnel import cloud_tunnel
 
+    _gripe_task = asyncio.create_task(gripe.retry_loop())
     _heartbeat_task = None
     if not DEV_SANDBOX:
         backup_scheduler.start()
@@ -128,6 +131,7 @@ async def lifespan(app: FastAPI):  # noqa: ARG001 - required by FastAPI
 
     if _heartbeat_task:
         _heartbeat_task.cancel()
+    _gripe_task.cancel()
     _stall_beat.cancel()
 
     # Stop background services
@@ -188,6 +192,7 @@ app.include_router(glasses_router.router)
 app.include_router(comms_router.router)
 app.include_router(editor_router.router)
 app.include_router(review_router.router)
+app.include_router(gripe_router.router)
 
 # Project root (parent of backend/)
 PROJECT_ROOT = Path(__file__).parent.parent.parent

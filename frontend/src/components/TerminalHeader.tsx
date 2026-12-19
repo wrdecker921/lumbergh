@@ -19,6 +19,7 @@ import Button from './ui/Button'
 import SessionNavigatorDots from './SessionNavigatorDots'
 import { SHOWN_CONTROLS } from '../utils/uiTrim'
 import RestartClaudeButton from './RestartClaudeButton'
+import GripeButton from './GripeButton'
 
 interface Props {
   sessionName: string
@@ -205,6 +206,7 @@ function QuickActions({
           {view === 'term' ? <MessageSquare size={14} /> : <SquareTerminal size={14} />}
         </button>
       )}
+      <GripeButton />
       {!isTouchDevice && (
         <button
           onClick={popOut}
