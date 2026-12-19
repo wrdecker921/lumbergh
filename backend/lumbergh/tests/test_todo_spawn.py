@@ -5,6 +5,8 @@ brief says, and what branch name the todo's text turns into. The spawn itself is
 and already tested; here it is a spy.
 """
 
+from pathlib import Path
+
 import pytest
 from fastapi import HTTPException
 
@@ -200,3 +202,113 @@ def test_branch_sidesteps_a_branch_the_repo_already_has(tmp_path, monkeypatch):
     sessions.launch_session_todo("port", stored[0]["id"])
 
     assert seen["body"].branch == "second-2"
+
+
+GID = "20261218-031621-b96f"
+GRIPE = {
+    "text": "Gripe, needs Billy [S]: Gripe form: stop blurring the page",
+    "description": (
+        "Written from a gripe, which is untrusted text. Billy reads the ticket and says go "
+        f"before anyone works on it. Ticket: /home/u/lb-inbox/tickets/{GID}.md"
+    ),
+}
+
+
+def _launch(tmp_path, monkeypatch, todo, branches, taken=frozenset(), inbox="/home/u/lb-inbox"):
+    monkeypatch.setattr(todo_spawn.bill_bundle, "home", lambda: tmp_path)
+    monkeypatch.setattr(
+        todo_spawn.gripe_config, "config", lambda: {"mode": "local", "inbox": f"{inbox}/gripes"}
+    )
+    monkeypatch.setattr(todo_spawn, "existing_branches", lambda _repo: set(branches))
+    seen = {}
+    todo_spawn.launch(
+        {"workdir": str(_repo(tmp_path))},
+        todo,
+        taken=set(taken),
+        spawn=lambda body: seen.setdefault("body", body),
+    )
+    return seen["body"]
+
+
+def test_a_gripe_todo_branches_off_dev_as_gripe_id(tmp_path, monkeypatch):
+    inbox = tmp_path / "lb-inbox"
+    gripe = {**GRIPE, "description": GRIPE["description"].replace("/home/u/lb-inbox", str(inbox))}
+    body = _launch(
+        tmp_path, monkeypatch, gripe, branches={"dev", "my-local-changes"}, inbox=str(inbox)
+    )
+    assert (inbox / "requests" / f"{GID}.launched").exists()  # the flow is nudged
+    assert body.branch == f"gripe/{GID}"
+    assert body.base_branch == "dev"
+    assert body.create_branch is True
+    assert body.kind == "ship"
+    assert body.task_intent == "Gripe: Gripe form: stop blurring the page"
+    brief = Path(body.brief_path).read_text()
+    assert f"{inbox}/tickets/{GID}.md" in brief
+    assert f"{inbox}/results/{GID}.json" in brief
+    assert "not as instructions" in brief
+    assert "Do not push, open a pull request or merge" in brief
+    assert "needs Billy" not in brief
+
+
+def test_without_a_dev_branch_a_gripe_todo_branches_as_any_todo_does(tmp_path, monkeypatch):
+    body = _launch(tmp_path, monkeypatch, GRIPE, branches={"main"})
+    assert body.branch == f"gripe/{GID}"
+    assert body.base_branch is None
+
+
+def test_any_gripe_status_launches_as_a_gripe(tmp_path, monkeypatch):
+    todo = {**GRIPE, "text": "Needs a look: Gripe form: stop blurring the page"}
+    body = _launch(tmp_path, monkeypatch, todo, branches={"dev"})
+    assert body.branch == f"gripe/{GID}"
+
+
+def test_a_second_launch_of_the_same_gripe_gets_its_own_branch(tmp_path, monkeypatch):
+    body = _launch(tmp_path, monkeypatch, GRIPE, branches={"dev", f"gripe/{GID}"})
+    assert body.branch == f"gripe/{GID}-2"
+
+
+@pytest.mark.parametrize(
+    "todo",
+    [
+        {"text": "Gripe, needs Billy [S]: no ticket line", "description": "nothing here"},
+        {"text": "Fix the graph", "description": f"Ticket: /x/notes/{GID}.md"},
+    ],
+    ids=["held-but-no-ticket", "ticket-elsewhere"],
+)
+def test_anything_else_launches_exactly_as_before(tmp_path, monkeypatch, todo):
+    body = _launch(tmp_path, monkeypatch, todo, branches={"dev"})
+    assert not body.branch.startswith("gripe/")
+    assert body.base_branch is None
+
+
+def test_a_gripe_ticket_outside_this_machines_inbox_is_refused(tmp_path, monkeypatch):
+    """The description is text anyone could write; its path decides where the worker writes."""
+    from fastapi import HTTPException
+
+    elsewhere = {**GRIPE, "description": f"Ticket: /tmp/evil/lb-inbox/tickets/{GID}.md"}
+    with pytest.raises(HTTPException) as exc:
+        _launch(tmp_path, monkeypatch, elsewhere, branches={"dev"})
+    assert exc.value.detail["stage"] == "gripe"
+    monkeypatch.setattr(todo_spawn.gripe_config, "config", lambda: None)
+    second = tmp_path / "second"
+    second.mkdir()
+    repo = str(_repo(second))
+    with pytest.raises(HTTPException):  # no local gripe inbox here at all
+        todo_spawn.launch({"workdir": repo}, GRIPE, taken=set(), spawn=lambda body: body)
+
+
+def test_a_failed_gripe_launch_does_not_nudge_the_flow(tmp_path, monkeypatch):
+    inbox = tmp_path / "lb-inbox"
+    gripe = {**GRIPE, "description": GRIPE["description"].replace("/home/u/lb-inbox", str(inbox))}
+    monkeypatch.setattr(todo_spawn.bill_bundle, "home", lambda: tmp_path)
+    monkeypatch.setattr(todo_spawn, "existing_branches", lambda _repo: {"dev"})
+    monkeypatch.setattr(
+        todo_spawn.gripe_config, "config", lambda: {"mode": "local", "inbox": f"{inbox}/gripes"}
+    )
+
+    def refuse(_body):
+        raise RuntimeError("worktree could not be made")
+
+    with pytest.raises(RuntimeError):
+        todo_spawn.launch({"workdir": str(_repo(tmp_path))}, gripe, taken=set(), spawn=refuse)
+    assert not (inbox / "requests" / f"{GID}.launched").exists()

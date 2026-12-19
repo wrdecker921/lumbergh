@@ -1263,6 +1263,18 @@ class TodoDoneBody(BaseModel):
     index: int
 
 
+class TodoUpsertBody(BaseModel):
+    """A todo owned by a tool (the gripe flow): found by ``marker``, a whole line of its
+    description (so a todo that merely mentions it is never taken over)."""
+
+    repo: str
+    marker: str
+    text: str
+    description: str
+    # None leaves the tick as the user set it; a value sets it.
+    done: bool | None = None
+
+
 def _todos_table(repo: str):
     """The project's todo table, keyed by repo rather than by session.
 
@@ -1296,6 +1308,40 @@ def add_bill_todo(body: TodoAddBody):
     todos.append({"text": body.text.strip(), "done": False, "description": body.description})
     saved = todo_store.save(table, todos)
     return {"todo": saved[-1], "index": len(saved)}
+
+
+@router.post("/todos/upsert")
+def upsert_bill_todo(body: TodoUpsertBody):
+    """Update the todo with ``marker`` as a line of its description, or add it if none.
+
+    Lets a tool keep one todo per thing it tracks (a gripe's ticket) in step with that
+    thing, without positions and without a second copy when it runs again. The user's
+    tick is kept unless ``done`` is given. ``created`` says the row was new (the data was
+    refreshed, or it was deleted), so a tick the tool remembers can be put back."""
+    marker = body.marker.strip()
+    if not marker or "\n" in marker or not _has_line(body.description, marker):
+        raise _fail(
+            "marker", "the marker must be one whole line of the description", "pass a marker"
+        )
+    if not body.text.strip():
+        raise _fail("text", "no todo text given", "pass text")
+    table = _todos_table(body.repo)
+    todos = todo_store.load(table)
+    row = next((t for t in todos if _has_line(t.get("description"), marker)), None)
+    created = row is None
+    if row is None:
+        row = {"done": bool(body.done)}
+        todos.append(row)
+    elif body.done is not None:
+        row["done"] = body.done
+    row["text"], row["description"] = body.text.strip(), body.description
+    saved = todo_store.save(table, todos)
+    todo = next(t for t in saved if _has_line(t.get("description"), marker))
+    return {"todo": todo, "created": created}
+
+
+def _has_line(description: object, line: str) -> bool:
+    return line in (ln.strip() for ln in str(description or "").splitlines())
 
 
 def _set_todo_done(repo: str, index: int, done: bool) -> dict:

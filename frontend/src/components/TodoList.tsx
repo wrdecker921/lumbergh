@@ -1,3 +1,4 @@
+import { GROUP_TITLE, arrangeTodos, gripeGroup, gripeId, gripeRow } from '../utils/gripeTodos'
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { getApiBase } from '../config'
@@ -58,6 +59,7 @@ export default function TodoList({
     { name: string; displayName?: string }[]
   >([])
   const [highlightIndex, setHighlightIndex] = useState<number | null>(null)
+  const [undoing, setUndoing] = useState<Set<string>>(new Set())
   const overflowRef = useRef<HTMLDivElement>(null)
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout>>(null)
   const descriptionSaveTimerRef = useRef<ReturnType<typeof setTimeout>>(null)
@@ -70,7 +72,7 @@ export default function TodoList({
       .then((res) => res.json())
       .then((data) => {
         const fetched: Todo[] = data.todos || []
-        setTodos([...fetched.filter((t) => !t.done), ...fetched.filter((t) => t.done)])
+        setTodos(arrangeTodos(fetched))
         setLoading(false)
       })
       .catch((err) => {
@@ -91,7 +93,7 @@ export default function TodoList({
           body: JSON.stringify({ todos: updatedTodos }),
         })
         const data = await res.json()
-        if (data.todos) setTodos(data.todos)
+        if (data.todos) setTodos(arrangeTodos(data.todos))
       } catch (err) {
         console.error('Failed to save todos:', err)
       }
@@ -285,8 +287,9 @@ export default function TodoList({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text: textToSend, send_enter: sendEnter }),
       })
-      // Mark as done and move to bottom (with other done items)
-      const updated = todos.map((t, i) => (i === index ? { ...t, done: true } : t))
+      // Mark as done and move to bottom (with other done items). Not a gripe: ticking one
+      // means Keep or Drop.
+      const updated = todos.map((t, i) => (i === index && !gripeId(t) ? { ...t, done: true } : t))
       const unchecked = updated.filter((t) => !t.done)
       const checked = updated.filter((t) => t.done)
       const reordered = [...unchecked, ...checked]
@@ -325,11 +328,15 @@ export default function TodoList({
       if (!res.ok) {
         throw new Error(spawnFailureMessage(data.detail))
       }
-      const updated = todos.map((t, i) => (i === index ? { ...t, done: true } : t))
-      const reordered = [...updated.filter((t) => !t.done), ...updated.filter((t) => t.done)]
-      if (expandedIndex === index) setExpandedIndex(null)
-      setTodos(reordered)
-      saveTodos(reordered)
+      // A gripe stays open: the gripe flow shows it as being worked on, and Billy's tick
+      // later means "keep it", not "launched".
+      if (!gripeGroup(todos[index])) {
+        const updated = todos.map((t, i) => (i === index ? { ...t, done: true } : t))
+        const reordered = [...updated.filter((t) => !t.done), ...updated.filter((t) => t.done)]
+        if (expandedIndex === index) setExpandedIndex(null)
+        setTodos(reordered)
+        saveTodos(reordered)
+      }
       navigate(`/session/${data.session}`)
     } catch (err) {
       setLaunchFailure({
@@ -338,6 +345,27 @@ export default function TodoList({
       })
     } finally {
       setLaunchingIndex(null)
+    }
+  }
+
+  /** Ask the gripe flow to take this gripe's merge back out of dev. Only a request: the
+   *  flow does the git work and rewrites the todo. */
+  const handleUndoGripe = async (gid: string) => {
+    const release = () =>
+      setUndoing((s) => {
+        const next = new Set(s)
+        next.delete(gid)
+        return next
+      })
+    setUndoing((s) => new Set(s).add(gid))
+    try {
+      const res = await fetch(`${getApiBase()}/gripe/${gid}/undo`, { method: 'POST' })
+      if (!res.ok) throw new Error(String(res.status))
+      // Asked; the flow rewrites the todo within a minute or so. Don't leave the button
+      // stuck if the gripe lands again later on this same page.
+      window.setTimeout(release, 90_000)
+    } catch {
+      release()
     }
   }
 
@@ -390,8 +418,17 @@ export default function TodoList({
             {todos.map((todo, index) => {
               const prevTodo = index > 0 ? todos[index - 1] : null
               const showCompletedSeparator = todo.done && (!prevTodo || !prevTodo.done)
+              const { heading, undoId } = gripeRow(todo, prevTodo)
               return (
                 <li key={todo.id || index} data-testid="todo-item">
+                  {heading && (
+                    <h4
+                      className="pt-2 pb-1 text-xs font-semibold text-text-secondary"
+                      data-testid={`gripe-group-${heading}`}
+                    >
+                      {GROUP_TITLE[heading]}
+                    </h4>
+                  )}
                   {showCompletedSeparator && (
                     <div className="flex items-center gap-2 py-2 mb-2">
                       <div className="flex-1 border-t border-border-default" />
@@ -443,6 +480,19 @@ export default function TodoList({
                     onDragOver={handleDragOver}
                     onDragEnd={handleDragEnd}
                   />
+                  {undoId && (
+                    <button
+                      onClick={() => handleUndoGripe(undoId)}
+                      disabled={undoing.has(undoId)}
+                      data-testid="gripe-undo"
+                      title="Take this gripe's change back out of dev"
+                      className="mt-1 ml-2 text-xs text-text-tertiary hover:text-text-primary disabled:opacity-60"
+                    >
+                      {undoing.has(undoId)
+                        ? 'Undo asked for: reload in a minute to see it'
+                        : 'Undo'}
+                    </button>
+                  )}
                 </li>
               )
             })}

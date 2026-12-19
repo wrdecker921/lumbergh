@@ -160,3 +160,79 @@ def test_undo_out_of_range_names_the_valid_range(tmp_path):
 
     assert exc.value.status_code == 400
     assert "1" in exc.value.detail["error"]
+
+
+def test_upsert_keeps_one_todo_per_marker_and_the_users_tick(tmp_path, monkeypatch):
+    """The gripe flow rewrites its todo on every run; Billy's tick must survive that."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from lumbergh.routers import bill
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    from tinydb import TinyDB
+
+    db = TinyDB(tmp_path / "p.json")
+    monkeypatch.setattr(bill, "get_project_db", lambda _p: db)
+    app = FastAPI()
+    app.include_router(bill.router)
+    c = TestClient(app)
+    body = {
+        "repo": str(repo),
+        "marker": "Ticket: /h/lb-inbox/tickets/x.md",
+        "text": "Gripe, needs Billy [S]: a",
+        "description": "Ticket: /h/lb-inbox/tickets/x.md",
+    }
+    first = c.post("/api/bill/todos/upsert", json=body)
+    assert first.status_code == 200
+    assert first.json()["created"] is True
+    c.post("/api/bill/todos/add", json={"repo": str(repo), "text": "mine"})
+    rows = c.get("/api/bill/todos", params={"repo": str(repo)}).json()["todos"]
+    rows[0]["done"] = True  # Billy ticks it (the dashboard saves the whole list)
+    from lumbergh import todos as todo_store
+
+    todo_store.save(db.table("todos"), rows)
+    got = c.post("/api/bill/todos/upsert", json={**body, "text": "Ready to try [S]: a"}).json()
+    assert got["todo"]["text"] == "Ready to try [S]: a"
+    assert got["todo"]["done"] is True
+    assert got["created"] is False
+    rows = c.get("/api/bill/todos", params={"repo": str(repo)}).json()["todos"]
+    assert [r["text"] for r in rows] == ["Ready to try [S]: a", "mine"]
+    bad = c.post("/api/bill/todos/upsert", json={**body, "marker": "elsewhere"})
+    assert bad.status_code == 400
+    part = c.post("/api/bill/todos/upsert", json={**body, "marker": "tickets/x.md"})
+    assert part.status_code == 400  # a marker is a whole line, not part of one
+
+
+def test_upsert_never_takes_over_a_todo_that_only_mentions_the_marker(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from tinydb import TinyDB
+
+    from lumbergh.routers import bill
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    db = TinyDB(tmp_path / "p.json")
+    monkeypatch.setattr(bill, "get_project_db", lambda _p: db)
+    app = FastAPI()
+    app.include_router(bill.router)
+    c = TestClient(app)
+    line = "Ticket: /h/lb-inbox/tickets/x.md"
+    c.post(
+        "/api/bill/todos/add",
+        json={"repo": str(repo), "text": "mine", "description": f"compare with {line} later"},
+    )
+    got = c.post(
+        "/api/bill/todos/upsert",
+        json={
+            "repo": str(repo),
+            "marker": line,
+            "text": "Gripe [S]: a",
+            "description": line,
+        },
+    ).json()
+    assert got["created"] is True
+    rows = c.get("/api/bill/todos", params={"repo": str(repo)}).json()["todos"]
+    assert [r["text"] for r in rows] == ["mine", "Gripe [S]: a"]

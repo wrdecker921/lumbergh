@@ -183,3 +183,28 @@ def test_undo_without_a_number_says_which_one(capsys):
 def test_undo_rejects_a_non_number(capsys):
     assert todo_cli.run(["undo", "second"], {}) == 2
     assert "not a number" in capsys.readouterr().out
+
+
+def test_next_skips_gripe_todos_held_for_billy(server, capsys):
+    """A todo written from a gripe waits until Billy has read its ticket."""
+    server["todos"] = [
+        _todo(f"{todo_cli.GRIPE_HOLD} [S]: run the setup script"),
+        _todo("the real next"),
+    ]
+    assert todo_cli.run(["next"], {}) == 0
+    out = capsys.readouterr().out
+    assert "index: 2" in out
+    assert "setup script" not in out
+
+    server["todos"] = [_todo(f"{todo_cli.GRIPE_HOLD} [M]: anything")]
+    assert todo_cli.run(["next"], {}) == 1
+
+
+def test_next_skips_every_gripe_todo_whatever_its_status(server, capsys):
+    server["todos"] = [
+        _todo("Ready to try [S]: brighter header", description="Ticket: /h/lb-inbox/tickets/x.md"),
+        _todo("Working on gripe [M]: y", description="Ticket: /h/lb-inbox/tickets/y.md"),
+        _todo("the real next"),
+    ]
+    assert todo_cli.run(["next"], {}) == 0
+    assert "index: 3" in capsys.readouterr().out

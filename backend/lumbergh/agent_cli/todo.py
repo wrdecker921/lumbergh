@@ -65,8 +65,21 @@ def _list(repo: str) -> int:
     return 0
 
 
+# Todos made from gripes (local/friction) start with this while they wait for Billy. Every
+# gripe todo points at its ticket, and `next` never hands one to a backlog loop: the gripe
+# flow and Billy move them along, not a loop.
+GRIPE_HOLD = "Gripe, needs Billy"
+GRIPE_TICKET_MARK = "/lb-inbox/tickets/"
+
+
+def is_gripe(todo: dict) -> bool:
+    return str(todo.get("text", "")).startswith(GRIPE_HOLD) or GRIPE_TICKET_MARK in str(
+        todo.get("description") or ""
+    )
+
+
 def _next(repo: str) -> int:
-    """The first undone item, or nothing at all and exit 1.
+    """The first undone item that isn't held for Billy, or nothing at all and exit 1.
 
     Silence on an empty backlog is deliberate: the caller branches on the exit code, so
     there is nothing to parse and nothing to mistake for work.
@@ -75,7 +88,7 @@ def _next(repo: str) -> int:
     if isinstance(todos, int):
         return todos
     for index, todo in enumerate(todos, 1):
-        if not todo.get("done"):
+        if not todo.get("done") and not is_gripe(todo):
             _emit(
                 render_object(
                     [
