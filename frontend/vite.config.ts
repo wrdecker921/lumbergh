@@ -7,6 +7,7 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { VitePWA } from 'vite-plugin-pwa'
+import { markCaller } from './viteCallerGuard'
 
 const certDir = path.join(os.homedir(), '.config', 'lumbergh')
 const certFile = path.join(certDir, 'tls.crt')
@@ -23,6 +24,19 @@ if (fs.existsSync(certFile) && fs.existsSync(keyFile)) {
   const san = x509.subjectAltName // e.g. "DNS:jv-desktop.tail1a4967.ts.net"
   const match = san?.match(/DNS:([^\s,]+)/)
   if (match) tlsFqdn = match[1]
+}
+
+/** Tell the backend which proxied calls come from outside (see viteCallerGuard.ts). */
+function markOutsideCallers(): Plugin {
+  return {
+    name: 'mark-outside-callers',
+    configureServer(server) {
+      server.middlewares.use((req, _res, next) => {
+        markCaller(req)
+        next()
+      })
+    },
+  }
 }
 
 function redirectToFqdn(): Plugin | null {
@@ -53,6 +67,7 @@ const devApiTarget = `http://localhost:${process.env.LUMBERGH_DEV_API_PORT || '8
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [
+    markOutsideCallers(),
     redirectToFqdn(),
     react(),
     tailwindcss(),

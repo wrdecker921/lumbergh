@@ -28,7 +28,7 @@ def data_dir(tmp_path, monkeypatch):
 def client():
     app = FastAPI()
     app.include_router(gripe_router.router)
-    return TestClient(app)
+    return TestClient(app, client=("127.0.0.1", 50000))
 
 
 def _config(data_dir, **cfg):
@@ -69,7 +69,12 @@ def _post(client, note="the tabs are too dark", images=(), page="/session/x?tab=
 
 
 def test_no_config_means_no_button(client, data_dir):
-    assert client.get("/api/gripe").json() == {"enabled": False, "pending": 0}
+    assert client.get("/api/gripe").json() == {
+        "enabled": False,
+        "pending": 0,
+        "local": False,
+        "needs": 0,
+    }
     assert _post(client).status_code == 404
     assert not (data_dir / "gripes").exists()
 
@@ -94,7 +99,12 @@ def test_a_local_gripe_lands_in_the_inbox_with_its_pictures(client, local, data_
     assert doc["attachments"] == ["img-1.png", "img-2.jpg"]  # named by content, not upload
     assert (filed / "img-2.jpg").read_bytes() == JPG
     assert (data_dir / "gripes" / "sent" / body["id"]).is_dir()
-    assert client.get("/api/gripe").json() == {"enabled": True, "pending": 0}
+    assert client.get("/api/gripe").json() == {
+        "enabled": True,
+        "pending": 0,
+        "local": True,
+        "needs": 0,
+    }
 
 
 @pytest.mark.parametrize(
@@ -221,3 +231,230 @@ def test_a_gripe_sent_by_another_request_counts_as_sent(client, monkeypatch):
 
     monkeypatch.setattr(gripe, "send_pending", other_request_got_there_first)
     assert _post(client).json()["sent"] is True
+
+
+def test_undo_drops_a_request_for_the_gripe_flow(client, local):
+    inbox = local.parent
+    (inbox / "tickets").mkdir(parents=True)
+    gid = "20261218-031621-b96f"
+    (inbox / "tickets" / f"{gid}.md").write_text("# t [S]\n")
+    assert client.post(f"/api/gripe/{gid}/undo").json() == {"requested": True}
+    assert (inbox / "requests" / f"{gid}.undo").exists()
+    assert client.post("/api/gripe/20261218-000000-0000/undo").status_code == 404  # no ticket
+    assert client.post("/api/gripe/..%2F..%2Fetc/undo").status_code == 404
+
+
+@pytest.mark.usefixtures("fake_ssh")
+def test_undo_is_refused_where_gripes_are_not_filed_locally(client):
+    assert client.post("/api/gripe/20261218-031621-b96f/undo").status_code == 404
+
+
+def test_the_gripe_records_are_listed_for_other_views(client, local):
+    inbox = local.parent
+    (inbox / ".state").mkdir(parents=True)
+    gid = "20261218-031621-b96f"
+    (inbox / ".state" / f"{gid}.json").write_text(
+        json.dumps({"id": gid, "status": "ready_to_try", "title": "t", "secret": "no"})
+    )
+    (inbox / ".state" / "land.lock").write_text("")
+    rows = client.get("/api/gripe/list").json()["gripes"]
+    assert [r["status"] for r in rows] == ["ready_to_try"]
+    assert "secret" not in rows[0]
+
+    assert rows[0]["in_dev"] is False
+
+
+GID = "20261218-031621-b96f"
+
+
+def _gripe(local, note="the form blurs the page", images=()):
+    """A filed gripe (as Billy sent it) with its ticket, in the local inbox."""
+    inbox = local.parent
+    (inbox / "tickets").mkdir(parents=True, exist_ok=True)
+    (inbox / "tickets" / f"{GID}.md").write_text("# Stop the blur [S]\n\n<b>not html</b>\n")
+    filed = local / GID
+    filed.mkdir(parents=True)
+    for name, data in images:
+        (filed / name).write_bytes(data)
+    (filed / "gripe.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "id": GID,
+                "note": note,
+                "page": "/session/x",
+                "attachments": [n for n, _ in images],
+            }
+        )
+    )
+    return inbox
+
+
+def test_a_gripes_detail_is_its_ticket_and_billys_own_words(client, local):
+    _gripe(local, images=[("img-1.png", PNG)])
+    d = client.get(f"/api/gripe/{GID}/detail").json()
+    assert d["ticket"].startswith("# Stop the blur")
+    assert "<b>not html</b>" in d["ticket"]  # text as written: the page shows it as text
+    assert d["note"] == "the form blurs the page"
+    assert d["page"] == "/session/x"
+    assert d["images"] == ["img-1.png"]
+    r = client.get(f"/api/gripe/{GID}/image/img-1.png")
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "image/png"
+    assert r.content == PNG
+
+
+@pytest.mark.parametrize(
+    "name", ["gripe.json", "..%2Fgripe.json", "img-1.svg", "img-2.png", "img-1.png%00"]
+)
+def test_only_a_gripes_own_pictures_are_served(client, local, name):
+    _gripe(local, images=[("img-1.png", PNG)])
+    assert client.get(f"/api/gripe/{GID}/image/{name}").status_code == 404
+
+
+def test_a_picture_that_is_not_one_is_not_served(client, local):
+    _gripe(local, images=[("img-1.png", b"<svg onload=alert(1)>")])
+    assert client.get(f"/api/gripe/{GID}/image/img-1.png").status_code == 404
+
+
+@pytest.mark.parametrize("choice", ["keep", "unkeep", "drop", "undo"])
+def test_choices_drop_a_request_for_the_gripe_flow(client, local, choice):
+    inbox = _gripe(local)
+    before = client.get("/api/gripe/version").json()["version"]
+    assert client.post(f"/api/gripe/{GID}/{choice}").json() == {"requested": True}
+    assert (inbox / "requests" / f"{GID}.{choice}").exists()
+    assert client.get("/api/gripe/version").json()["version"] != before
+
+
+def test_an_unknown_choice_is_refused(client, local):
+    _gripe(local)
+    assert client.post(f"/api/gripe/{GID}/merge").status_code == 404
+
+
+def test_launch_finds_the_gripes_todo_and_launches_it(client, local, monkeypatch, tmp_path):
+    from tinydb import TinyDB
+
+    from lumbergh.routers import sessions
+
+    inbox = _gripe(local)
+    db = TinyDB(tmp_path / "p.json")
+    line = f"Ticket: {inbox / 'tickets' / f'{GID}.md'}"
+    db.table("todos").insert(
+        {
+            "items": [
+                {"id": "t1", "text": "mine", "done": False},
+                {
+                    "id": "t2",
+                    "text": "Gripe, needs Billy [S]: x",
+                    "done": False,
+                    "description": line,
+                },
+            ]
+        }
+    )
+    monkeypatch.setattr(sessions, "get_stored_sessions", lambda: {"lumbergh": {}, "other": {}})
+    monkeypatch.setattr(sessions, "get_live_sessions", dict)
+    monkeypatch.setattr(sessions, "get_session_workdir", lambda _n: tmp_path)
+    monkeypatch.setattr(sessions, "get_project_db", lambda _p: db)
+    launched = []
+    monkeypatch.setattr(
+        sessions, "launch_session_todo", lambda n, t: launched.append((n, t)) or {"session": "w"}
+    )
+    r = client.post(f"/api/gripe/{GID}/launch", json={"session": "other"})
+    assert r.json() == {"session": "w"}
+    assert launched == [("other", "t2")]
+
+
+def test_launch_says_so_when_the_todo_is_not_there_yet(client, local, monkeypatch):
+    from lumbergh.routers import sessions
+
+    _gripe(local)
+    monkeypatch.setattr(sessions, "get_stored_sessions", dict)
+    monkeypatch.setattr(sessions, "get_live_sessions", dict)
+    assert client.post(f"/api/gripe/{GID}/launch").status_code == 409
+
+
+def test_a_finished_gripe_the_flow_has_not_tested_yet_is_listed_as_waiting(client, local):
+    inbox = _gripe(local)
+    for d in (".state", "results"):
+        (inbox / d).mkdir()
+    state = inbox / ".state" / f"{GID}.json"
+
+    def listed(**record):
+        state.write_text(json.dumps({"id": GID, **record}))
+        return client.get("/api/gripe/list").json()["gripes"][0]["status"]
+
+    assert listed(status="working") == "working"
+    before = client.get("/api/gripe/version").json()["version"]
+    result = inbox / "results" / f"{GID}.json"
+    result.write_text("{}")
+    assert client.get("/api/gripe/version").json()["version"] != before  # the view refetches
+    seen = result.stat().st_mtime
+    assert listed(status="working") == "waiting"
+    assert listed(status="needs_a_look", result_seen=1.0) == "waiting"  # sent back, done again
+    assert listed(status="needs_a_look", result_seen=seen) == "needs_a_look"
+    assert listed(status="needs_a_look") == "needs_a_look"  # to be retried: keeps its reason
+    assert listed(status="ready_to_try", result_seen=1.0, merges=["x"]) == "ready_to_try"
+
+
+def test_one_worker_per_gripe_however_often_it_is_launched(client, local, monkeypatch):
+    """Billy's click and the gripe flow's own start may come at the same moment."""
+    from lumbergh.routers import sessions
+
+    _gripe(local)
+    live = {}
+    monkeypatch.setattr(sessions, "get_live_sessions", lambda: live)
+    again = []
+
+    def slow_launch(gid, _inbox, _session):
+        again.append(client.post(f"/api/gripe/{gid}/launch").status_code)
+        return {"session": "w"}
+
+    monkeypatch.setattr(gripe_router, "_launch", slow_launch)
+    assert client.post(f"/api/gripe/{GID}/launch").status_code == 200
+    assert again == [409]  # while it was starting
+    live[f"gripe-{GID}"] = {}
+    r = client.post(f"/api/gripe/{GID}/launch")
+    assert r.status_code == 409
+    assert "already on it" in r.json()["detail"]
+    live.clear()
+    live[f"gripe-{GID}-old-notes"] = {}  # not a worker's name
+    assert client.post(f"/api/gripe/{GID}/launch").status_code == 200
+
+
+def test_a_held_or_waiting_gripe_says_why(client, local):
+    inbox = _gripe(local)
+    (inbox / ".state").mkdir()
+
+    def listed(**record):
+        (inbox / ".state" / f"{GID}.json").write_text(json.dumps({"id": GID, **record}))
+        row = client.get("/api/gripe/list").json()["gripes"][0]
+        return row["status"], row["why"]
+
+    assert listed(status="new", held="size M") == ("new", "size M")
+    assert listed(status="new", held="a new button", feature=True) == ("feature", "a new button")
+    assert listed(status="working", held="a new button", feature=True) == ("working", None)
+    assert listed(status="new", queued="2 others are running") == ("queued", "2 others are running")
+    assert listed(status="working", queued="old") == ("working", None)
+    (inbox / "results").mkdir()
+    (inbox / "results" / f"{GID}.json").write_text("{}")
+    assert listed(status="needs_a_look", result_seen=1.0, why="tests failed") == ("waiting", None)
+
+
+def test_the_one_answer_every_page_asks_for_counts_what_waits_for_billy(client, local):
+    state = local.parent / ".state"
+    state.mkdir(parents=True)
+    for n, record in enumerate(
+        [
+            {"status": "new", "held": "size M"},
+            {"status": "ready_to_try"},
+            {"status": "needs_a_look"},
+            {"status": "new", "queued": "2 others are running"},
+            {"status": "new", "feature": True},
+            {"status": "working"},
+            {"status": "kept"},
+            {"status": "dropped"},
+        ]
+    ):
+        (state / f"20261218-00000{n}-aaaa.json").write_text(json.dumps(record))
+    assert client.get("/api/gripe").json()["needs"] == 3
