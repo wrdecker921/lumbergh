@@ -75,7 +75,7 @@ function GripeDetail({ g }: { g: GripeRecord }) {
   const line = (label: string, text: string | null) =>
     text ? (
       <p className="mt-1">
-        <span className="text-text-tertiary">{label}: </span>
+        <span className="font-medium text-text-primary">{label}: </span>
         <span className="text-text-secondary">{text}</span>
       </p>
     ) : null
@@ -88,7 +88,7 @@ function GripeDetail({ g }: { g: GripeRecord }) {
       {!detail && !problem && <p className="mt-1 text-text-tertiary">Loading…</p>}
       {detail?.note && (
         <div className="mt-2">
-          <div className="text-text-tertiary">
+          <div className="font-medium text-text-primary">
             Your gripe{detail.page ? ` (from ${detail.page})` : ''}:
           </div>
           <p className="mt-0.5 whitespace-pre-wrap text-text-secondary">{detail.note}</p>
@@ -113,7 +113,7 @@ function GripeDetail({ g }: { g: GripeRecord }) {
       )}
       {detail?.ticket && (
         <details className="mt-2">
-          <summary className="cursor-pointer text-text-tertiary">Ticket</summary>
+          <summary className="cursor-pointer font-medium text-text-primary">Ticket</summary>
           <pre className="mt-1 whitespace-pre-wrap font-sans text-text-secondary">
             {detail.ticket}
           </pre>
@@ -229,7 +229,7 @@ function GripeItem({
           {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
         </button>
         {g.size && (
-          <span className="shrink-0 font-mono text-text-tertiary" title="Size">
+          <span className="shrink-0 font-mono font-medium text-text-secondary" title="Size">
             {g.size}
           </span>
         )}
