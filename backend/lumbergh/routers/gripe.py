@@ -5,6 +5,8 @@ import json
 import os
 import re
 import threading
+import time
+import uuid
 from pathlib import Path
 from typing import Annotated
 
@@ -12,7 +14,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from lumbergh import gripe
+from lumbergh import gripe, linear
 from lumbergh.caller import only_nearby
 
 # Every endpoint here: a gripe may start a worker by itself, so who sends one matters.
@@ -109,7 +111,22 @@ def list_gripes():
     The data behind the gripe todos, for any other view of them. Read-only; text the
     worker wrote is plain and already cut short by the flow."""
     inbox = _local_inbox()
-    return {"gripes": _rows(inbox), "version": _version(inbox)}
+    version = _version(inbox)  # first: a change while the rows are read is then seen next time
+    return {"gripes": _rows(inbox), "version": version, "linear": _linear_ready()}
+
+
+def _linear_where() -> dict | None:
+    """Where features are filed: ``"linear": {"team_id", "project_id", "state_id"}`` in the
+    gripe config, or None (no button)."""
+    where = (gripe.config() or {}).get("linear")
+    if not isinstance(where, dict) or not isinstance(where.get("team_id"), str):
+        return None
+    return where
+
+
+def _linear_ready() -> dict | None:
+    """For the button: None, no button; else what still has to be set up, if anything."""
+    return {"problem": linear.key_problem()} if _linear_where() else None
 
 
 def _rows(inbox: Path) -> list[dict]:
@@ -136,8 +153,30 @@ def _rows(inbox: Path) -> list[dict]:
                     row["status"] = "queued"
                 elif record.get("feature"):
                     row["status"] = "feature"
+            _add_linear(row, _sent_to_linear(inbox, path.stem))
             rows.append(row)
     return rows
+
+
+def _sent_to_linear(inbox: Path, gid: str) -> dict:
+    """How sending this gripe to Linear went (.state/<id>.linear), {} if it never was. A file
+    of its own: the record belongs to lb-gripe-land, which takes it in from here."""
+    try:
+        sent = json.loads((inbox / ".state" / f"{gid}.linear").read_text())
+    except (OSError, ValueError):
+        return {}
+    return sent if isinstance(sent, dict) else {}
+
+
+def _add_linear(row: dict, sent: dict) -> None:
+    if row["status"] == "feature" and sent.get("state") == "filed":
+        row["status"] = "in_linear"  # at once, before lb-gripe-land's next pass
+    if row["status"] == "in_linear":
+        row["why"] = None
+        row["linear_id"], row["linear_url"] = sent.get("id"), sent.get("url")
+        row["linear_at"] = sent.get("at")
+    elif row["status"] == "feature" and sent.get("state") == "failed":
+        row["why"] = f"Not sent to Linear: {sent.get('why')}"
 
 
 def _waits_for_test(inbox: Path, gid: str, record: dict) -> bool:
@@ -238,6 +277,65 @@ def _filed(gid: str) -> Path:
     return Path(cfg["inbox"]).expanduser() / gid
 
 
+_sending = threading.Lock()
+
+
+@router.post("/{gid}/linear")
+def send_to_linear(gid: str):
+    """File a feature in Linear, because Billy pressed the button; nothing else calls this.
+
+    Sync on purpose (the call takes a moment). Once per gripe: it is marked as being sent
+    before the call, and every try carries the same issue id."""
+    inbox = _known(gid)
+    where = _linear_where()
+    if where is None:
+        raise HTTPException(status_code=404, detail="no Linear team is set for gripes here")
+    with _sending:  # one at a time; a second press waits here, then finds it filed
+        row = next((r for r in _rows(inbox) if r["id"] == gid), None)
+        sent = _sent_to_linear(inbox, gid)
+        if row and row["status"] == "in_linear":
+            return {"id": sent.get("id"), "url": sent.get("url")}
+        if not row or row["status"] != "feature":
+            raise HTTPException(status_code=409, detail="only a feature goes to Linear")
+        if gid in _launching or _has_worker(gid):
+            raise HTTPException(status_code=409, detail="a worker is already on it")
+        if problem := linear.key_problem():
+            raise HTTPException(status_code=409, detail=problem)
+        issue = str(sent.get("uuid") or uuid.uuid4())
+        mine = {"uuid": issue, "at": time.time()}
+        _keep_linear(inbox, gid, {**mine, "state": "sending"})
+        title, description = _issue_text(gid, str(row["title"] or ""))
+        try:
+            number, url = linear.create(where, issue, title, description, retry=bool(sent))
+        except linear.LinearError as e:
+            _keep_linear(inbox, gid, {**mine, "state": "failed", "why": str(e)})
+            raise HTTPException(status_code=502, detail=str(e)) from None
+        filed = {"state": "filed", "id": number, "url": url, "at": time.time()}
+        _keep_linear(inbox, gid, {**mine, **filed})
+    return {"id": number, "url": url}
+
+
+def _keep_linear(inbox: Path, gid: str, sent: dict) -> None:
+    path = inbox / ".state" / f"{gid}.linear"
+    tmp = path.with_suffix(".linear-tmp")
+    tmp.write_text(json.dumps(sent))
+    tmp.replace(path)
+
+
+def _issue_text(gid: str, title: str) -> tuple[str, str]:
+    """Title and description: the ticket, then Billy's own words, then where it came from."""
+    d = gripe_detail(gid)
+    ticket = (d["ticket"] or "").split("\n", 1)
+    body = (ticket[1] if len(ticket) > 1 else "").strip()  # its first line is the title
+    words = "\n".join(f"> {line}" for line in (d["note"] or "(no words)").splitlines())
+    parts = [body, "---", f"**Billy's own words**\n\n{words}"]
+    foot = f"Gripe {gid}, sent from {d['page'] or 'an unknown page'}."
+    if n := len(d["images"]):
+        foot += f" It had {n} picture{'s' if n > 1 else ''}, which stayed on the desktop."
+    title = "".join(c for c in " ".join(title.split()) if c.isprintable())[:200]
+    return title or f"Gripe {gid}", "\n\n".join([*parts, foot])
+
+
 _launching: set[str] = set()
 _launching_guard = threading.Lock()
 
@@ -253,20 +351,27 @@ def launch_gripe(gid: str, body: LaunchBody | None = None):
 
     Sync on purpose, like the todo launch it calls (the spawn blocks for seconds). Billy and
     the gripe flow may both ask at the same moment: one worker per gripe."""
-    from lumbergh.routers import sessions
-
     inbox = _known(gid)
+    sent = _sent_to_linear(inbox, gid).get("state")
+    if sent == "filed" or (sent == "sending" and _sending.locked()):
+        raise HTTPException(status_code=409, detail="it went to Linear")
     with _launching_guard:
         if gid in _launching:
             raise HTTPException(status_code=409, detail="it is already starting")
         _launching.add(gid)
     try:
-        if any(re.fullmatch(rf"gripe-{gid}(-\d+)?", n) for n in sessions.get_live_sessions()):
+        if _has_worker(gid):
             raise HTTPException(status_code=409, detail="a worker is already on it")
         return _launch(gid, inbox, body.session if body else None)
     finally:
         with _launching_guard:
             _launching.discard(gid)
+
+
+def _has_worker(gid: str) -> bool:
+    from lumbergh.routers import sessions
+
+    return any(re.fullmatch(rf"gripe-{gid}(-\d+)?", n) for n in sessions.get_live_sessions())
 
 
 def _launch(gid: str, inbox: Path, session: str | None):

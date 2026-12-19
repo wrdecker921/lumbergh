@@ -18,6 +18,7 @@ import {
 /** How often the view asks whether anything changed, while it is on screen. */
 const POLL_MS = 5000
 const ASK_MS = 120_000
+const DOING: Partial<Record<GripeAction, string>> = { launch: 'Starting…', linear: 'Sending…' }
 /** Rows that say why they are where they are: held, in line, stopped, or (at work) why a
  * Drop has not gone through. */
 const SHOWS_WHY = new Set(['new', 'feature', 'queued', 'working', 'waiting', 'needs_a_look'])
@@ -122,11 +123,79 @@ function GripeDetail({ g }: { g: GripeRecord }) {
   )
 }
 
+/** "In Linear: QUA-1" on a gripe that was sent there, as a link when it really is one. */
+function InLinear({ g }: { g: GripeRecord }) {
+  if (g.status !== 'in_linear') return null
+  const text = g.linear_id ? `In Linear: ${g.linear_id}` : 'In Linear'
+  if (!g.linear_url?.startsWith('https://linear.app/')) return <span>{text}</span>
+  return (
+    <a
+      href={g.linear_url}
+      target="_blank"
+      rel="noreferrer"
+      className="text-action hover:underline"
+      data-testid={`gripe-linear-link-${g.id}`}
+    >
+      {text}
+    </a>
+  )
+}
+
+/** One of a row's buttons. ``off``: why it can't be used yet. */
+function RowAction({
+  g,
+  action: a,
+  main,
+  asked,
+  off,
+  onAct,
+}: {
+  g: GripeRecord
+  action: GripeAction
+  main: boolean
+  asked: GripeAction | null
+  off: string | null | undefined
+  onAct: (g: GripeRecord, a: GripeAction) => void
+}) {
+  const { setOpen } = useGripes()
+  const label = a === 'unkeep' && g.status === 'dropped' ? 'Bring back' : ACTION_LABEL[a]
+  if (a === 'open')
+    return (
+      <Link
+        to={`/session/${enc(g.session ?? '')}`}
+        onClick={() => {
+          // On a phone the panel fills the screen: get out of the way of what was opened.
+          if (window.innerWidth < 640) setOpen(false)
+        }}
+        className="px-2 py-0.5 rounded border border-border-default text-text-secondary hover:bg-control-bg-hover"
+        data-testid={`gripe-open-${g.id}`}
+      >
+        {label}
+      </Link>
+    )
+  return (
+    <button
+      onClick={() => onAct(g, a)}
+      disabled={asked !== null || Boolean(off)}
+      title={off ?? undefined}
+      data-testid={`gripe-${a}-${g.id}`}
+      className={
+        main
+          ? 'px-2.5 py-0.5 rounded border border-action bg-action/25 text-text-primary font-medium hover:bg-action/40 disabled:opacity-50'
+          : 'px-2 py-0.5 rounded border border-border-default text-text-secondary hover:bg-control-bg-hover disabled:opacity-50'
+      }
+    >
+      {(asked === a && DOING[a]) || label}
+    </button>
+  )
+}
+
 function GripeItem({
   g,
   now,
   yourMove,
   asked,
+  linearProblem,
   onAct,
 }: {
   g: GripeRecord
@@ -134,12 +203,13 @@ function GripeItem({
   yourMove: boolean
   /** The action asked for on this row and not yet reflected in the list. */
   asked: GripeAction | null
+  linearProblem: string | null | undefined
   onAct: (g: GripeRecord, a: GripeAction) => void
 }) {
   const [open, setOpen] = useState(false)
-  const actions = actionsFor(g).filter((a) => a !== 'open' || g.session)
-  const label = (a: GripeAction) =>
-    a === 'unkeep' && g.status === 'dropped' ? 'Bring back' : ACTION_LABEL[a]
+  const actions = actionsFor(g).filter(
+    (a) => (a !== 'open' || g.session) && (a !== 'linear' || linearProblem !== undefined)
+  )
   const kept = g.status === 'kept'
   return (
     <li
@@ -183,32 +253,18 @@ function GripeItem({
         )}
         <span className="ml-auto flex shrink-0 items-center gap-1.5">
           {asked && <span data-testid={`gripe-asked-${g.id}`}>asked…</span>}
-          {actions.map((a, i) =>
-            a === 'open' ? (
-              <Link
-                key={a}
-                to={`/session/${enc(g.session ?? '')}`}
-                className="px-2 py-0.5 rounded border border-border-default text-text-secondary hover:bg-control-bg-hover"
-                data-testid={`gripe-open-${g.id}`}
-              >
-                {label(a)}
-              </Link>
-            ) : (
-              <button
-                key={a}
-                onClick={() => onAct(g, a)}
-                disabled={asked !== null}
-                data-testid={`gripe-${a}-${g.id}`}
-                className={
-                  i === 0
-                    ? 'px-2.5 py-0.5 rounded border border-action bg-action/25 text-text-primary font-medium hover:bg-action/40 disabled:opacity-50'
-                    : 'px-2 py-0.5 rounded border border-border-default text-text-secondary hover:bg-control-bg-hover disabled:opacity-50'
-                }
-              >
-                {asked === a && a === 'launch' ? 'Starting…' : label(a)}
-              </button>
-            )
-          )}
+          <InLinear g={g} />
+          {actions.map((a, i) => (
+            <RowAction
+              key={a}
+              g={g}
+              action={a}
+              main={i === 0 && a !== 'open'}
+              asked={asked}
+              off={a === 'linear' ? linearProblem : null}
+              onAct={onAct}
+            />
+          ))}
         </span>
       </div>
       {open && <GripeDetail g={g} />}
@@ -220,11 +276,14 @@ function GripeList({
   groups,
   now,
   asked,
+  linearProblem,
   onAct,
 }: {
   groups: GripeGroup[]
   now: number
   asked: Record<string, GripeAction>
+  /** undefined: no Linear here; null: ready; else what is still to be set up. */
+  linearProblem: string | null | undefined
   onAct: (g: GripeRecord, a: GripeAction) => void
 }) {
   if (groups.length === 0)
@@ -244,6 +303,11 @@ function GripeList({
           <h3 className="px-3 pt-5 pb-1.5 text-sm font-semibold text-text-primary">
             {grp.title} <span className="font-normal text-text-secondary">· {grp.rows.length}</span>
           </h3>
+          {grp.key === 'feature' && linearProblem && (
+            <p className="px-3 pb-1.5 text-xs text-text-tertiary" data-testid="gripes-linear-hint">
+              Send to Linear is off: {linearProblem}.
+            </p>
+          )}
           <ul>
             {grp.rows.map((g) => (
               <GripeItem
@@ -252,6 +316,7 @@ function GripeList({
                 now={now}
                 yourMove={YOUR_MOVE.has(grp.key)}
                 asked={asked[g.id] ?? null}
+                linearProblem={linearProblem}
                 onAct={onAct}
               />
             ))}
@@ -272,6 +337,7 @@ function GripesView({ onClose }: { onClose: () => void }) {
   // Asked-for actions the list does not show yet: the row's status when asked, and when.
   const [asked, setAsked] = useState<Record<string, Asked>>({})
   const version = useRef<string | null>(null)
+  const [linearProblem, setLinearProblem] = useState<string | null | undefined>(undefined)
   const [now, setNow] = useState(0) // when the list was read, for the ages shown
 
   const apply = useCallback(
@@ -284,6 +350,8 @@ function GripesView({ onClose }: { onClose: () => void }) {
       version.current = typeof d.version === 'string' ? d.version : null
       const list = Array.isArray(d.gripes) ? (d.gripes as GripeRecord[]) : []
       setRows(list)
+      const to = d.linear as { problem?: string | null } | null | undefined
+      setLinearProblem(to ? (to.problem ?? null) : undefined)
       const nowSeconds = Date.now() / 1000
       setNow(nowSeconds)
       const waiting = groupGripes(list, nowSeconds).filter((x) => YOUR_MOVE.has(x.key))
@@ -335,6 +403,7 @@ function GripesView({ onClose }: { onClose: () => void }) {
         delete next[g.id]
         return next
       })
+      if (a === 'linear') void load() // the row keeps the reason
     } else {
       void load() // a launch has already moved it; the rest move within seconds
     }
@@ -364,6 +433,7 @@ function GripesView({ onClose }: { onClose: () => void }) {
             groups={groupGripes(rows, now)}
             now={now}
             asked={Object.fromEntries(Object.entries(asked).map(([id, x]) => [id, x.action]))}
+            linearProblem={linearProblem}
             onAct={(g, a) => void act(g, a)}
           />
         )}

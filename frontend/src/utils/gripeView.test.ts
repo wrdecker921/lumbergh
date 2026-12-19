@@ -52,7 +52,14 @@ describe('gripes view', () => {
     const groups = groupGripes([g('f', 'feature', old), g('n', 'new'), g('q', 'queued')], NOW)
     expect(groups.map((x) => x.title)).toEqual(['Needs you', 'Features', 'Waiting to start'])
     expect(groups[1].rows).toHaveLength(1)
-    expect(actionsFor(g('f', 'feature'))).toEqual(['launch', 'drop'])
+    expect(actionsFor(g('f', 'feature'))).toEqual(['linear', 'launch', 'drop'])
+  })
+
+  it('shows one sent to Linear for a week, with nothing left to do', () => {
+    const at = (linear_at: number) => [g('l', 'in_linear', { linear_at })]
+    expect(groupGripes(at(NOW - 6 * DAY), NOW).map((x) => x.title)).toEqual(['In Linear'])
+    expect(groupGripes(at(NOW - 8 * DAY), NOW)).toEqual([])
+    expect(actionsFor(g('l', 'in_linear'))).toEqual([])
   })
 
   it('ages shipped and dropped gripes out after a week', () => {

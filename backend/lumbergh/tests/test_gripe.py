@@ -458,3 +458,11 @@ def test_the_one_answer_every_page_asks_for_counts_what_waits_for_billy(client, 
     ):
         (state / f"20261218-00000{n}-aaaa.json").write_text(json.dumps(record))
     assert client.get("/api/gripe").json()["needs"] == 3
+
+
+def test_a_warning_before_the_refusal_is_still_a_refusal(client, fake_ssh):
+    """ssh may say something of its own first; the gripe must not wait for ever."""
+    _receiver_says(fake_ssh, 1, "Warning: " + "x" * 400 + "\nrefused: bad attachments list")
+    r = _post(client)
+    assert r.status_code == 422
+    assert "bad attachments" in r.json()["detail"]

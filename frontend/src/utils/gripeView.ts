@@ -4,7 +4,7 @@ export interface GripeRecord {
   id: string
   title: string | null
   size: string | null
-  /** new | feature | queued | working | waiting | ready_to_try | needs_a_look | kept | shipped | dropped */
+  /** new | feature | queued | working | waiting | ready_to_try | needs_a_look | kept | shipped | in_linear | dropped */
   status: string | null
   branch: string | null
   session: string | null
@@ -20,6 +20,10 @@ export interface GripeRecord {
   kept_at: number | null
   dropped_at?: number | null
   shipped_at: number | null
+  /** A feature he sent to Linear: its number and link. */
+  linear_id?: string | null
+  linear_url?: string | null
+  linear_at?: number | null
 }
 
 export type GripeGroupKey =
@@ -32,6 +36,7 @@ export type GripeGroupKey =
   | 'look'
   | 'kept'
   | 'shipped'
+  | 'linear'
   | 'dropped'
 
 export interface GripeGroup {
@@ -50,6 +55,7 @@ const TITLES: Record<GripeGroupKey, string> = {
   look: 'Needs a look',
   kept: 'In dev, waiting for your OK to ship',
   shipped: 'Shipped',
+  linear: 'In Linear',
   dropped: 'Dropped',
 }
 
@@ -63,15 +69,24 @@ const BY_STATUS: Record<string, GripeGroupKey> = {
   needs_a_look: 'look',
   kept: 'kept',
   shipped: 'shipped',
+  in_linear: 'linear',
   dropped: 'dropped',
 }
 
-/** Shipped and dropped gripes leave the list after this long, as merged PRs do. */
+/** Shipped, sent-to-Linear and dropped gripes leave the list after this long, as merged PRs do. */
 export const AGE_OUT_DAYS = 7
 const DAY = 86_400
 
 /** Your move: these groups are marked, and counted on the tab. */
 export const YOUR_MOVE: ReadonlySet<GripeGroupKey> = new Set(['needs', 'ready', 'look'])
+
+/** When it was shipped, sent to Linear or dropped; null for one that stays in the list. */
+function doneAt(key: GripeGroupKey, r: GripeRecord): number | null {
+  if (key === 'linear') return r.linear_at ?? 0
+  if (key === 'shipped') return r.shipped_at ?? r.updated ?? 0
+  if (key === 'dropped') return r.dropped_at ?? r.updated ?? 0
+  return null
+}
 
 /** Grouped in the flow's order, each group oldest first so nothing sinks; shipped and
  * dropped ones age out. Empty groups are left out. */
@@ -79,10 +94,8 @@ export function groupGripes(rows: GripeRecord[], nowSeconds: number): GripeGroup
   const groups = new Map<GripeGroupKey, GripeRecord[]>()
   for (const r of rows) {
     const key = BY_STATUS[r.status ?? ''] ?? 'look'
-    if (key === 'shipped' && nowSeconds - (r.shipped_at ?? r.updated ?? 0) > AGE_OUT_DAYS * DAY)
-      continue
-    if (key === 'dropped' && nowSeconds - (r.dropped_at ?? r.updated ?? 0) > AGE_OUT_DAYS * DAY)
-      continue
+    const done = doneAt(key, r)
+    if (done !== null && nowSeconds - done > AGE_OUT_DAYS * DAY) continue
     groups.set(key, [...(groups.get(key) ?? []), r])
   }
   const order = Object.keys(TITLES) as GripeGroupKey[]
@@ -99,6 +112,7 @@ export function groupGripes(rows: GripeRecord[], nowSeconds: number): GripeGroup
 export function since(r: GripeRecord): number {
   if (r.status === 'kept') return r.kept_at ?? r.merged_at ?? r.created ?? 0
   if (r.status === 'shipped') return r.shipped_at ?? 0
+  if (r.status === 'in_linear') return r.linear_at ?? 0
   if (r.status === 'ready_to_try') return r.merged_at ?? r.created ?? 0
   return r.created ?? 0
 }
@@ -110,13 +124,14 @@ export function waited(seconds: number | null, nowSeconds: number): string {
   return days < 1 ? 'today' : `${days}d`
 }
 
-export type GripeAction = 'launch' | 'keep' | 'unkeep' | 'undo' | 'drop' | 'open'
+export type GripeAction = 'launch' | 'keep' | 'unkeep' | 'undo' | 'drop' | 'open' | 'linear'
 
 /** What each row offers, main action first. */
 export function actionsFor(r: GripeRecord): GripeAction[] {
   switch (r.status) {
-    case 'new':
     case 'feature':
+      return ['linear', 'launch', 'drop']
+    case 'new':
     case 'queued':
       return ['launch', 'drop']
     case 'working':
@@ -137,6 +152,7 @@ export function actionsFor(r: GripeRecord): GripeAction[] {
 
 export const ACTION_LABEL: Record<GripeAction, string> = {
   launch: 'Launch',
+  linear: 'Send to Linear',
   keep: 'Keep',
   unkeep: 'Un-keep',
   undo: 'Undo',

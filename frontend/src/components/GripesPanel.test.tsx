@@ -33,7 +33,7 @@ const rec = (id: string, status: string, extra: object = {}) => ({
   ...extra,
 })
 
-function stub(gripes: object[], detail: object = {}, status: object = {}) {
+function stub(gripes: object[], detail: object = {}, status: object = {}, list: object = {}) {
   const calls: { url: string; method: string; body: unknown }[] = []
   vi.stubGlobal(
     'fetch',
@@ -45,7 +45,7 @@ function stub(gripes: object[], detail: object = {}, status: object = {}) {
         body: init?.body ? JSON.parse(String(init.body)) : null,
       })
       const data = u.endsWith('/gripe/list')
-        ? { gripes, version: 'v1' }
+        ? { gripes, version: 'v1', ...list }
         : u.endsWith('/gripe/version')
           ? { version: 'v1' }
           : u.endsWith('/detail')
@@ -119,6 +119,53 @@ describe('GripesPanel', () => {
     expect(screen.getByTestId('gripe-launch-b')).toBeTruthy()
     expect(screen.getByTestId('gripes-feature').textContent).toContain('a new button')
     expect(screen.getByTestId('gripe-launch-c')).toBeTruthy()
+  })
+
+  it('sends a feature to Linear only when pressed, and links to it afterwards', async () => {
+    const calls = stub(
+      [
+        rec('f', 'feature', { why: 'a new graph' }),
+        rec('n', 'new'),
+        rec('l', 'in_linear', {
+          linear_id: 'QUA-7',
+          linear_url: 'https://linear.app/x/issue/QUA-7/t',
+          linear_at: NOW,
+        }),
+        rec('x', 'in_linear', { linear_id: 'QUA-8', linear_url: 'javascript:1', linear_at: NOW }),
+      ],
+      {},
+      {},
+      { linear: { problem: null } }
+    )
+    show()
+    const send = await screen.findByTestId('gripe-linear-f')
+    expect(screen.queryByTestId('gripe-linear-n')).toBeNull()
+    expect(screen.queryByTestId('gripes-linear-hint')).toBeNull()
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(0)
+    fireEvent.click(send)
+    fireEvent.click(send) // a second press does nothing
+    expect((await screen.findByText('Sending…')).hasAttribute('disabled')).toBe(true)
+    const posts = calls.filter((c) => c.method === 'POST')
+    expect(posts.map((c) => c.url.replace(/^.*\/gripe/, ''))).toEqual(['/f/linear'])
+    const link = screen.getByTestId('gripe-linear-link-l')
+    expect(link.textContent).toBe('In Linear: QUA-7')
+    expect(link.getAttribute('href')).toBe('https://linear.app/x/issue/QUA-7/t')
+    expect(screen.getByText('In Linear: QUA-8').tagName).toBe('SPAN') // not a Linear address
+  })
+
+  it('keeps the Linear button there but off, with the reason, until the key is set up', async () => {
+    const off = { linear: { problem: 'the Linear key is not set up yet' } }
+    stub([rec('f', 'feature')], {}, {}, off)
+    show()
+    const send = await screen.findByTestId('gripe-linear-f')
+    expect(send.hasAttribute('disabled')).toBe(true)
+    expect(screen.getByTestId('gripes-linear-hint').textContent).toContain('not set up yet')
+    expect(screen.getByTestId('gripe-launch-f').hasAttribute('disabled')).toBe(false)
+    cleanup()
+    stub([rec('f', 'feature')]) // no Linear team set on this machine
+    show()
+    await screen.findByTestId('gripe-launch-f')
+    expect(screen.queryByTestId('gripe-linear-f')).toBeNull()
   })
 
   it('asks before Drop stops a worker', async () => {
