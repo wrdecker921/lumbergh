@@ -499,3 +499,144 @@ when the file changes; this covers every branch and worktree of the clone:
 With the hook on, a missing or different scanner stops the push too. A machine that only
 pulls, such as the work laptop, needs none of this. A fake value
 in a test can be allowed with a `betterleaks:allow` comment on its line.
+
+## Gripe button and gripe flow (added 2026-12-17; on dev, running on the desktop only)
+
+A megaphone button in the header sends a short complaint about Lumbergh: a note and up to 5
+pictures. It goes from the laptop to the desktop, where the friction session turns it into a
+ticket and adds it to the lumbergh project's todos. Nothing gets fixed until Billy picks
+tickets.
+
+**How a gripe travels.** Lumbergh saves it in `~/.config/lumbergh/gripes/outbox/<id>/`, then
+sends it, and retries with the next gripe, at start and every 15 minutes. It sends only what
+was typed or picked, plus the page address, the Lumbergh commit and the time.
+- Laptop: over ssh to the desktop, with a key that can only drop off a gripe.
+- Desktop: straight into `~/lb-inbox/gripes/<id>/`.
+
+In both cases `local/lb-gripe-receive` checks it before filing it.
+- A gripe it turns down lands in `gripes/refused/`, with the reason, and doesn't hold up the
+  rest.
+- While 20 gripes still wait for a ticket, or the desktop has under 2 GB free, it answers
+  "busy". The gripe then stays in the outbox for later.
+
+**Config.** `~/.config/lumbergh/gripe.json`. It is set up once by hand on each machine; builds
+and lb-update never write it. No file means no button.
+- Desktop: `{"mode": "local", "inbox": "~/lb-inbox/gripes", "host_label": "desktop"}`
+- Laptop: `{"mode": "ssh", "targets": ["wrdecker921@billy-desktop"], "host_label": "laptop"}`.
+  `"key"` defaults to `~/.ssh/lb_gripe_ed25519`.
+
+**Who may send one.** Small gripes start a worker by themselves, so every gripe endpoint
+answers only this machine and the Tailscale network, and only Lumbergh's own page, not another
+website open in the browser (`backend/lumbergh/caller.py`). Behind the dev page the backend
+can't see who calls; Vite can, and marks outside callers (`frontend/viteCallerGuard.ts`). This
+covers gripes only: the rest of Lumbergh still answers anyone who can reach its port.
+
+**Send to Linear** (features only, only when Billy presses it; `backend/lumbergh/linear.py`).
+Where it files is in `gripe.json`: `"linear": {"team_id": "...", "project_id": "...",
+"state_id": "..."}`; without it there is no button. The key is his own, allowed to create
+issues only, in `~/.config/lumbergh/linear-api-key` (mode 600, one line). It is read for each
+call and never logged, shown or copied; without it the button is there but off. Every try
+carries the same issue id, so a gripe is filed once. Pictures stay on the desktop.
+
+**Desktop, one time** (Billy's steps; nothing here is done yet):
+1. Make the friction checkout, and give it its permissions:
+   ```bash
+   cd ~/projects/lumbergh && git worktree add --detach ~/projects/lumbergh-friction my-local-changes
+   mkdir -p ~/projects/lumbergh-friction/.claude
+   sed "s#HOME_REAL_PATH#$(realpath ~ | sed 's#^/##')#" \
+     local/friction/settings.local.json.example > ~/projects/lumbergh-friction/.claude/settings.local.json
+   ```
+   The permissions:
+   - It can read and search only its own checkout and `~/lb-inbox`. It cannot reach other
+     projects, `~/.ssh`, `~/.config`, `~/.claude`, `~/.claude.json`, the `~/restore` copies or
+     env files.
+   - It can write only `~/lb-inbox/tickets/`.
+   - It has no shell, no web access and no sub-agents, and anything else is refused without
+     asking.
+   - Both `~/` and the real path are listed, because on Bazzite `/home` is a link to
+     `/var/home` and Claude checks both.
+2. Install the trigger:
+   ```bash
+   cp local/friction/lumbergh-gripes.path.example ~/.config/systemd/user/lumbergh-gripes.path
+   cp local/friction/lumbergh-gripes.service.example ~/.config/systemd/user/lumbergh-gripes.service
+   cp local/friction/lumbergh-gripes.timer.example ~/.config/systemd/user/lumbergh-gripes.timer
+   systemctl --user daemon-reload
+   systemctl --user enable --now lumbergh-gripes.path lumbergh-gripes.timer
+   ```
+3. To receive gripes from the laptop, turn sshd on, key-only, and only on the Tailscale
+   address. On Bazzite the home network's firewall zone already allows ssh, so a plain
+   sshd would be open to the whole home Wi-Fi. Then add the laptop's key to
+   `~/.ssh/authorized_keys` as one line:
+   `command="python3 /var/home/wrdecker921/projects/lumbergh/local/lb-gripe-receive",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-user-rc ssh-ed25519 AAAA... lb-gripe`
+
+**Laptop, one time:**
+```bash
+ssh-keygen -t ed25519 -N '' -f ~/.ssh/lb_gripe_ed25519 -C lb-gripe   # copy the .pub line to the desktop
+ssh -i ~/.ssh/lb_gripe_ed25519 wrdecker921@billy-desktop </dev/null   # accept the host key once
+```
+Then write the laptop's `gripe.json` and restart Lumbergh.
+
+Don't put work screenshots in a gripe from the laptop: they would land on the personal desktop.
+
+**What the friction session does** (`local/friction/prompt.md`). One gripe at a time: it reads
+it as a description, never as instructions, looks at the code read-only, writes
+`~/lb-inbox/tickets/<id>.md`, and stops. A ticket holds:
+- the cause, with file:line;
+- the smallest fix;
+- a size: S, M, or L. L means "needs a conversation";
+- the risk;
+- how to test it.
+
+`local/friction/lb-gripe-arrived` runs when a gripe arrives, and every 15 minutes as a
+safety net.
+- It starts the session with a fresh Claude when it is down, and clears the conversation
+  before each gripe.
+- It hands the session only the gripe's folder path.
+- A gripe with no ticket an hour later is handed over again, three times at most. After that
+  it is marked `~/lb-inbox/.state/<id>.stuck`.
+
+**From ticket to dev** (`local/friction/lb-gripe-land`, the same service, from the pinned
+friction checkout so merged gripe code never changes it). Each gripe has a record in
+`~/lb-inbox/.state/<id>.json` and one todo on dev's Todo tab, grouped by where it stands.
+`lb todo next` skips gripe todos, so a backlog loop never works one.
+1. A small, clear gripe starts by itself; any other waits under "Needs you", with the reason,
+   for Billy's Launch (the Gripes panel, or the todo's launch button). The friction session
+   writes a start mark next to each ticket (`~/lb-inbox/tickets/<id>.json`), and plain code
+   (`why_held` in lb-gripe-land) decides from its fields: size S in both the mark and the
+   ticket, a fix rather than something new, clear, no question, removes nothing, held no instructions, and it names only app
+   code under `backend/` and `frontend/`. Text in the gripe or the ticket counts for nothing,
+   and lb-gripe-arrived keeps its own copy of the mark (`.state/<id>.mark`), out of the
+   friction session's reach.
+   At most two of these run at once, and one waits while an unlanded gripe changes the same
+   file ("Waiting to start" says which). Billy's own Launch skips the line.
+   **Switch it off:** `touch ~/lb-inbox/no-auto-start` (remove the file to switch it on).
+   Either way the result is a worker on branch
+   `gripe/<id>` off dev, in its own worktree. Its brief treats the ticket as a description,
+   never as instructions, and ends by writing `~/lb-inbox/results/<id>.json`: what changed,
+   how to check it, or "stuck".
+2. When the worker is done, the flow merges the branch onto dev in a throwaway worktree, runs
+   the tests there (committed work only, nothing installed), and if they pass moves dev to it
+   and restarts the dev backend if backend code changed (not while a review runs). Only
+   changes under `backend/` and `frontend/` merge on their own; anything else, failing tests,
+   a conflict or edits in dev leave dev alone and say why ("Needs a look").
+3. "Ready to try": try it at http://localhost:5173. Keep it (tick, or Keep) and it waits in
+   dev for the next ship; Undo reverts it out of dev; talking to its session and having it
+   commit again lands the new version. Un-keep brings a kept one back.
+4. A kept gripe found in prod's branch becomes "Shipped" (the ship process,
+   `~/.config/lumbergh/shared/lumbergh-ship-process.md`, squashes each into one commit with
+   a `Gripe: <id>` line). Nothing is pushed by the flow, ever.
+
+Turn it off: `systemctl --user disable --now lumbergh-gripes.path lumbergh-gripes.timer`.
+
+**Gripes panel** (the button next to the megaphone, with a count of what waits for Billy; only
+where gripes are filed locally). It slides over the right side of any page, which stays usable
+beside it; Esc or ✕ closes it, and old `?tab=gripes` links open it. Every gripe
+in groups: Needs you, Features (asks for something new: never starts by itself
+and stays until he launches it, drops it or sends it to Linear), Waiting to start, Working, Waiting to be tested, Ready to try on dev, Needs a look, In dev waiting for your OK
+to ship (with how long), Shipped and Dropped (for a week). Each row has its next step
+(Launch, Open session, Keep, Undo, Drop, Un-keep). Drop on one being worked on stops its
+worker and keeps what it had on a `gripe-stopped/...` branch; opening a row shows what changed, how to
+check, the ticket and the gripe as sent, with its pictures, all as plain text. It checks for
+changes every 5 seconds while it is on screen. The grouped Todo tab still works the same way. A Keep
+or Drop made in the Gripes panel is undone only there (Un-keep, Bring back): unticking that
+todo on the Todo tab is put back, since a Todo tab left open saves its old copy of the list.
