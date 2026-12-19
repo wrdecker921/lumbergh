@@ -2,7 +2,7 @@
 
 Written 2026-09-05 on the desktop. This supersedes the old
 `selection-copy-feature.md` workflow (patch-onto-PyPI-version). Hand this doc
-to Claude Code on the laptop (LAPTOP-5IEUOK7B).
+to Claude Code on the laptop.
 
 ## What changed
 
@@ -107,7 +107,7 @@ the wscript trick (same fix as the desktop's Home Services task):
    persists across reboots, but verify with
    `tailscale.exe serve status` (from PowerShell or WSL interop); if empty:
    `tailscale.exe serve --bg --https=8444 http://localhost:8420`.
-   Phone URL: https://billy-work-laptop.tailf7ffa0.ts.net:8444
+   Phone URL: https://THIS-MACHINE.YOUR-TAILNET.ts.net:8444
 
 ## Known laptop trap
 
@@ -432,14 +432,15 @@ limit, a loop wake-up a few minutes after it was due unless the loop schedules t
 A reboot still cancels everything. The record is cleared when a new Claude process
 starts (SessionStart startup/resume), not on /compact or /clear, which keep the process.
 
-## Fedora Workstation (prepared 2026-12-15, not in use yet)
+## Fedora Workstation or KDE (prepared 2026-12-15, not in use yet)
 
-Only for a machine running Fedora Workstation. The templates in `local/fedora/` are not read
+Only for a machine running Fedora, such as the laptop. Nothing in it needs the desktop: no Bazzite,
+no `home-services`, no `~/projects`. The templates in `local/fedora/` are not read
 or installed by the Bazzite or Windows/WSL setups, or by `lb-update`.
 
 Checked in Fedora 45 containers: install, build, user service, a tmux session
-seen, and `lb-update` end to end. Not checked: a real Fedora desktop, Claude sign-in,
-Tailscale, Zed.
+seen, and `lb-update` end to end. Not checked: a real Fedora desktop, the KDE edition, Claude
+sign-in, Tailscale, Zed. The steps don't depend on the desktop environment.
 
 ```bash
 # 1. Packages. nodejs24 installs node-24, npm-24 and npx-24, so add the plain names.
@@ -470,11 +471,16 @@ loginctl enable-linger "$USER"   # optional: start at boot, before login
 ```
 
 Then add the `lb-hook` block above to each project. Update with
-`local/lb-update`: it sees the service and restarts Lumbergh inside it.
+`local/lb-update`: it sees the service and restarts Lumbergh inside it. It is healthy when
+`systemctl --user status lumbergh` says active and http://localhost:8420 opens; its log is
+`journalctl --user -u lumbergh`.
+
+Without a `workstation.env` this machine counts as a laptop, which is right. To send gripes from
+it: `docs/laptop-gripes.md`, also for moving over from WSL and taking the usage counts along.
 
 **Keep `--host 127.0.0.1`.** Lumbergh listens on every network interface by default, with no
 password unless you set one, and Fedora Workstation's firewall allows incoming ports
-1025-65535. `tailscale serve` still works with it.
+1025-65535 (other editions may differ: `firewall-cmd --list-all` shows it). `tailscale serve` still works with it.
 
 Skip `ensure_services.sh` and the Windows Task Scheduler steps above, and
 `contrib/systemd` (a system-wide service for the PyPI version).
@@ -539,7 +545,7 @@ over it. The build is the same everywhere. `dev-backend start` copies the file t
 sandbox with the rest of prod's data. It is not called `.env` because Claude's own settings here
 refuse to read files of that name.
 
-Desktop only so far: the whole gripe system below. A new desktop-only feature asks
+Desktop only so far: the gripe system below (a laptop can be set up to send). A new desktop-only feature asks
 `workstation.is_desktop()` (`backend/lumbergh/workstation.py`) in the backend.
 
 ## What gets used: counts only (added 2026-12-19)
@@ -548,7 +554,8 @@ Lumbergh counts what is used here: tabs and buttons by name, the steps of a revi
 gripe, when a session stops working or starts waiting, that something was sent to it, and
 errors. On by default on every machine, nothing to set up. The file is
 `~/.config/lumbergh/usage.sqlite`, the dev sandbox's is in its own data folder, and neither is
-ever sent anywhere.
+ever sent anywhere. To take the history to a new install, copy it there with `usage.key` before
+Lumbergh first runs; `local/lb-usage --file PATH` reads a copy without that.
 
 ```bash
 local/lb-usage            # the last 7 days as plain text; safe to paste. --days N, --dev
@@ -568,8 +575,9 @@ every way in. To count something else, add its name to `EVENTS` there; for a but
 
 ## Gripe button and gripe flow (added 2026-12-17; desktop only)
 
-Needs both `LUMBERGH_WORKSTATION=desktop` (above) and a `gripe.json` (below). Without either, the
-page shows no megaphone and no Gripes button, and the server refuses every gripe call.
+Needs both `LUMBERGH_WORKSTATION=desktop` (above) and a `gripe.json` (below). Any other machine
+can at most send: if its `gripe.json` names the desktop it has the megaphone and nothing else.
+Without one the page shows nothing of gripes, and the server refuses every gripe call.
 
 A megaphone button in the header sends a short complaint about Lumbergh: a note and up to 5
 pictures. The friction session turns it into a ticket and adds it to the lumbergh project's
@@ -579,20 +587,20 @@ todos. Small, clear ones start by themselves; the rest wait for Billy.
 sends it, and retries with the next gripe, at start and every 15 minutes. It sends only what
 was typed or picked, plus the page address, the Lumbergh commit and the time.
 - Desktop: straight into `~/lb-inbox/gripes/<id>/`.
-- From another machine, over ssh to the desktop, with a key that can only drop off a gripe.
-  Built but not in use: the laptop's switch says `laptop`, which turns gripes off there.
+- Laptop: over ssh and Tailscale to the desktop, with a key that can only hand in a gripe. It is
+  deleted there once the desktop has it. Setting it up: `docs/laptop-gripes.md`.
 
 In both cases `local/lb-gripe-receive` checks it before filing it.
 - A gripe it turns down lands in `gripes/refused/`, with the reason, and doesn't hold up the
   rest.
-- While 20 gripes still wait for a ticket, or the desktop has under 2 GB free, it answers
-  "busy". The gripe then stays in the outbox for later.
+- While 20 gripes still wait for a ticket (10 of a laptop's), a laptop sent 30 within the hour, or
+  the desktop has under 2 GB free, it answers "busy". The gripe then stays in the outbox for later.
 
 **Config.** `~/.config/lumbergh/gripe.json`. It is set up once by hand on each machine; builds
 and lb-update never write it. No file means no gripes there.
 - Desktop: `{"mode": "local", "inbox": "~/lb-inbox/gripes", "host_label": "desktop"}`
-- Another machine (not in use): `{"mode": "ssh", "targets": ["wrdecker921@billy-desktop"], "host_label": "laptop"}`.
-  `"key"` defaults to `~/.ssh/lb_gripe_ed25519`.
+- Laptop: `{"mode": "ssh", "targets": ["USER@100.x.y.z"]}`, next to `gripe_known_hosts` with the
+  desktop's host key. `"key"` defaults to `~/.ssh/lb_gripe_ed25519`.
 
 **Who may send one.** Small gripes start a worker by themselves, so every gripe endpoint
 answers only this machine and the Tailscale network, and only Lumbergh's own page, not another
@@ -632,20 +640,7 @@ carries the same issue id, so a gripe is filed once. Pictures stay on the deskto
    systemctl --user daemon-reload
    systemctl --user enable --now lumbergh-gripes.path lumbergh-gripes.timer
    ```
-3. To receive gripes from the laptop, turn sshd on, key-only, and only on the Tailscale
-   address. On Bazzite the home network's firewall zone already allows ssh, so a plain
-   sshd would be open to the whole home Wi-Fi. Then add the laptop's key to
-   `~/.ssh/authorized_keys` as one line:
-   `command="python3 /var/home/wrdecker921/projects/lumbergh/local/lb-gripe-receive",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-user-rc ssh-ed25519 AAAA... lb-gripe`
-
-**Another machine, one time** (not in use; its switch would have to say `desktop`):
-```bash
-ssh-keygen -t ed25519 -N '' -f ~/.ssh/lb_gripe_ed25519 -C lb-gripe   # copy the .pub line to the desktop
-ssh -i ~/.ssh/lb_gripe_ed25519 wrdecker921@billy-desktop </dev/null   # accept the host key once
-```
-Then write its `gripe.json` and restart Lumbergh.
-
-Don't put work screenshots in a gripe from the laptop: they would land on the personal desktop.
+3. To receive gripes from the laptop: `docs/laptop-gripes.md`, both machines, step by step.
 
 **What the friction session does** (`local/friction/prompt.md`). One gripe at a time: it reads
 it as a description, never as instructions, looks at the code read-only, writes
