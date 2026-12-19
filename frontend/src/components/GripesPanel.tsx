@@ -5,6 +5,8 @@ import { getApiBase } from '../config'
 import { useGripes } from '../hooks/useGripes'
 import {
   ACTION_LABEL,
+  askFor,
+  labelFor,
   YOUR_MOVE,
   actionsFor,
   groupGripes,
@@ -18,7 +20,11 @@ import {
 /** How often the view asks whether anything changed, while it is on screen. */
 const POLL_MS = 5000
 const ASK_MS = 120_000
-const DOING: Partial<Record<GripeAction, string>> = { launch: 'Starting…', linear: 'Sending…' }
+const DOING: Partial<Record<GripeAction, string>> = {
+  launch: 'Starting…',
+  linear: 'Sending…',
+  merge: 'Testing…',
+}
 /** Rows that say why they are where they are: held, in line, stopped, or (at work) why a
  * Drop has not gone through. */
 const SHOWS_WHY = new Set(['new', 'feature', 'queued', 'working', 'waiting', 'needs_a_look'])
@@ -140,7 +146,7 @@ function RowAction({
   onAct: (g: GripeRecord, a: GripeAction) => void
 }) {
   const { setOpen } = useGripes()
-  const label = a === 'unkeep' && g.status === 'dropped' ? 'Bring back' : ACTION_LABEL[a]
+  const label = labelFor(g, a)
   if (a === 'open')
     return (
       <Link
@@ -159,7 +165,8 @@ function RowAction({
   return (
     <button
       onClick={() => onAct(g, a)}
-      disabled={asked !== null || Boolean(off)}
+      // A Merge may wait for dev or for its tests: until then he can still choose otherwise.
+      disabled={(asked !== null && !(asked === 'merge' && a !== 'merge')) || Boolean(off)}
       title={off ?? undefined}
       data-testid={`gripe-${a}-${g.id}`}
       data-track={`gripe.press.${a}`}
@@ -171,6 +178,24 @@ function RowAction({
     >
       {(asked === a && DOING[a]) || label}
     </button>
+  )
+}
+
+/** Why the row is where it is, whole: cut short, it left out the part that mattered. */
+function RowNote({ g }: { g: GripeRecord }) {
+  const note = SHOWS_WHY.has(g.status ?? '')
+    ? g.why
+    : (g.status === 'kept' || g.status === 'shipped') && g.left_out
+      ? `The second version is not included; it is still on branch ${g.left_out}.`
+      : null
+  if (!note) return null
+  return (
+    <p
+      className="mt-1 pl-5 text-xs text-text-secondary [overflow-wrap:anywhere]"
+      data-testid={`gripe-why-${g.id}`}
+    >
+      {note}
+    </p>
   )
 }
 
@@ -221,21 +246,17 @@ function GripeItem({
           {g.title || '(no title)'}
         </span>
       </div>
-      <div className="mt-1 flex items-center gap-2 pl-5 text-xs text-text-tertiary">
+      <RowNote g={g} />
+      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 pl-5 text-xs text-text-tertiary">
         <span data-testid={`gripe-age-${g.id}`}>
           {kept ? `in dev ${waited(since(g), now)}` : waited(since(g), now)}
         </span>
-        {SHOWS_WHY.has(g.status ?? '') && g.why && (
-          <span className="min-w-0 truncate text-text-secondary" title={g.why}>
-            {g.why}
-          </span>
-        )}
         {g.status === 'ready_to_try' && g.how_to_check && (
-          <span className="min-w-0 truncate text-text-secondary" title={g.how_to_check}>
+          <span className="min-w-0 flex-1 truncate text-text-secondary" title={g.how_to_check}>
             {g.how_to_check}
           </span>
         )}
-        <span className="ml-auto flex shrink-0 items-center gap-1.5">
+        <span className="ml-auto flex shrink-0 max-w-full flex-wrap items-center justify-end gap-1.5">
           {asked && <span data-testid={`gripe-asked-${g.id}`}>asked…</span>}
           {actions.map((a, i) => (
             <RowAction
@@ -244,7 +265,13 @@ function GripeItem({
               action={a}
               main={i === 0 && a !== 'open'}
               asked={asked}
-              off={a === 'linear' ? linearProblem : null}
+              off={
+                a === 'linear'
+                  ? linearProblem
+                  : a === 'merge' && !g.second?.merge
+                    ? 'This one needs a hand merge'
+                    : null
+              }
               onAct={onAct}
             />
           ))}
@@ -298,7 +325,7 @@ function GripeList({
                 g={g}
                 now={now}
                 yourMove={YOUR_MOVE.has(grp.key)}
-                asked={asked[g.id] ?? null}
+                asked={asked[g.id] ?? (g.merging ? 'merge' : null)}
                 linearProblem={linearProblem}
                 onAct={onAct}
               />
@@ -345,7 +372,10 @@ function GripesView({ onClose }: { onClose: () => void }) {
       setAsked((s) =>
         Object.fromEntries(
           Object.entries(s).filter(
-            ([id, a]) => where.get(id) === `${a.status}/${a.inDev}` && Date.now() - a.at < ASK_MS
+            ([id, a]) =>
+              a.action !== 'merge' && // the list itself says how that goes (`merging`)
+              where.get(id) === `${a.status}/${a.inDev}` &&
+              Date.now() - a.at < ASK_MS
           )
         )
       )
@@ -375,10 +405,16 @@ function GripesView({ onClose }: { onClose: () => void }) {
     if (a === 'drop' && atWork && !window.confirm('Stop this worker and drop the gripe?')) return
     setAsked((s) => ({
       ...s,
-      [g.id]: { action: a, status: g.status, inDev: g.in_dev, at: Date.now() },
+      [g.id]: {
+        action: a,
+        status: g.status,
+        inDev: g.in_dev,
+        at: Date.now(),
+      },
     }))
     setProblem(null)
-    const d = await call(`${getApiBase()}/gripe/${enc(g.id)}/${a}`, {})
+    const { choice, body } = askFor(g, a)
+    const d = await call(`${getApiBase()}/gripe/${enc(g.id)}/${choice}`, body)
     if (typeof d.problem === 'string') {
       setProblem(`${ACTION_LABEL[a]}: ${d.problem}`)
       setAsked((s) => {

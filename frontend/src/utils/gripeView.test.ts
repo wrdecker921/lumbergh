@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { actionsFor, groupGripes, waited, type GripeRecord } from './gripeView'
+import { actionsFor, askFor, groupGripes, labelFor, waited, type GripeRecord } from './gripeView'
 
 const NOW = 1_800_000_000
 const DAY = 86_400
@@ -80,7 +80,7 @@ describe('gripes view', () => {
     expect(actionsFor(g('a', 'working'))).toEqual(['open', 'drop'])
     expect(actionsFor(g('a', 'waiting'))).toEqual(['open', 'drop'])
     expect(actionsFor(g('a', 'ready_to_try', { in_dev: true }))).toEqual(['keep', 'undo', 'open'])
-    expect(actionsFor(g('a', 'needs_a_look', { in_dev: true }))).toEqual(['undo', 'open'])
+    expect(actionsFor(g('a', 'needs_a_look', { in_dev: true }))).toEqual(['keep', 'undo', 'open'])
     expect(actionsFor(g('a', 'needs_a_look'))).toEqual(['drop', 'open'])
     expect(actionsFor(g('a', 'kept'))).toEqual(['unkeep'])
     expect(actionsFor(g('a', 'shipped'))).toEqual([])
@@ -90,5 +90,28 @@ describe('gripes view', () => {
     expect(waited(NOW - 100, NOW)).toBe('today')
     expect(waited(NOW - 3 * DAY, NOW)).toBe('3d')
     expect(waited(null, NOW)).toBe('')
+  })
+
+  it('offers both ways on when a second version waits behind one in dev', () => {
+    const second = { merge: true, head: 'abc' }
+    const held = g('h', 'needs_a_look', { in_dev: true, second })
+    expect(actionsFor(held)).toEqual(['merge', 'keep', 'undo', 'open'])
+    expect(labelFor(held, 'keep')).toBe('Keep the first')
+    expect(labelFor(g('r', 'ready_to_try'), 'keep')).toBe('Keep')
+    // A follow-up that got stuck leaves the one in dev his to keep.
+    expect(actionsFor(g('n', 'needs_a_look', { in_dev: true }))).toEqual(['keep', 'undo', 'open'])
+    // Both say which version this row showed.
+    expect(askFor(held, 'merge')).toEqual({ choice: 'merge', body: { head: 'abc' } })
+    expect(askFor(held, 'keep')).toEqual({ choice: 'keep_first', body: { head: 'abc' } })
+    expect(askFor(g('r', 'ready_to_try'), 'keep')).toEqual({ choice: 'keep', body: {} })
+    expect(askFor(g('r', 'ready_to_try', { version: 'v1' }), 'keep').body).toEqual({ head: 'v1' })
+    // Nothing of it in dev: there is no first one to keep, only one that needs his OK or a hand.
+    const only = g('x', 'needs_a_look', { second })
+    expect(actionsFor(only)).toEqual(['merge', 'drop', 'open'])
+    expect(labelFor(only, 'merge')).toBe('Merge it')
+    expect(actionsFor(g('y', 'needs_a_look', { second: { merge: false, head: 'abc' } }))).toEqual([
+      'drop',
+      'open',
+    ])
   })
 })

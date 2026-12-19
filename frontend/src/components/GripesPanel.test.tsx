@@ -270,4 +270,44 @@ describe('GripesPanel', () => {
     await new Promise((r) => setTimeout(r, 20))
     expect(container.querySelector('[data-testid^="gripes-"]')).toBeNull()
   })
+
+  it('says the whole reason, and offers both ways on for a second version', async () => {
+    const why =
+      'The first version is on dev, the second is waiting: it needs your OK, because it changes backend/lumbergh/usage.py'
+    const held = { in_dev: true, session: 'w', why }
+    const calls = stub([
+      rec('a', 'needs_a_look', { ...held, second: { merge: true, head: 'abc' } }),
+      rec('b', 'needs_a_look', { ...held, second: { merge: false, head: 'abc' } }),
+      rec('c', 'kept', { in_dev: true, left_out: 'gripe/c' }),
+    ])
+    show()
+    const note = await screen.findByTestId('gripe-why-a')
+    expect(note.textContent).toBe(why)
+    expect(note.className).not.toContain('truncate')
+    expect(screen.getByTestId('gripe-merge-a').textContent).toBe('Merge the second')
+    expect(screen.getByTestId('gripe-keep-a').textContent).toBe('Keep the first')
+    expect(screen.getByTestId('gripe-undo-a')).toBeTruthy()
+    // One that needs a hand can't be pressed; the other way on can.
+    expect((screen.getByTestId('gripe-merge-b') as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByTestId('gripe-keep-b') as HTMLButtonElement).disabled).toBe(false)
+    expect(screen.getByTestId('gripe-why-c').textContent).toContain('still on branch gripe/c')
+    fireEvent.click(screen.getByTestId('gripe-merge-a'))
+    await waitFor(() =>
+      expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/gripe/a/merge'))).toBe(true)
+    )
+    cleanup()
+    const again = stub([
+      rec('a', 'needs_a_look', { ...held, second: { merge: true, head: 'abc' }, merging: true }),
+      rec('d', 'needs_a_look', { ...held, second: { merge: true, head: 'abc' } }),
+    ])
+    show()
+    expect((await screen.findByTestId('gripe-merge-a')).textContent).toBe('Testing…')
+    // While it waits he can still choose otherwise, but not ask for it twice.
+    expect((screen.getByTestId('gripe-merge-a') as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByTestId('gripe-undo-a') as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.click(screen.getByTestId('gripe-keep-d'))
+    await waitFor(() =>
+      expect(again.find((c) => c.url.endsWith('/d/keep_first'))?.body).toEqual({ head: 'abc' })
+    )
+  })
 })

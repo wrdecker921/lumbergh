@@ -27,6 +27,7 @@ export const TRACKED = [
   'gripe.press.undo',
   'gripe.press.drop',
   'gripe.press.linear',
+  'gripe.press.merge',
   'gripe.press.open',
   'error.page',
 ] as const

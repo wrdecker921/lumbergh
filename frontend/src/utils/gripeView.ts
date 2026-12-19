@@ -14,6 +14,15 @@ export interface GripeRecord {
   why: string | null
   /** Some of its work is merged into dev (Undo takes it out). */
   in_dev: boolean
+  /** The version that waits, maybe behind an earlier one in dev; `merge`: his Merge can take
+   * it in, else it needs a hand. */
+  second?: { merge: boolean; head: string } | null
+  /** The version in dev (its commit). */
+  version?: string | null
+  /** His Merge is being tested. */
+  merging?: boolean
+  /** He kept the first version over a second one: the branch that one is still on. */
+  left_out?: string | null
   created: number | null
   updated: number | null
   merged_at: number | null
@@ -117,7 +126,21 @@ export function waited(seconds: number | null, nowSeconds: number): string {
   return days < 1 ? 'today' : `${days}d`
 }
 
-export type GripeAction = 'launch' | 'keep' | 'unkeep' | 'undo' | 'drop' | 'open' | 'linear'
+export type GripeAction =
+  | 'launch'
+  | 'keep'
+  | 'unkeep'
+  | 'undo'
+  | 'drop'
+  | 'open'
+  | 'linear'
+  | 'merge'
+
+/** One that needs a look: his Merge if a version waits for it, then what is in dev, if any. */
+function actionsForHeld(r: GripeRecord): GripeAction[] {
+  if (r.in_dev) return r.second ? ['merge', 'keep', 'undo', 'open'] : ['keep', 'undo', 'open']
+  return r.second?.merge ? ['merge', 'drop', 'open'] : ['drop', 'open']
+}
 
 /** What each row offers, main action first. */
 export function actionsFor(r: GripeRecord): GripeAction[] {
@@ -133,7 +156,7 @@ export function actionsFor(r: GripeRecord): GripeAction[] {
     case 'ready_to_try':
       return ['keep', 'undo', 'open']
     case 'needs_a_look':
-      return [r.in_dev ? 'undo' : 'drop', 'open']
+      return actionsForHeld(r)
     case 'kept':
       return ['unkeep']
     case 'dropped':
@@ -151,4 +174,22 @@ export const ACTION_LABEL: Record<GripeAction, string> = {
   undo: 'Undo',
   drop: 'Drop',
   open: 'Open session',
+  merge: 'Merge the second',
+}
+
+/** What to ask the server for. About a version that waits, it says which one this row showed:
+ * refused if there is another by now. */
+export function askFor(r: GripeRecord, a: GripeAction): { choice: string; body: object } {
+  const body = r.second ? { head: r.second.head } : {}
+  if (a === 'keep' && r.second) return { choice: 'keep_first', body }
+  if (a === 'keep' && r.version) return { choice: a, body: { head: r.version } }
+  return { choice: a, body: a === 'merge' ? body : {} }
+}
+
+/** What a button says on this row. */
+export function labelFor(r: GripeRecord, a: GripeAction): string {
+  if (a === 'unkeep' && r.status === 'dropped') return 'Bring back'
+  if (a === 'keep' && r.second) return 'Keep the first'
+  if (a === 'merge' && !r.in_dev) return 'Merge it'
+  return ACTION_LABEL[a]
 }
