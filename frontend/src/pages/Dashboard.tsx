@@ -1,3 +1,4 @@
+import { track } from '../utils/track'
 import { useState, useEffect, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
@@ -447,6 +448,7 @@ function describeErrorDetail(detail: unknown): string | undefined {
 
 export default function Dashboard() {
   const navigate = useNavigate()
+  useEffect(() => track('nav.home'), [])
   const [sessions, setSessions] = useState<Session[]>([])
   const [babysits, setBabysits] = useState<BabysitEntry[]>([])
   const [loading, setLoading] = useState(true)

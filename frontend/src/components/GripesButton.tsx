@@ -14,6 +14,7 @@ export default function GripesButton({ iconSize = 14 }: { iconSize?: number }) {
       aria-label={label}
       aria-expanded={open}
       data-testid="gripes-btn"
+      data-track={open ? undefined : 'gripe.panel'}
       className={`relative w-8 h-8 rounded-[var(--radius-md)] hover:bg-control-bg-hover flex items-center justify-center hover:text-text-primary transition-colors cursor-pointer ${
         open ? 'bg-control-bg-hover text-text-primary' : 'bg-control-bg text-text-tertiary'
       }`}

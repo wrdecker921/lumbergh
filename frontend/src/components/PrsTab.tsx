@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
 import { getApiBase } from '../config'
+import { track } from '../utils/track'
 import ReviewChangesButton, { type ReviewJob } from './ReviewChanges'
 
 /** One pull request, as the backend's PR inbox (lumbergh.pr_triage) lists it. */
@@ -156,6 +157,7 @@ function PrItem({
           rel="noreferrer"
           className="shrink-0 font-mono text-text-tertiary hover:underline"
           title="Open on GitHub"
+          data-track="pr.open_github"
         >
           #{p.number}
         </a>
@@ -181,6 +183,7 @@ function PrItem({
             <button
               onClick={() => onReview(p)}
               disabled={busy !== null}
+              data-track="pr.review"
               data-testid={`pr-review-${p.number}`}
               className="px-2.5 py-0.5 rounded border border-action bg-action/25 text-text-primary font-medium hover:bg-action/40 disabled:opacity-50"
             >
@@ -289,6 +292,8 @@ export default function PrsTab({
   )
   const refreshList = () => void fetchInbox(sessionName, true).then(apply)
   const loadJob = () => fetchJob(sessionName).then(setJob)
+
+  useEffect(() => track('pr.list'), [])
 
   useEffect(() => {
     let gone = false

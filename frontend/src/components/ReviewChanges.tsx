@@ -270,6 +270,7 @@ function ReviewButton({
         }}
         disabled={running && !looping}
         data-testid="review-changes"
+        data-track={ready ? 'review.open' : undefined}
         title={title}
         className={`inline-flex items-center gap-1 rounded text-xs ${
           compact ? 'p-1' : 'px-2 py-1'
@@ -1199,6 +1200,7 @@ function ReviewFooter({
       )}
       <button
         onClick={() => act('dismiss')}
+        data-track="review.dismiss"
         className="px-3 py-1.5 rounded bg-control-bg hover:bg-control-bg-hover"
       >
         Dismiss
@@ -1225,6 +1227,7 @@ function ReviewFooter({
           onClick={() => act('send')}
           disabled={isFolder(target) && !sendTo}
           data-testid="review-send"
+          data-track="review.send"
           title="Types one line into the session (only when it is idle) pointing at the saved review"
           className="px-3 py-1.5 rounded bg-action text-white hover:opacity-90 disabled:opacity-50"
         >

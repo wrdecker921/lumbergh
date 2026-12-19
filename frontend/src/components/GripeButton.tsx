@@ -21,6 +21,7 @@ export default function GripeButton({ iconSize = 14 }: { iconSize?: number }) {
         title="Gripe about Lumbergh"
         aria-label="Gripe about Lumbergh"
         data-testid="gripe-btn"
+        data-track="gripe.megaphone"
         className="w-8 h-8 rounded-[var(--radius-md)] bg-control-bg hover:bg-control-bg-hover flex items-center justify-center text-text-tertiary hover:text-text-primary transition-colors cursor-pointer"
       >
         <Megaphone size={iconSize} />

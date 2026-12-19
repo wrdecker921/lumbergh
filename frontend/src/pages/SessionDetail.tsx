@@ -40,6 +40,7 @@ import { useSessionSwitchKeys } from '../hooks/useSessionSwitchKeys'
 import { useSessionView } from '../hooks/useSessionView'
 import { useConversationScale } from '../hooks/useConversationScale'
 import ZenTerminal from '../components/ZenTerminal'
+import { track } from '../utils/track'
 import PrsTab from '../components/PrsTab'
 import { useFocusMode } from '../hooks/useFocusMode'
 import { useSessionPanels } from '../hooks/useSessionPanels'
@@ -111,6 +112,9 @@ export default function SessionDetail() {
   const navigate = useNavigate()
   const isDesktop = useIsDesktop()
   useSessionSwitchKeys(name)
+  useEffect(() => {
+    if (name) track('nav.session')
+  }, [name])
   const { focus, setFocus, togglePanel, toggleMain } = useFocusMode()
   const { view, toggleView } = useSessionView()
   const { scale, setScale } = useConversationScale()
@@ -689,6 +693,7 @@ export default function SessionDetail() {
       {maximized && (
         <button
           data-testid="tab-terminal"
+          data-track="nav.tab.terminal"
           onClick={() => setFullPane('terminal')}
           onDoubleClick={handleTogglePanel}
           className={`select-none flex items-center gap-1.5 px-3 py-1 rounded text-sm font-medium transition-colors ${
@@ -705,6 +710,7 @@ export default function SessionDetail() {
         <button
           key={tab.id}
           data-testid={`tab-${tab.id === 'todos' ? 'todo' : tab.id}`}
+          data-track={`nav.tab.${tab.id}`}
           onClick={() => {
             setRightPanel(tab.id)
             setFullPane('panel')
@@ -964,6 +970,7 @@ export default function SessionDetail() {
               <button
                 key={tab.id}
                 data-testid={`tab-${tab.id === 'todos' ? 'todo' : tab.id}`}
+                data-track={`nav.tab.${tab.id}`}
                 onClick={() => {
                   setMobileTab(tab.id)
                   if (tab.id === 'git') setGitTabResetTrigger((n) => n + 1)

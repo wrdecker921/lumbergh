@@ -1,3 +1,4 @@
+import { track } from '../utils/track'
 import { Component } from 'react'
 import type { ErrorInfo, ReactNode } from 'react'
 import { AlertTriangle } from 'lucide-react'
@@ -21,6 +22,7 @@ export default class ErrorBoundary extends Component<
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error(`${this.props.label ?? 'A panel'} crashed:`, error, info.componentStack)
+    track('error.page') // that it broke, never what it said
   }
 
   render() {

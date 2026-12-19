@@ -169,6 +169,7 @@ function RowAction({
         }}
         className="px-2 py-0.5 rounded border border-border-default text-text-secondary hover:bg-control-bg-hover"
         data-testid={`gripe-open-${g.id}`}
+        data-track="gripe.press.open"
       >
         {label}
       </Link>
@@ -179,6 +180,7 @@ function RowAction({
       disabled={asked !== null || Boolean(off)}
       title={off ?? undefined}
       data-testid={`gripe-${a}-${g.id}`}
+      data-track={`gripe.press.${a}`}
       className={
         main
           ? 'px-2.5 py-0.5 rounded border border-action bg-action/25 text-text-primary font-medium hover:bg-action/40 disabled:opacity-50'
