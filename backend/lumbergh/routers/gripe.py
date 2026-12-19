@@ -15,6 +15,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 
 from lumbergh import gripe, linear, usage
 from lumbergh.caller import only_nearby
@@ -104,7 +105,11 @@ _RECORD_FIELDS = (
 _TICKET_MAX = 20_000
 _IMAGE_NAME = re.compile(r"img-[0-9]{1,2}\.(png|jpg|webp)")
 _MEDIA = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
-_CHOICES = ("undo", "keep", "unkeep", "drop")
+_CHOICES = ("undo", "keep", "keep_first", "unkeep", "drop", "merge")
+# About one held version: the page says which, and the flow checks it is still that one.
+_ABOUT = ("merge", "keep_first")
+# Asked for later, these call off a Merge that has not happened yet.
+_INSTEAD = ("keep_first", "undo", "drop")
 
 
 @router.get("/list")
@@ -152,6 +157,10 @@ def _rows(inbox: Path) -> list[dict]:
         if isinstance(record, dict):
             row = {k: record.get(k) for k in _RECORD_FIELDS}
             row["in_dev"] = bool(record.get("merges"))
+            row["second"] = _second(record.get("second"))
+            row["version"] = record.get("landed_head")  # what is in dev, for his Keep
+            row["merging"] = (inbox / "requests" / f"{path.stem}.merge").exists()
+            row["left_out"] = _left_out(record.get("left_out"))
             if _waits_for_test(inbox, path.stem, record):
                 row["status"] = "waiting"
                 if record.get("status") == "needs_a_look":
@@ -169,6 +178,18 @@ def _rows(inbox: Path) -> list[dict]:
             rows.append(row)
     usage.gripe_rows([{**r, "auto": started[r["id"]]} for r in rows])
     return rows
+
+
+def _second(held: object) -> dict | None:
+    """The version that waits, maybe behind one in dev: which, and may his Merge take it in?"""
+    if not isinstance(held, dict) or not isinstance(held.get("head"), str):
+        return None
+    return {"merge": held.get("merge") is True, "head": held["head"]}
+
+
+def _left_out(second: object) -> str | None:
+    """The branch of a second version he kept the first over."""
+    return str(second.get("branch") or "") or None if isinstance(second, dict) else None
 
 
 def _sent_to_linear(inbox: Path, gid: str) -> dict:
@@ -452,9 +473,15 @@ def _main_repo() -> str:
     return first.removeprefix("worktree ") or str(gripe.REPO)
 
 
+class ChooseBody(BaseModel):
+    # The version the row showed (its commit): the held one for Merge and "Keep the first", the
+    # one in dev for Keep.
+    head: str | None = Field(default=None, max_length=64)
+
+
 @router.post("/{gid}/{choice}")
-def choose(gid: str, choice: str):
-    """Ask the gripe flow for Undo, Keep, Un-keep or Drop.
+def choose(gid: str, choice: str, body: ChooseBody | None = None):
+    """Ask the gripe flow for Undo, Keep, Un-keep, Drop, Merge or Keep the first.
 
     Only drops a request file next to the inbox; local/friction/lb-gripe-land does the work
     (the git work for Undo) on its next pass, which the file starts at once."""
@@ -463,5 +490,35 @@ def choose(gid: str, choice: str):
     inbox = _known(gid)
     requests = inbox / "requests"
     requests.mkdir(parents=True, exist_ok=True)
-    (requests / f"{gid}.{choice}").touch()
+    with _claim(inbox, f"{gid}.choice", wait=True):  # prod and dev may both be asked
+        if choice in _ABOUT:
+            _check_version(inbox, gid, choice, body.head if body else None)
+        if choice == "keep" and body and body.head:
+            row = next((r for r in _rows(inbox) if r["id"] == gid), None)
+            if row and row["version"] != body.head:
+                raise HTTPException(
+                    status_code=409, detail="it has a newer version now; look again"
+                )
+        if choice in _INSTEAD:
+            (requests / f"{gid}.merge").unlink(missing_ok=True)
+        req = requests / f"{gid}.{choice}"
+        if choice in (*_ABOUT, "keep") and body and body.head:
+            tmp = inbox / ".state" / f"{gid}.{choice}.tmp"
+            tmp.write_text(body.head)
+            tmp.replace(req)  # whole or not there: the flow may look at any moment
+        else:
+            req.touch()
     return {"requested": True}
+
+
+def _check_version(inbox: Path, gid: str, choice: str, head: str | None) -> None:
+    """Refused unless the version that waits is the one his row showed: pressed on a page that
+    had not heard yet, it would be about something he never saw."""
+    row = next((r for r in _rows(inbox) if r["id"] == gid), None)
+    second = row["second"] if row and row["status"] == "needs_a_look" else None
+    if not row or not second or (choice == "keep_first" and not row["in_dev"]):
+        raise HTTPException(status_code=409, detail="no other version is waiting any more")
+    if not head or head != second["head"]:
+        raise HTTPException(status_code=409, detail="it has a newer version now; look again")
+    if choice == "merge" and not second["merge"]:
+        raise HTTPException(status_code=409, detail=str(row.get("why") or "it needs a hand merge"))

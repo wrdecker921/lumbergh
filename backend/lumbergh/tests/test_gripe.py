@@ -329,7 +329,7 @@ def test_choices_drop_a_request_for_the_gripe_flow(client, local, choice):
 
 def test_an_unknown_choice_is_refused(client, local):
     _gripe(local)
-    assert client.post(f"/api/gripe/{GID}/merge").status_code == 404
+    assert client.post(f"/api/gripe/{GID}/explode").status_code == 404
 
 
 def test_launch_needs_no_todo_so_any_lumbergh_here_can_start_the_worker(client, local, monkeypatch):
@@ -495,3 +495,91 @@ def test_a_warning_before_the_refusal_is_still_a_refusal(client, fake_ssh):
     r = _post(client)
     assert r.status_code == 422
     assert "bad attachments" in r.json()["detail"]
+
+
+def _with_second(inbox, **second):
+    (inbox / ".state").mkdir(exist_ok=True)
+    (inbox / ".state" / f"{GID}.json").write_text(
+        json.dumps(
+            {
+                "id": GID,
+                "status": "needs_a_look",
+                "why": "The first version is on dev, the second is waiting: it needs a hand merge",
+                "merges": ["x"],
+                "second": {"head": "y", "at": 5.0, **second},
+            }
+        )
+    )
+
+
+def test_merge_is_only_taken_for_the_version_the_row_showed(client, local):
+    inbox = _gripe(local)
+    url = f"/api/gripe/{GID}/merge"
+    req = inbox / "requests" / f"{GID}.merge"
+    assert "waiting any more" in client.post(url, json={"head": "y"}).json()["detail"]
+    _with_second(inbox, merge=False)
+    row = client.get("/api/gripe/list").json()["gripes"][0]
+    assert row["second"] == {"merge": False, "head": "y"}
+    r = client.post(url, json={"head": "y"})
+    assert (r.status_code, "hand merge" in r.json()["detail"]) == (409, True)
+    _with_second(inbox, merge=True)
+    for body in ({}, {"head": "older"}):
+        r = client.post(url, json=body)
+        assert (r.status_code, "newer version" in r.json()["detail"]) == (409, True)
+    assert not req.exists()
+    assert client.post(url, json={"head": "y"}).json() == {"requested": True}
+    assert client.post(url, json={"head": "y"}).json() == {"requested": True}  # twice, asked once
+    assert req.read_text() == "y"
+
+
+@pytest.mark.parametrize("choice", ["undo", "keep_first"])
+def test_choosing_otherwise_calls_off_a_merge_that_waits(client, local, choice):
+    inbox = _gripe(local)
+    _with_second(inbox, merge=True)
+    client.post(f"/api/gripe/{GID}/merge", json={"head": "y"})
+    assert client.post(f"/api/gripe/{GID}/{choice}", json={"head": "y"}).status_code == 200
+    assert not (inbox / "requests" / f"{GID}.merge").exists()
+    assert (inbox / "requests" / f"{GID}.{choice}").exists()
+
+
+def test_keep_the_first_is_refused_once_the_second_is_in(client, local):
+    """Pressed on a page that had not heard yet, it would keep both."""
+    inbox = _gripe(local)
+    (inbox / ".state").mkdir(exist_ok=True)
+    (inbox / ".state" / f"{GID}.json").write_text(
+        json.dumps({"id": GID, "status": "ready_to_try", "merges": ["x", "y"]})
+    )
+    r = client.post(f"/api/gripe/{GID}/keep_first", json={"head": "y"})
+    assert r.status_code == 409
+    assert not list((inbox / "requests").glob("*"))
+
+
+def test_keep_is_for_the_version_the_row_showed(client, local):
+    inbox = _gripe(local)
+    (inbox / ".state").mkdir(exist_ok=True)
+    (inbox / ".state" / f"{GID}.json").write_text(
+        json.dumps({"id": GID, "status": "ready_to_try", "merges": ["x"], "landed_head": "v2"})
+    )
+    url = f"/api/gripe/{GID}/keep"
+    assert client.post(url, json={"head": "v1"}).status_code == 409
+    assert client.post(url, json={"head": "v2"}).status_code == 200
+    assert (inbox / "requests" / f"{GID}.keep").read_text() == "v2"
+
+
+def test_the_list_says_a_merge_is_under_way(client, local):
+    inbox = _gripe(local)
+    _with_second(inbox, merge=True)
+    assert client.get("/api/gripe/list").json()["gripes"][0]["merging"] is False
+    client.post(f"/api/gripe/{GID}/merge", json={"head": "y"})
+    assert client.get("/api/gripe/list").json()["gripes"][0]["merging"] is True
+
+
+def test_a_second_version_he_left_out_is_named_by_its_branch(client, local):
+    inbox = _gripe(local)
+    (inbox / ".state").mkdir(exist_ok=True)
+    (inbox / ".state" / f"{GID}.json").write_text(
+        json.dumps(
+            {"id": GID, "status": "kept", "merges": ["x"], "left_out": {"branch": "gripe/z"}}
+        )
+    )
+    assert client.get("/api/gripe/list").json()["gripes"][0]["left_out"] == "gripe/z"

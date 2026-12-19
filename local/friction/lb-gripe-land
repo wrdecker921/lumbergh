@@ -241,36 +241,148 @@ def wait_for_rest(branch: str, st: dict) -> bool:
     return False
 
 
-# What a gripe may change and still merge on its own: app code under backend/ and frontend/.
-# Anything else (scripts, hooks, settings, dependencies, start-up config) runs outside the
-# tests, so it waits for Billy instead.
+# What a gripe may change and still merge on its own: ordinary app code, by place and kind, and
+# plain documentation. Everything else waits for Billy, known or not: settings, scripts, hooks,
+# dependencies and start-up config run outside the tests, and a list of names is never whole.
+APP_CODE = re.compile(
+    r"backend/lumbergh/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+\.py"
+    r"|frontend/src/(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*[A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:tsx?|css|svg|png)"
+    r"|backend/lumbergh/detect/manifests/[a-z_]+\.toml")  # how a session's state is read
+# ...but not these places in it: what Claude is told (skills, prompts, review templates, Bill's
+# character), what is written into Claude's own settings, and how the tests run.
+NOT_APP_CODE = re.compile(
+    r"backend/lumbergh/(?:bill|hooks|skill|review_templates)/.*"
+    r"|backend/lumbergh/agent_cli/skill\.py|backend/lumbergh/hook_installer\.py"
+    r"|frontend/src/test/.*"
+    r"|(?:.*/)?(?:prompts\.[a-z]+|conftest\.py)")
+# App code that guards something. It waits for Billy, but the tests cover it, so his Merge is
+# enough.
+GUARDS = {
+    # Who may call Lumbergh or send a gripe, what uses the Linear key, whether this machine has
+    # gripes, what may be counted.
+    "auth.py", "agent_token.py", "caller.py", "linear.py", "workstation.py", "gripe.py",
+    "usage.py", "track.ts",
+    # What Claude is told or allowed, written in code: the brief of a gripe's worker, the
+    # reviewer's prompt and permissions, the line in ~/.claude/CLAUDE.md, other prompts.
+    "todo_spawn.py", "review.py", "review_pr.py", "review_prs.py", "review_checks.py",
+    "review_loop.py", "bill.py", "spawn_delivery.py", "shared.py", "providers.py",
+    "commit_message.py", "question_detector.py", "summarize.py", "bill_nudge.py", "babysit.py",
+    "fork.py", "agent_restart.py", "fresh_start.py", "report.py", "promptResolver.ts",
+    # What switches the guards on, and keeps the dev sandbox from acting by itself.
+    "main.py", "cli.py", "constants.py", "idle_monitor.py",
+}
+# A list of names misses the file nobody thought of. So a change is also guarded by what its
+# lines say: text typed into a session, Claude's permissions and settings, who may call.
+SAYS = re.compile(
+    r"send_text|send_key|send-keys|paste-buffer|claude -|\"claude\"|'claude'|dangerously|allowed.?tools"
+    r"|permission|CLAUDE\.md|AGENTS\.md|\.claude\b|settings\.json|add_middleware|Depends\("
+    r"|authoriz|x-lumbergh|@plugin|@config|/send\b|send_enter|DEV_SANDBOX|observe_only", re.IGNORECASE)  # the last two: css that runs a script
+# The ones that also keep a gripe from starting by itself, as before.
+START_GUARDS = {"auth.py", "caller.py", "linear.py", "workstation.py", "gripe.py", "usage.py", "track.ts"}
+
+# Plain documentation: what people read, by exact place. Everything else that is text waits.
+DOC_FILES = {"LOCAL-SETUP.md", "README.md", "frontend/README.md"}
+DOC_DIRS = ("docs/", "docs-src/")
+# In a doc's path, these say Claude may take instructions from it: then it is no plain doc.
+# (CLAUDE.md itself sends a session to docs/release-workflow.md.)
+INSTRUCTS = re.compile(
+    r"claude|agent|skill|prompt|instruct|memor(y|ies)|template|workflow|persona|preference|hook"
+    r"|gemini|copilot|cursor|codex|superpower|brief|rule|polic", re.IGNORECASE)
+
+
+# A gripe starts by itself only for files that pass this, its own and older rule.
 AUTO_PREFIXES = ("backend/", "frontend/")
 HELD_NAMES = {
     "pyproject.toml", "uv.lock", "package.json", "package-lock.json", ".npmrc", "start.sh",
-    "CLAUDE.md", ".lumbergh.toml", "conftest.py",
-    # How the tests run: a change here could make a broken branch pass.
-    "pytest.ini", "setup.cfg", "tox.ini",
-    # Who may call Lumbergh, who may send a gripe, and what uses the Linear key.
-    "auth.py", "caller.py", "viteCallerGuard.ts", "linear.py",
-    # Whether this machine has gripes at all.
-    "workstation.py", "gripe.py",
-    # What may be counted about his use.
-    "usage.py", "track.ts",
+    "CLAUDE.md", ".lumbergh.toml", "conftest.py", "pytest.ini", "setup.cfg", "tox.ini",
+    "viteCallerGuard.ts", *START_GUARDS,
 }
 
 
-def held_files(changed: list[str]) -> list[str]:
-    """The changed files a gripe may not merge on its own."""
-    held = []
-    for f in changed:
+def outside_app(files: list[str]) -> list[str]:
+    """The files that keep a gripe from starting by itself."""
+    found = []
+    for f in files:
         parts = f.split("/")
         if (not f.startswith(AUTO_PREFIXES) or parts[-1] in HELD_NAMES
                 or parts[-1].startswith(("vite.config", "vitest.config", "vitest.workspace", "tsconfig",
                                          "eslint.", "start."))
                 or any(p in ("node_modules", ".venv") for p in parts)
                 or any(p.startswith(".") for p in parts)):
-            held.append(f)
-    return held
+            found.append(f)
+    return found
+
+
+def plain_doc(f: str, mode: str | None) -> bool:
+    """A document for people, and an ordinary file (``mode``, from git): not a link, not gone."""
+    return (
+        mode == "100644"
+        and (f in DOC_FILES or (f.startswith(DOC_DIRS) and f.endswith(".md")))
+        and not any(p.startswith(".") for p in f.split("/"))
+        and not INSTRUCTS.search(f)
+    )
+
+
+def modes_in(tree: Path, files: list[str]) -> dict[str, str]:
+    """Each file's git mode in what would land: 100644 plain, 120000 a link, ... Absent: deleted."""
+    out = git(tree, "ls-tree", "-r", "-z", "HEAD", "--", *files) if files else ""
+    found = {}
+    for line in out.split("\0"):
+        head, _, path = line.partition("\t")
+        if path:
+            found[path] = head.split()[0]
+    return found
+
+
+def telling(tree: Path, start: str, files: list[str]) -> set[str]:
+    """The files whose added or removed lines say something guarded (SAYS)."""
+    found = set()
+    for f in files:
+        if f.endswith(".png"):
+            continue
+        # Read as bytes: whatever a worker put in it, it must not break the landing.
+        diff = subprocess.run(["git", "-C", str(tree), "diff", "--no-renames", "-U0", "--no-ext-diff",
+                               "--text", start, "HEAD", "--", f],
+                              capture_output=True, timeout=300, check=True).stdout.decode(errors="replace")
+        lines = [ln for ln in diff.split("\n")  # not splitlines: a form feed would hide the rest
+                 if ln[:1] in ("+", "-") and not ln.startswith(("+++ ", "--- "))]
+        if any(SAYS.search(ln) for ln in lines):
+            found.add(f)
+    return found
+
+
+def in_place_of(tree: Path, f: str) -> bool:
+    """In a folder named like a module beside it, which Python would then load instead."""
+    return any(p.name and (tree / p.parent / f"{p.name}.py").exists() for p in Path(f).parents)
+
+
+def named_as(f: str) -> set[str]:
+    """Its own name, and in the backend what its folders would be called as files:
+    caller/__init__.py is as good as caller.py."""
+    *folders, name = f.split("/")
+    return {name, *(f"{d}.py" for d in folders if f.startswith("backend/"))}
+
+
+def held_files(changed: list[str], modes: dict[str, str], says: set[str],
+               replaces: set[str] = frozenset()) -> tuple[list[str], list[str]]:
+    """The changed files that may not merge on their own: (never, not even when Billy presses
+    Merge: they need a hand; guards, which his Merge lets through)."""
+    never, guards = [], []
+    for f in changed:
+        mode = modes.get(f)
+        if plain_doc(f, mode):
+            continue
+        app = (APP_CODE.fullmatch(f) and not NOT_APP_CODE.fullmatch(f) and f not in replaces
+               and not named_as(f) & {"prompts.py", "conftest.py", "skill.py", "hook_installer.py"})
+        if not app or (mode is not None and mode not in ("100644", "100755")):  # a link, say
+            never.append(f)
+        elif named_as(f) & GUARDS or f.endswith(".toml") or (f in says and not is_test(f)):
+            guards.append(f)
+    return never, guards
+
+
+def is_test(f: str) -> bool:
+    return bool(re.search(r"/tests/(?:.*/)?test_[^/]*\.py$|\.test\.tsx?$", f))
 
 
 def checks() -> dict:
@@ -376,10 +488,33 @@ def build(tree: Path, st: dict, branch: str, head: str) -> tuple[list[str], str 
     return [*restored, git(tree, "rev-parse", "HEAD")], None, False
 
 
-def land(gid: str, st: dict, branch: str, result: dict) -> bool:
+def hold(st: dict, why: str, head: str, may_merge: bool, guards: list[str]) -> None:
+    """A finished version that does not land, and what his Merge would be about (``second``):
+    this commit, and the guarded files the row names. If an earlier one is in dev, the row says
+    which is where, and he may keep that one instead."""
+    if st.get("merges"):
+        first = len(st["merges"]) == 1
+        why = (f"{'The first version is on dev, the second' if first else 'An earlier version is on dev, the newest'}"
+               f" is waiting: {why}")
+    st["second"] = {"head": head, "merge": may_merge, "guards": guards, "why": why,
+                    "at": time.time()}
+    st.update(status="needs_a_look", why=why, tested_head=head)
+
+
+def docs_note(summary: str, docs: list[str], only: bool) -> str:
+    """The what-changed line, saying when documentation changed too: that is not on the page."""
+    if not docs:
+        return summary
+    names = ", ".join(docs[:3]) + (f" and {len(docs) - 3} more" if len(docs) > 3 else "")
+    return f"Docs only ({names}): {summary}" if only else f"{summary} (Also changes the docs: {names}.)"
+
+
+def land(gid: str, st: dict, branch: str, result: dict, approved: dict | None = None,
+         still_asked=None) -> bool:
     """Build dev plus the branch in a scratch worktree, test that, and if it passes move dev
-    to it (fast-forward). Updates ``st``; True if dev changed."""
-    head = git(DEV, "rev-parse", branch)
+    to it (fast-forward). Updates ``st``; True if dev changed. ``approved``: the second
+    version Billy pressed Merge on: that commit, and the guarded files its row named."""
+    head = approved["head"] if approved else git(DEV, "rev-parse", branch)
     if head == st.get("landed_head"):
         return False
     if git(DEV, "branch", "--show-current") != "dev":
@@ -389,6 +524,8 @@ def land(gid: str, st: dict, branch: str, result: dict) -> bool:
     base = st.get("base")
     if base and is_ancestor(base, head) and not is_ancestor(base, "dev"):
         # Its branch still holds what dev held then: merged whole, it would bring that back.
+        if st.get("second"):
+            st["second"]["merge"] = False
         st.update(status="needs_a_look",
                   why="dev was rebuilt since it started; ask its session to rebase its own commits onto dev")
         return False
@@ -401,28 +538,54 @@ def land(gid: str, st: dict, branch: str, result: dict) -> bool:
     try:
         added, why, retry = build(tree, st, branch, head)
         # What landing it would change in dev: decides which tests run and whether it may.
+        # This commit is what is looked at below, and this one lands: the branch's own tests run in
+        # this folder later, and may leave anything behind.
+        result_head = git(tree, "rev-parse", "HEAD")
         changed = changed_files(tree, start, "HEAD") if not why else []
-        held = held_files(changed)
+        modes = modes_in(tree, changed)
+        never, guards = held_files(changed, modes, telling(tree, start, changed),
+                                   {f for f in changed if in_place_of(tree, f)})
+        held = [f for f in guards if f not in ((approved or {}).get("guards") or [])]
         if why is None and not changed:
             why = ("the worker finished without changing anything" if not st.get("merges")
                    else None)
-        elif why is None and held:
-            why = "changes files that only merge by hand: " + plain(", ".join(held[:5]))
+        elif why is None and (never or held):
+            # Same words as ever where there is no version in dev yet, and so no Merge button.
+            names = plain(", ".join(never[:5] or held))
+            if not never and names != ", ".join(held):
+                # He can only agree to what the row can show.
+                never, names = held, names[:120] + " and more than fits here"
+            if never and not st.get("merges"):
+                why = "changes files that only merge by hand: " + names
+            elif never:
+                why = "it needs a hand merge, because it changes " + names
+            else:
+                why = "it needs your OK, because it changes " + names
         elif why is None:
             # The tests run on exactly what dev will hold: committed work only.
             label_waiting()
             why = run_checks(tree, changed)
             retry = bool(why and "could not run" in why)  # a missing tool: not the worker's fault
+        if why and retry and approved:  # his Merge stands; only the moment is wrong
+            st["why"] = why
+            st.pop("result_seen", None)
+            return False
         if why:
-            st.update(status="needs_a_look", why=why, tested_head=head)
+            # A clash is resolved on its branch, not by asking again: nothing was looked at.
+            hold(st, why, head, may_merge=(bool(changed) or retry) and not never, guards=guards)
             if retry:
                 st.pop("result_seen", None)
             return False
-        result_head = git(tree, "rev-parse", "HEAD")
     finally:
         drop_scratch(tree)
     if not changed:  # all of it is in dev already, by this gripe's earlier landing
+        st.pop("second", None)
         st.update(status="ready_to_try", landed_head=head, why="")
+        return False
+    if approved and not (still_asked and still_asked()):
+        return False  # he chose otherwise while the tests ran; that is acted on next
+    if not approved and any((INBOX / "requests" / f"{gid}.{c}").exists() for c in ("keep", "keep_first")):
+        st.pop("result_seen", None)  # he kept what was in dev while this was tested: that stands
         return False
     # Dev may have moved or been edited while the tests ran: then try again next run.
     if git(DEV, "rev-parse", "HEAD") != start or not dev_clean():
@@ -436,12 +599,16 @@ def land(gid: str, st: dict, branch: str, result: dict) -> bool:
         st.pop("result_seen", None)
         return False
     st["reverts"] = []
+    st.pop("second", None)  # only now: until dev has moved, his Merge may have to try again
     # Everything that put this gripe in dev, so Undo can take all of it out again.
     st["merges"] = [*(st.get("merges") or []), *added]
+    docs = [f for f in changed if plain_doc(f, modes.get(f))]
+    st["docs"] = sorted({*(st.get("docs") or []), *docs})
+    only = len(docs) == len(changed) and len(st["merges"]) == len(added)
     st.update(
         status="ready_to_try",
         landed_head=head,
-        summary=plain(result.get("summary")),
+        summary=docs_note(plain(result.get("summary")), st["docs"], only),
         how_to_check=plain(result.get("how_to_check")),
         why="",
         merged_at=time.time(),
@@ -484,6 +651,8 @@ def undo(gid: str, st: dict) -> bool:
         st["reverts"] = [*(st.get("reverts") or []), git(DEV, "rev-parse", "HEAD")]
         save_state(gid, st)
         changed = True
+    st.pop("second", None)
+    st.pop("docs", None)
     st.update(status="needs_a_look", landed_head=None,
               why="taken back out of dev; talk to its session to change it, then it lands again")
     return changed
@@ -568,6 +737,11 @@ def sync_todo(st: dict) -> None:
 
 
 def settle(st: dict, status: str) -> None:
+    second = st.pop("second", None)
+    # (A worker stopped by Drop took its branch along: then there is nothing to come back to.)
+    if status in ("kept", "dropped") and second and st.get("branch"):
+        # Only what is in dev ships; the version that waited stays where it is, on its branch.
+        st["left_out"] = {**second, "branch": st.get("branch")}
     st["status"] = status
     st[f"{status}_at"] = time.time()  # kept_at / dropped_at
 
@@ -578,7 +752,11 @@ def bring_back(st: dict) -> None:
         st["was_dropped"] = True  # he set it aside once: it waits for his Launch
     for key in ("kept_at", "dropped_at", "chosen_in_view"):
         st.pop(key, None)
-    if st.get("merges"):
+    left_out = st.pop("left_out", None)
+    if left_out and (st.get("merges") or left_out.get("merge")):  # back to the same choice
+        st["second"] = {k: left_out.get(k) for k in ("head", "merge", "guards", "why", "at")}
+        st.update(status="needs_a_look", why=left_out.get("why"))
+    elif st.get("merges"):
         st["status"] = "ready_to_try"
     elif st.get("branch"):
         st.update(status="needs_a_look", why="brought back; talk to its session, or launch it again")
@@ -589,23 +767,32 @@ def bring_back(st: dict) -> None:
 def apply_choices(gid: str, st: dict, sync_only: bool = False) -> None:
     """Keep, un-keep and drop asked for from the Gripes view (requests/<id>.<choice>).
     The todo's tick is set to match on this pass's todo write."""
-    for choice in ("keep", "drop", "unkeep"):
+    for choice in ("keep", "keep_first", "drop", "unkeep"):
         req = INBOX / "requests" / f"{gid}.{choice}"
         if not req.exists():
             continue
         status = st["status"]
+        if choice == "keep_first":
+            # Only while the version he left out still waits: once it is in, or another is,
+            # "the first" is not what dev holds.
+            if not is_about(req, st) or not st.get("merges"):
+                req.unlink(missing_ok=True)
+                continue
         if choice == "drop" and not st.get("merges") and at_work(st):
             if sync_only:
                 continue  # that run only rewrites todos
             stop_worker(gid, st)  # raises if it can't: the request stays and is tried again
+        if choice == "keep" and (seen := req.read_text().strip()) and seen != st.get("landed_head"):
+            req.unlink(missing_ok=True)  # another version landed since: he has not seen that one
+            continue
         asked_at = req.stat().st_mtime_ns
         req.unlink(missing_ok=True)
         undo_req = INBOX / "requests" / f"{gid}.undo"
-        if choice == "keep" and undo_req.exists():  # both asked for: the later one is meant
+        if choice in ("keep", "keep_first") and undo_req.exists():  # both asked for: the later one is meant
             if undo_req.stat().st_mtime_ns > asked_at:
                 continue
             undo_req.unlink(missing_ok=True)
-        if choice == "keep" and status in ("ready_to_try", "needs_a_look") and st.get("merges"):
+        if choice in ("keep", "keep_first") and status in ("ready_to_try", "needs_a_look") and st.get("merges"):
             settle(st, "kept")
             st.update(push_tick=True, chosen_in_view=True)
         elif choice == "drop" and status not in SETTLED and not st.get("merges"):
@@ -614,6 +801,16 @@ def apply_choices(gid: str, st: dict, sync_only: bool = False) -> None:
         elif choice == "unkeep" and status in ("kept", "dropped"):
             bring_back(st)
             st["push_tick"] = False
+
+
+def is_about(req: Path, st: dict) -> bool:
+    """The request is for the version the record still holds back: the page sends which one its
+    row showed, so a press can never count for another."""
+    try:
+        asked = req.read_text().strip()
+    except OSError:
+        return False
+    return bool(asked) and asked == (st.get("second") or {}).get("head")
 
 
 def at_work(st: dict) -> bool:
@@ -750,7 +947,7 @@ def why_held(st: dict, mark: dict | None) -> str | None:
     if not files or len(files) != len(mark["files"]) or len(files) > 20:
         return "its ticket does not say which files it changes"
     odd = [f for f in files if ".." in f.split("/") or f != f.strip() or not f.isprintable()]
-    outside = odd or held_files(files)
+    outside = odd or outside_app(files)
     if outside:
         return "changes files outside the app code: " + plain(", ".join(outside[:3]))
     if any(len(f) > 200 for f in files) or not any((DEV / f).is_file() for f in files):
@@ -987,7 +1184,8 @@ def one_gripe(gid: str, ticket: Path, st: dict, sync_only: bool, mark_shipped: b
     if st["status"] == "dropped":  # records dropped before dropped_at existed
         st.setdefault("dropped_at", st.get("updated") or time.time())
     if str(st.get("why") or "").startswith(FLOW_ERROR):
-        st["why"] = ""  # last pass's error; it is set again below if it happens again
+        # Last pass's error; it is set again below if it happens again.
+        st["why"] = (st.get("second") or {}).get("why") or ""
     take_in_linear(gid, st)
     if st["status"] == "kept" and reached_prod(gid, st):
         st["status"] = "shipped"
@@ -996,6 +1194,9 @@ def one_gripe(gid: str, ticket: Path, st: dict, sync_only: bool, mark_shipped: b
     elif mark_shipped and st["status"] == "kept":
         print(f"lb-gripe-land: {gid} is kept but not in {PROD_REF} yet", file=sys.stderr)
     apply_choices(gid, st, sync_only)
+    merge_req = INBOX / "requests" / f"{gid}.merge"
+    if st["status"] in SETTLED:
+        merge_req.unlink(missing_ok=True)
     if sync_only or st["status"] in SETTLED:
         return False
     undo_req = INBOX / "requests" / f"{gid}.undo"
@@ -1022,6 +1223,16 @@ def one_gripe(gid: str, ticket: Path, st: dict, sync_only: bool, mark_shipped: b
             st.pop(key, None)
         if st.pop("auto_pending", False):  # this script's launch came through late
             st.update(auto=True, started_at=time.time())
+    if merge_req.exists():
+        try:
+            later = is_about(merge_req, st) and merge_second(gid, st, branch, result)
+        except Exception:
+            merge_req.unlink(missing_ok=True)  # left there, it would also block Keep and Undo
+            raise
+        if not later:
+            merge_req.unlink(missing_ok=True)
+        # Asked for and not possible just now: the ask stands, and the next pass tries again.
+        return restart or (not later and st["status"] == "ready_to_try" and bool(st.get("backend")))
     if branch and result.is_file():
         seen = result.stat().st_mtime
         if seen == st.get("result_seen"):
@@ -1042,6 +1253,26 @@ def one_gripe(gid: str, ticket: Path, st: dict, sync_only: bool, mark_shipped: b
                 restart |= land(gid, st, branch, data) and bool(st.get("backend"))
     note_stopped(st)
     return restart
+
+
+def merge_second(gid: str, st: dict, branch: str | None, result: Path) -> bool:
+    """Billy pressed "Merge the second": land the version his row was about, tested like any
+    other. True if it could not be tried yet (dev is busy), so the ask has to stand."""
+    second = st.get("second")
+    if not (branch and second and second.get("merge") and st["status"] == "needs_a_look"):
+        return False
+    if git(DEV, "rev-parse", branch) != second["head"]:
+        st["why"] = "its session changed it after you were asked; the new version is looked at first"
+        st.pop("result_seen", None)
+        return False
+    seen = st["result_seen"] = result.stat().st_mtime if result.is_file() else 0.0
+    req = INBOX / "requests" / f"{gid}.merge"
+    land(gid, st, branch, read_result(result) or {}, approved=second,
+         still_asked=lambda: is_about(req, st))
+    if "result_seen" in st:
+        return False
+    st["result_seen"] = seen  # the ask itself is what is tried again, not a plain landing
+    return True
 
 
 def open_asks() -> set[tuple[str, int]]:

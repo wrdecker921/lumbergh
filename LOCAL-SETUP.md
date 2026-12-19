@@ -685,12 +685,22 @@ friction checkout so merged gripe code never changes it). Each gripe has a recor
    how to check it, or "stuck".
 2. When the worker is done, the flow merges the branch onto dev in a throwaway worktree, runs
    the tests there (committed work only, nothing installed), and if they pass moves dev to it
-   and restarts the dev backend if backend code changed (not while a review runs). Only
-   changes under `backend/` and `frontend/` merge on their own; anything else, failing tests,
-   a conflict or edits in dev leave dev alone and say why ("Needs a look").
+   and restarts the dev backend if backend code changed (not while a review runs). Two
+   kinds of change merge on their own: ordinary app code (`.py` in `backend/lumbergh/`, code,
+   styles and pictures in `frontend/src/`), and plain documentation (this file, the READMEs at the top and in `frontend/`, `docs/` and `docs-src/`;
+   the row then says docs changed too). Nothing else does, not even when asked: `CLAUDE.md`,
+   skills, prompts, review templates and Bill's files, hooks, scripts, settings, lock and package
+   files, links, or any kind of file not named here. Code that guards something (who may call, what may be counted,
+   what Claude is told or allowed), by its name or by what the changed
+   lines say, waits for Billy's OK: Merge on its row. Those, failing tests, a conflict or edits in dev leave dev alone and
+   say why ("Needs a look"). The lists are in one place, `APP_CODE` and `DOC_FILES` in
+   lb-gripe-land.
 3. "Ready to try": try it at http://localhost:5173. Keep it (tick, or Keep) and it waits in
    dev for the next ship; Undo reverts it out of dev; talking to its session and having it
-   commit again lands the new version. Un-keep brings a kept one back.
+   commit again lands the new version. If that new version is held, the row says the first is on
+   dev and the second waits, and why, with both ways on: "Merge the second" (tested like any
+   other; refused for the never files) and "Keep the first" (only that ships; the second stays
+   on its branch). Undo takes out whatever is in dev. Un-keep brings a kept one back.
 4. A kept gripe found in prod's branch becomes "Shipped" (the ship process,
    `~/.config/lumbergh/shared/lumbergh-ship-process.md`, squashes each into one commit with
    a `Gripe: <id>` line). Nothing is pushed by the flow, ever.

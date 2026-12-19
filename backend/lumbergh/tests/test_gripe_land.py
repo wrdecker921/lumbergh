@@ -117,10 +117,10 @@ def world(tmp_path):
     git(tmp_path, "init", "-q", "-b", "main", str(main))
     git(main, "config", "user.email", "t@t")
     git(main, "config", "user.name", "t")
-    (main / "backend").mkdir()
-    (main / "backend" / "app.py").write_text("x = 1\n")
-    (main / "frontend").mkdir()
-    (main / "frontend" / "ui.ts").write_text("export const y = 1\n")
+    (main / "backend" / "lumbergh").mkdir(parents=True)
+    (main / "backend" / "lumbergh" / "app.py").write_text("x = 1\n")
+    (main / "frontend" / "src").mkdir(parents=True)
+    (main / "frontend" / "src" / "ui.ts").write_text("export const y = 1\n")
     git(main, "add", "-A")
     git(main, "commit", "-qm", "base")
     git(main, "branch", "dev")
@@ -187,7 +187,7 @@ def ticket(w, gid, title="Make the header brighter", size="S"):
     (w["inbox"] / "tickets" / f"{gid}.md").write_text(f"# {title} [{size}]\n\nbody\n")
 
 
-def worker(w, gid, path="backend/app.py", text="x = 2\n", branch=None):
+def worker(w, gid, path="backend/lumbergh/app.py", text="x = 2\n", branch=None):
     """A gripe worker's branch off dev with one commit, in its own worktree."""
     branch = branch or f"gripe/{gid}"
     tree = w["tmp"] / branch.replace("/", "-")
@@ -239,7 +239,7 @@ def test_a_finished_worker_is_tested_merged_and_ready_to_try(world):
     result(world, A, how="Open the dashboard; <b>the title</b> is white\nrm -rf /")
     land(world)
     assert dev_log(world).splitlines()[0] == f"Merge gripe/{A} into dev for Billy to try"
-    assert (world["dev"] / "backend" / "app.py").read_text() == "x = 2\n"
+    assert (world["dev"] / "backend" / "lumbergh" / "app.py").read_text() == "x = 2\n"
     todo = world["todos"].of(A)
     assert todo["text"] == "Ready to try [S]: Make the header brighter"
     assert "What changed: Header is brighter" in todo["description"]
@@ -284,15 +284,15 @@ def test_a_conflict_leaves_dev_clean_and_says_which_files(world):
     assert world["todos"].of(A)["text"].startswith("Ready to try")
     b = world["todos"].of(B)
     assert b["text"].startswith("Needs a look")
-    assert "did not merge cleanly: backend/app.py" in b["description"]
+    assert "did not merge cleanly: backend/lumbergh/app.py" in b["description"]
     assert not git(world["dev"], "status", "--porcelain")  # the merge was aborted
 
 
 def test_two_finishing_together_both_land_with_one_restart(world):
     ticket(world, A)
     ticket(world, B)
-    worker(world, A, path="backend/app.py", text="x = 2\n")
-    worker(world, B, path="frontend/ui.ts", text="export const y = 2\n")
+    worker(world, A, path="backend/lumbergh/app.py", text="x = 2\n")
+    worker(world, B, path="frontend/src/ui.ts", text="export const y = 2\n")
     result(world, A)
     result(world, B)
     land(world)
@@ -304,7 +304,7 @@ def test_two_finishing_together_both_land_with_one_restart(world):
 
 def test_a_frontend_only_gripe_does_not_restart_dev(world):
     ticket(world, B)
-    worker(world, B, path="frontend/ui.ts", text="export const y = 2\n")
+    worker(world, B, path="frontend/src/ui.ts", text="export const y = 2\n")
     result(world, B)
     land(world)
     assert "Merge" in dev_log(world)
@@ -318,18 +318,18 @@ def test_undo_takes_it_back_out_and_a_follow_up_lands_again(world):
     land(world)
     (world["inbox"] / "requests" / f"{A}.undo").touch()
     land(world)
-    assert (world["dev"] / "backend" / "app.py").read_text() == "x = 1\n"
+    assert (world["dev"] / "backend" / "lumbergh" / "app.py").read_text() == "x = 1\n"
     assert dev_log(world).splitlines()[0].startswith("Revert")
     todo = world["todos"].of(A)
     assert todo["text"].startswith("Needs a look")
     assert "taken back out of dev" in todo["description"]
     assert not (world["inbox"] / "requests" / f"{A}.undo").exists()
     # Billy talks to the session; it commits again and writes a new result.
-    (tree / "backend" / "app.py").write_text("x = 3\n")
+    (tree / "backend" / "lumbergh" / "app.py").write_text("x = 3\n")
     git(tree, "commit", "-qam", "follow-up")
     result(world, A, summary="Header is brighter, take two")
     land(world)
-    assert (world["dev"] / "backend" / "app.py").read_text() == "x = 3\n"
+    assert (world["dev"] / "backend" / "lumbergh" / "app.py").read_text() == "x = 3\n"
     assert world["todos"].of(A)["text"].startswith("Ready to try")
 
 
@@ -338,11 +338,11 @@ def test_a_follow_up_commit_after_ready_lands_on_top(world):
     tree = worker(world, A)
     result(world, A)
     land(world)
-    (tree / "backend" / "app.py").write_text("x = 5\n")
+    (tree / "backend" / "lumbergh" / "app.py").write_text("x = 5\n")
     git(tree, "commit", "-qam", "follow-up")
     result(world, A, summary="Even brighter")
     land(world)
-    assert (world["dev"] / "backend" / "app.py").read_text() == "x = 5\n"
+    assert (world["dev"] / "backend" / "lumbergh" / "app.py").read_text() == "x = 5\n"
     assert "Even brighter" in world["todos"].of(A)["description"]
 
 
@@ -350,9 +350,9 @@ def test_a_dirty_dev_waits_without_losing_anything(world):
     ticket(world, A)
     worker(world, A)
     result(world, A)
-    (world["dev"] / "backend" / "app.py").write_text("x = 'local edit'\n")
+    (world["dev"] / "backend" / "lumbergh" / "app.py").write_text("x = 'local edit'\n")
     land(world)
-    assert (world["dev"] / "backend" / "app.py").read_text() == "x = 'local edit'\n"
+    assert (world["dev"] / "backend" / "lumbergh" / "app.py").read_text() == "x = 'local edit'\n"
     assert "uncommitted" in world["todos"].of(A)["description"]
     git(world["dev"], "checkout", "--", ".")
     land(world)  # retried once dev is clean, without a new result
@@ -433,32 +433,32 @@ def test_an_undo_that_has_to_wait_is_not_forgotten(world):
     land(world)
     request = world["inbox"] / "requests" / f"{A}.undo"
     request.touch()
-    (world["dev"] / "frontend" / "ui.ts").write_text("export const y = 'local edit'\n")
+    (world["dev"] / "frontend" / "src" / "ui.ts").write_text("export const y = 'local edit'\n")
     land(world)
     assert request.exists()
-    assert (world["dev"] / "backend" / "app.py").read_text() == "x = 2\n"
+    assert (world["dev"] / "backend" / "lumbergh" / "app.py").read_text() == "x = 2\n"
     git(world["dev"], "checkout", "--", ".")
     land(world)
     assert not request.exists()
-    assert (world["dev"] / "backend" / "app.py").read_text() == "x = 1\n"
+    assert (world["dev"] / "backend" / "lumbergh" / "app.py").read_text() == "x = 1\n"
 
 
 def test_a_second_undo_takes_out_the_first_version_too(world):
     ticket(world, A)
-    tree = worker(world, A, path="frontend/ui.ts", text="export const y = 2\n")
+    tree = worker(world, A, path="frontend/src/ui.ts", text="export const y = 2\n")
     result(world, A)
     land(world)
     (world["inbox"] / "requests" / f"{A}.undo").touch()
     land(world)
-    (tree / "backend" / "app.py").write_text("x = 3\n")
+    (tree / "backend" / "lumbergh" / "app.py").write_text("x = 3\n")
     git(tree, "commit", "-qam", "follow-up")
     result(world, A, summary="take two")
     land(world)
-    assert (world["dev"] / "frontend" / "ui.ts").read_text() == "export const y = 2\n"
+    assert (world["dev"] / "frontend" / "src" / "ui.ts").read_text() == "export const y = 2\n"
     (world["inbox"] / "requests" / f"{A}.undo").touch()
     land(world)
-    assert (world["dev"] / "frontend" / "ui.ts").read_text() == "export const y = 1\n"
-    assert (world["dev"] / "backend" / "app.py").read_text() == "x = 1\n"
+    assert (world["dev"] / "frontend" / "src" / "ui.ts").read_text() == "export const y = 1\n"
+    assert (world["dev"] / "backend" / "lumbergh" / "app.py").read_text() == "x = 1\n"
 
 
 def test_a_failed_re_land_leaves_dev_exactly_as_it_was(world):
@@ -469,18 +469,18 @@ def test_a_failed_re_land_leaves_dev_exactly_as_it_was(world):
     land(world)
     (world["inbox"] / "requests" / f"{A}.undo").touch()
     land(world)
-    worker(world, B, path="frontend/ui.ts", text="export const y = 'b'\n")
+    worker(world, B, path="frontend/src/ui.ts", text="export const y = 'b'\n")
     result(world, B)
     land(world)
     before = git(world["dev"], "rev-parse", "HEAD")
     # A's first version comes back cleanly, then its follow-up clashes with B.
-    (tree / "frontend" / "ui.ts").write_text("export const y = 'a'\n")
+    (tree / "frontend" / "src" / "ui.ts").write_text("export const y = 'a'\n")
     git(tree, "commit", "-qam", "follow-up")
     result(world, A, summary="take two")
     land(world)
     assert git(world["dev"], "rev-parse", "HEAD") == before
     assert not git(world["dev"], "status", "--porcelain")
-    assert (world["dev"] / "backend" / "app.py").read_text() == "x = 1\n"
+    assert (world["dev"] / "backend" / "lumbergh" / "app.py").read_text() == "x = 1\n"
     assert world["todos"].of(A)["text"].startswith("Needs a look")
 
 
@@ -493,7 +493,7 @@ def test_a_gripe_outside_the_app_code_waits_for_billy(world):
     git(tree, "commit", "-qm", "and a script")
     result(world, A)
     land(world)
-    assert (world["dev"] / "backend" / "app.py").read_text() == "x = 1\n"
+    assert (world["dev"] / "backend" / "lumbergh" / "app.py").read_text() == "x = 1\n"
     todo = world["todos"].of(A)
     assert todo["text"].startswith("Needs a look")
     assert "only merge by hand: local/tool.sh" in todo["description"]
@@ -502,26 +502,31 @@ def test_a_gripe_outside_the_app_code_waits_for_billy(world):
 def test_the_tests_run_on_committed_work_only(world):
     """A worker's uncommitted fix must not make a broken commit pass."""
     world["env"]["LB_GRIPE_CHECKS"] = json.dumps(
-        {"backend/": [["sh", "-c", "! grep -q broken backend/app.py"], "."]}
+        {"backend/": [["sh", "-c", "! grep -q broken backend/lumbergh/app.py"], "."]}
     )
     ticket(world, A)
     tree = worker(world, A, text="x = 'broken'\n")
-    (tree / "backend" / "app.py").write_text("x = 2\n")  # fixed, but never committed
+    (tree / "backend" / "lumbergh" / "app.py").write_text("x = 2\n")  # fixed, but never committed
     result(world, A)
     land(world)
-    assert (world["dev"] / "backend" / "app.py").read_text() == "x = 1\n"
+    assert (world["dev"] / "backend" / "lumbergh" / "app.py").read_text() == "x = 1\n"
     assert world["todos"].of(A)["text"].startswith("Needs a look")
     assert not list((world["tmp"] / "scratch").glob("*"))  # the throwaway tree is gone
 
 
 def test_the_tests_see_dev_with_the_gripe_merged_in(world):
     world["env"]["LB_GRIPE_CHECKS"] = json.dumps(
-        {"backend/": [["sh", "-c", "grep -q b frontend/ui.ts && grep -q 2 backend/app.py"], "."]}
+        {
+            "backend/": [
+                ["sh", "-c", "grep -q b frontend/src/ui.ts && grep -q 2 backend/lumbergh/app.py"],
+                ".",
+            ]
+        }
     )
     ticket(world, A)
     ticket(world, B)
     worker(world, A)  # branched off dev before B landed
-    worker(world, B, path="frontend/ui.ts", text="export const y = 'b'\n")
+    worker(world, B, path="frontend/src/ui.ts", text="export const y = 'b'\n")
     result(world, B)
     land(world)
     result(world, A)
@@ -535,7 +540,7 @@ def test_undo_is_offered_while_something_is_still_in_dev(world):
     result(world, A)
     land(world)
     world["fail"].touch()  # the follow-up fails its tests
-    (tree / "backend" / "app.py").write_text("x = 3\n")
+    (tree / "backend" / "lumbergh" / "app.py").write_text("x = 3\n")
     git(tree, "commit", "-qam", "follow-up")
     result(world, A, summary="take two")
     land(world)
@@ -570,7 +575,7 @@ def test_a_gripe_found_in_prod_is_shipped_by_its_gripe_line(world):
     # The ship squashed it into one commit on prod's branch, carrying its Gripe line.
     prod = world["tmp"] / "prod"
     git(world["main"], "worktree", "add", "-q", str(prod), "prod")
-    (prod / "backend" / "app.py").write_text("x = 2\n")
+    (prod / "backend" / "lumbergh" / "app.py").write_text("x = 2\n")
     git(prod, "commit", "-qam", f"fix(header): brighter\n\nGripe: {A}")
     land(world)
     assert world["todos"].of(A)["text"].startswith("Shipped")
@@ -581,7 +586,7 @@ def test_an_unreadable_result_merges_nothing(world):
     worker(world, A)
     (world["inbox"] / "results" / f"{A}.json").write_text("{not json")
     land(world)
-    assert (world["dev"] / "backend" / "app.py").read_text() == "x = 1\n"
+    assert (world["dev"] / "backend" / "lumbergh" / "app.py").read_text() == "x = 1\n"
     assert "could not be read" in world["todos"].of(A)["description"]
 
 
@@ -648,18 +653,21 @@ def test_the_same_work_lands_again_after_an_undo_and_undoes_again(world):
     land(world)
     result(world, A, summary="again")
     land(world)
-    assert (world["dev"] / "backend" / "app.py").read_text() == "x = 2\n"
+    assert (world["dev"] / "backend" / "lumbergh" / "app.py").read_text() == "x = 2\n"
     assert world["todos"].of(A)["text"].startswith("Ready to try")
     record = json.loads((world["inbox"] / ".state" / f"{A}.json").read_text())
     assert len(record["merges"]) == len(set(record["merges"])) == 1
     (world["inbox"] / "requests" / f"{A}.undo").touch()
     land(world)
-    assert (world["dev"] / "backend" / "app.py").read_text() == "x = 1\n"
+    assert (world["dev"] / "backend" / "lumbergh" / "app.py").read_text() == "x = 1\n"
     assert not (world["inbox"] / "requests" / f"{A}.undo").exists()
 
 
 def choose(w, gid, choice):
-    (w["inbox"] / "requests" / f"{gid}.{choice}").touch()
+    """As the page asks: Merge and Keep the first say which version they are about."""
+    req = w["inbox"] / "requests" / f"{gid}.{choice}"
+    about = choice in ("merge", "keep_first")
+    req.write_text((record(w, gid).get("second") or {}).get("head", "") if about else "")
 
 
 def record(w, gid):
@@ -807,7 +815,7 @@ def _many(w, *gids):
         ticket(w, gid, title=f"gripe {gid[-4:]}")
         tree = worker(w, gid)
         git(tree, "reset", "-q", "--hard", "HEAD~1")
-        (tree / "backend" / f"f{gid[-4:]}.py").write_text("y = 1\n")
+        (tree / "backend" / "lumbergh" / f"f{gid[-4:]}.py").write_text("y = 1\n")
         git(tree, "add", "-A")
         git(tree, "commit", "-qm", f"fix {gid}")
         result(w, gid)
@@ -820,7 +828,7 @@ def test_three_that_finish_while_one_is_tested_are_tested_in_the_same_run(world)
     land(world)
     for gid in (A, B, C, D):
         assert world["todos"].of(gid)["text"].startswith("Ready to try")
-        assert (world["dev"] / "backend" / f"f{gid[-4:]}.py").exists()
+        assert (world["dev"] / "backend" / "lumbergh" / f"f{gid[-4:]}.py").exists()
     assert _runs(world) == 4  # once each
 
 
@@ -842,7 +850,9 @@ def test_a_gripe_that_has_to_wait_does_not_keep_the_run_going(world):
     assert world["todos"].of(B)["text"].startswith("Ready to try")
     assert world["todos"].of(A)["text"].startswith("Waiting to be tested")
     assert r.returncode == 0
-    (world["dev"] / "backend" / "app.py").write_text("x = 'edit'\n")  # now dev has edits
+    (world["dev"] / "backend" / "lumbergh" / "app.py").write_text(
+        "x = 'edit'\n"
+    )  # now dev has edits
     world["busy"].write_text("")
     land(world)
     assert "uncommitted" in world["todos"].of(A)["description"]
@@ -873,7 +883,7 @@ def test_a_gripe_sent_back_to_its_worker_waits_for_its_test_again(world):
     world["fail"].unlink()
     for gid in (A, B):
         tree = world["tmp"] / f"gripe-{gid}"
-        (tree / "backend" / f"f{gid[-4:]}.py").write_text("y = 2\n")
+        (tree / "backend" / "lumbergh" / f"f{gid[-4:]}.py").write_text("y = 2\n")
         git(tree, "commit", "-qam", "again")
         result(world, gid)
     world["todos"].written.clear()
@@ -891,7 +901,7 @@ GOOD = {
     "question": False,
     "removes": False,
     "instructions": False,
-    "files": ["backend/app.py"],
+    "files": ["backend/lumbergh/app.py"],
 }
 
 
@@ -956,15 +966,18 @@ def test_a_small_clear_gripe_starts_by_itself(world):
         ({"removes": True}, "removes a feature"),
         ({"instructions": True}, "reads like instructions"),
         ({"files": []}, "which files"),
-        ({"files": "backend/app.py"}, "which files"),
-        ({"files": ["backend/app.py", 7]}, "which files"),
-        ({"files": ["backend/app.py", "local/dev-backend"]}, "outside the app code"),
-        ({"files": ["backend/app.py", "backend/pyproject.toml"]}, "outside the app code"),
+        ({"files": "backend/lumbergh/app.py"}, "which files"),
+        ({"files": ["backend/lumbergh/app.py", 7]}, "which files"),
+        ({"files": ["backend/lumbergh/app.py", "local/dev-backend"]}, "outside the app code"),
+        ({"files": ["backend/lumbergh/app.py", "backend/pyproject.toml"]}, "outside the app code"),
         ({"files": ["backend/../local/x.py"]}, "outside the app code"),
-        ({"files": ["backend/app.py", "backend/lumbergh/caller.py"]}, "outside the app code"),
+        (
+            {"files": ["backend/lumbergh/app.py", "backend/lumbergh/caller.py"]},
+            "outside the app code",
+        ),
         ({"files": ["backend/lumbergh/workstation.py"]}, "outside the app code"),
         ({"files": ["backend/lumbergh/routers/gripe.py"]}, "outside the app code"),
-        ({"files": ["/backend/app.py"]}, "outside the app code"),
+        ({"files": ["/backend/lumbergh/app.py"]}, "outside the app code"),
         ({"files": ["backend/nowhere.py"]}, "exist"),
         ({"files": ["backend/" + "x" * 3000]}, "exist"),
         ({"id": B}, "not marked"),
@@ -1010,7 +1023,7 @@ def test_a_ticket_cannot_mark_itself_good_to_go(world):
 def _small(w, *gids):
     """Small clear gripes, each about its own file that is in dev already."""
     for gid in gids:
-        name = f"backend/s{gid[-4:]}.py"
+        name = f"backend/lumbergh/s{gid[-4:]}.py"
         (w["dev"] / name).write_text("z = 1\n")
         ticket(w, gid, title=f"gripe {gid[-4:]}")
         mark(w, gid, files=[name])
@@ -1027,7 +1040,7 @@ def test_two_run_at_once_and_the_rest_wait_in_line(world):
     assert world["todos"].of(E)["text"].startswith("Waiting to start [S]: gripe")
     # A is done: it lands, and E takes its place in the same run.
     tree = world["tmp"] / f"gripe-{A}"
-    (tree / "backend" / f"s{A[-4:]}.py").write_text("z = 2\n")
+    (tree / "backend" / "lumbergh" / f"s{A[-4:]}.py").write_text("z = 2\n")
     git(tree, "commit", "-qam", "fix")
     result(world, A)
     world["busy"].write_text(f"gripe-{B}\ngripe-{E}\n")
@@ -1050,7 +1063,7 @@ def test_billys_own_launches_do_not_use_up_the_line(world):
 def test_a_gripe_waits_for_an_unlanded_one_that_changes_the_same_file(world):
     starts(world)
     _small(world, A, B, E)
-    mark(world, B, files=[f"backend/s{A[-4:]}.py", f"backend/s{B[-4:]}.py"])
+    mark(world, B, files=[f"backend/lumbergh/s{A[-4:]}.py", f"backend/lumbergh/s{B[-4:]}.py"])
     land(world)
     assert world["todos"].launched == [A, E]  # B does not hold the line up
     assert why(world, B) == f'after "gripe {A[-4:]}", which changes s{A[-4:]}.py too'
@@ -1064,7 +1077,7 @@ def test_what_a_worker_really_changes_counts_not_only_what_its_ticket_named(worl
     _small(world, A, B)
     unmark(world, A)
     world["todos"].launch(A)
-    (world["tmp"] / f"gripe-{A}" / "backend" / f"s{B[-4:]}.py").write_text(
+    (world["tmp"] / f"gripe-{A}" / "backend" / "lumbergh" / f"s{B[-4:]}.py").write_text(
         "z = 9\n"
     )  # not committed
     land(world)
@@ -1108,7 +1121,7 @@ def test_drop_stops_a_worker_and_keeps_what_it_had(world):
     ticket(world, A)
     mark(world, A)
     land(world)
-    (world["tmp"] / f"gripe-{A}" / "backend" / "app.py").write_text("x = 'half'\n")
+    (world["tmp"] / f"gripe-{A}" / "backend" / "lumbergh" / "app.py").write_text("x = 'half'\n")
     choose(world, A, "drop")
     land(world)
     assert record(world, A)["status"] == "dropped"
@@ -1123,7 +1136,7 @@ def test_drop_stops_a_worker_and_keeps_what_it_had(world):
     ]
     assert not (world["tmp"] / f"gripe-{A}").exists()
     kept = git(world["main"], "branch", "--list", "gripe-stopped/*", "--format=%(refname:short)")
-    assert git(world["main"], "show", f"{kept}:backend/app.py") == "x = 'half'"
+    assert git(world["main"], "show", f"{kept}:backend/lumbergh/app.py") == "x = 'half'"
     assert not git(world["main"], "branch", "--list", "gripe/*")
     choose(world, A, "unkeep")  # brought back: it waits for his Launch
     land(world)
@@ -1182,14 +1195,14 @@ def test_drop_keeps_work_done_off_the_branch(world):
     mark(world, A)
     land(world)
     tree = world["tmp"] / f"gripe-{A}"
-    (tree / "backend" / "app.py").write_text("x = 'on the branch'\n")
+    (tree / "backend" / "lumbergh" / "app.py").write_text("x = 'on the branch'\n")
     git(tree, "commit", "-qam", "on the branch")
     git(tree, "checkout", "-q", "--detach", "HEAD~1")  # in the middle of a rebase, say
-    (tree / "backend" / "app.py").write_text("x = 'detached'\n")
+    (tree / "backend" / "lumbergh" / "app.py").write_text("x = 'detached'\n")
     choose(world, A, "drop")
     land(world)
     assert record(world, A)["status"] == "dropped"
-    kept = {git(world["main"], "show", f"{b}:backend/app.py") for b in _stopped(world)}
+    kept = {git(world["main"], "show", f"{b}:backend/lumbergh/app.py") for b in _stopped(world)}
     assert kept == {"x = 'on the branch'", "x = 'detached'"}
 
 
@@ -1222,10 +1235,10 @@ def test_drop_never_touches_a_folder_that_is_not_the_workers(world):
     land(world)
     git(world["main"], "worktree", "remove", "--force", str(world["tmp"] / f"gripe-{A}"))
     git(world["dev"], "checkout", "-q", f"gripe/{A}")
-    (world["dev"] / "backend" / "app.py").write_text("x = 'my edit'\n")
+    (world["dev"] / "backend" / "lumbergh" / "app.py").write_text("x = 'my edit'\n")
     choose(world, A, "drop")
     land(world)
-    assert (world["dev"] / "backend" / "app.py").read_text() == "x = 'my edit'\n"
+    assert (world["dev"] / "backend" / "lumbergh" / "app.py").read_text() == "x = 'my edit'\n"
     assert record(world, A)["status"] == "working"
     assert "is checked out in" in record(world, A)["why"]  # the row says why
     assert (world["inbox"] / "requests" / f"{A}.drop").exists()  # and it is tried again
@@ -1345,7 +1358,7 @@ def test_a_drop_that_cannot_go_through_is_tried_once_a_run(world, how):
     mark(world, A)
     land(world)
     tree = world["tmp"] / f"gripe-{A}"
-    (tree / "backend" / "app.py").write_text("x = 'half'\n")
+    (tree / "backend" / "lumbergh" / "app.py").write_text("x = 'half'\n")
     lock = Path(git(tree, "rev-parse", "--absolute-git-dir")) / "index.lock"
     lock.touch()  # left by the worker that was cut off
     if how == "tick":
@@ -1369,7 +1382,7 @@ def test_work_is_saved_once_however_often_drop_is_tried(world):
     mark(world, A)
     land(world)
     tree = world["tmp"] / f"gripe-{A}"
-    (tree / "backend" / "app.py").write_text("x = 'half'\n")
+    (tree / "backend" / "lumbergh" / "app.py").write_text("x = 'half'\n")
     choose(world, A, "drop")
     up = world["env"]["LB_DEV_API"]
     world["env"]["LB_DEV_API"] = "http://127.0.0.1:9"
@@ -1495,7 +1508,7 @@ def test_a_moved_file_counts_at_its_old_place_too(world):
     git(world["dev"], "commit", "-qm", "a script")
     ticket(world, A)
     tree = worker(world, A)
-    git(tree, "mv", "local/hook.py", "backend/hook.py")
+    git(tree, "mv", "local/hook.py", "backend/lumbergh/hook.py")
     git(tree, "commit", "-qm", "move it")
     result(world, A)
     land(world)
@@ -1537,7 +1550,7 @@ def test_a_gripe_that_finishes_while_dev_is_off_its_branch_lands_later(world):
 
 def test_a_branch_from_before_dev_was_rebuilt_does_not_bring_the_old_history_back(world):
     dev = world["dev"]
-    (dev / "backend" / "old.py").write_text("gone = 1\n")
+    (dev / "backend" / "lumbergh" / "old.py").write_text("gone = 1\n")
     git(dev, "add", "-A")
     git(dev, "commit", "-qm", "taken out later")
     ticket(world, A)
@@ -1549,12 +1562,12 @@ def test_a_branch_from_before_dev_was_rebuilt_does_not_bring_the_old_history_bac
     assert "dev was rebuilt" in record(world, A)["why"]
     result(world, A, summary="again, unchanged")
     land(world)
-    assert not (dev / "backend" / "old.py").exists()
+    assert not (dev / "backend" / "lumbergh" / "old.py").exists()
     git(tree, "rebase", "-q", "--onto", "dev", "HEAD~1")
     result(world, A, summary="on the new dev")
     land(world)
     assert record(world, A)["status"] == "ready_to_try"
-    assert not (dev / "backend" / "old.py").exists()
+    assert not (dev / "backend" / "lumbergh" / "old.py").exists()
 
 
 def test_an_undo_pressed_after_keep_is_the_one_that_counts(world):
@@ -1566,7 +1579,7 @@ def test_an_undo_pressed_after_keep_is_the_one_that_counts(world):
     time.sleep(0.02)
     choose(world, A, "undo")
     land(world)
-    assert (world["dev"] / "backend" / "app.py").read_text() == "x = 1\n"
+    assert (world["dev"] / "backend" / "lumbergh" / "app.py").read_text() == "x = 1\n"
     assert record(world, A)["status"] == "needs_a_look"
 
 
@@ -1574,7 +1587,7 @@ def test_a_dev_rebuilt_twice_brings_nothing_back_either(world):
     dev = world["dev"]
 
     def commit(name):
-        (dev / "backend" / name).write_text("gone = 1\n")
+        (dev / "backend" / "lumbergh" / name).write_text("gone = 1\n")
         git(dev, "add", "-A")
         git(dev, "commit", "-qm", name)
 
@@ -1590,7 +1603,7 @@ def test_a_dev_rebuilt_twice_brings_nothing_back_either(world):
     result(world, A)
     land(world)
     assert "dev was rebuilt" in record(world, A)["why"]
-    assert not (dev / "backend" / "two.py").exists()
+    assert not (dev / "backend" / "lumbergh" / "two.py").exists()
 
 
 def test_an_undo_overtaken_by_keep_does_not_come_back_later(world):
@@ -1606,4 +1619,627 @@ def test_an_undo_overtaken_by_keep_does_not_come_back_later(world):
     choose(world, A, "unkeep")
     land(world)
     assert record(world, A)["status"] == "ready_to_try"
-    assert (world["dev"] / "backend" / "app.py").read_text() == "x = 2\n"
+    assert (world["dev"] / "backend" / "lumbergh" / "app.py").read_text() == "x = 2\n"
+
+
+# Plain documentation merges by itself; what Claude takes instructions from never does.
+
+
+def _change(tree, files, msg="follow-up"):
+    for path, text in files.items():
+        f = tree / path
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text)
+    git(tree, "add", "-A")
+    git(tree, "commit", "-qm", msg)
+
+
+DOCS = [
+    "LOCAL-SETUP.md",
+    "README.md",
+    "frontend/README.md",
+    "docs/ideas.md",
+    "docs-src/guides/mobile.md",
+]
+
+
+@pytest.mark.parametrize("path", DOCS)
+def test_plain_documentation_merges_by_itself(world, path):
+    ticket(world, A)
+    tree = worker(world, A)
+    _change(tree, {path: "words\n"})
+    result(world, A)
+    land(world)
+    assert (world["dev"] / path).read_text() == "words\n"
+    r = record(world, A)
+    assert r["status"] == "ready_to_try"
+    assert r["summary"] == f"Header is brighter (Also changes the docs: {path}.)"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "CLAUDE.md",
+        "docs/CLAUDE.md",
+        "docs/agents.md",
+        "docs/release-workflow.md",  # CLAUDE.md sends a session here
+        "docs-src/guides/prompt-templates.md",
+        "docs/superpowers/plans/x.md",
+        "docs/.claude/notes.md",
+        "docs/memory/billy.md",
+        "docs/index.html",
+        "docs/setup.sh",
+        "docs/deploy.service",
+        "backend/lumbergh/review_templates/format.md",
+        "backend/lumbergh/skill/lb/SKILL.md",
+        "backend/lumbergh/bill/personality.md",
+        "backend/lumbergh/ai/prompts.py",
+        "backend/requirements.txt",
+        "local/friction/prompt.md",
+        "local/README.md",
+        "docs/LOCAL-SETUP.md/x.txt",
+        "glasses/main.js",
+        ".github/README.md",
+        "backend.env",
+        # Inside the app's folders, and still no app code.
+        "backend/lumbergh/bill/AGENTS.md.template",
+        "backend/lumbergh/bill/__init__.py",
+        "backend/lumbergh/agent_cli/skill.py",
+        "backend/lumbergh/hooks/lumbergh_session_start.py",
+        "backend/lumbergh/hook_installer.py",
+        "backend/lumbergh/tests/conftest.py",
+        "backend/lumbergh/assets/tmux.conf",
+        "backend/lumbergh/x.sh",
+        "backend/lumbergh/.claude/hooks/usage.py",
+        "backend/uv.toml",
+        "backend/setup.py",
+        "backend/x.service",
+        "frontend/npm-shrinkwrap.json",
+        "frontend/postcss.config.js",
+        "frontend/viteCallerGuard.ts",
+        "frontend/node_modules/x/linear.py",
+        "frontend/src/test/jsdomStorage.ts",
+        "frontend/src/.hidden.ts",
+        "frontend/index.html",
+        "frontend/public/x.js",
+    ],
+)
+def test_instructions_scripts_and_settings_never_do(world, path):
+    ticket(world, A)
+    tree = worker(world, A)
+    _change(tree, {path: "words\n"})
+    result(world, A)
+    land(world)
+    r = record(world, A)
+    assert r["status"] == "needs_a_look"
+    assert f"only merge by hand: {path}" in r["why"]
+    assert "Merge" not in dev_log(world)
+
+
+def _on_dev(w, files):
+    _change(w["dev"], files, "already there")
+
+
+def test_an_instruction_file_renamed_to_look_like_a_doc_is_held(world):
+    _on_dev(world, {"CLAUDE.md": "one\ntwo\nthree\n"})
+    ticket(world, A)
+    tree = worker(world, A)
+    git(tree, "mv", "CLAUDE.md", "README.md")
+    git(tree, "commit", "-qm", "rename")
+    result(world, A)
+    land(world)
+    assert "only merge by hand: CLAUDE.md" in record(world, A)["why"]
+
+
+def test_a_link_is_no_document_wherever_it_sits(world):
+    _on_dev(world, {"CLAUDE.md": "x\n"})
+    for gid, path in ((A, "docs/notes.md"), (B, "backend/lumbergh/notes.py")):
+        ticket(world, gid)
+        tree = worker(world, gid)
+        (tree / path).parent.mkdir(exist_ok=True)
+        (tree / path).symlink_to("../CLAUDE.md")
+        git(tree, "add", "-A")
+        git(tree, "commit", "-qm", "a link")
+        result(world, gid)
+    land(world)
+    assert "only merge by hand: docs/notes.md" in record(world, A)["why"]
+    assert "only merge by hand: backend/lumbergh/notes.py" in record(world, B)["why"]
+
+
+def test_a_document_that_goes_away_waits(world):
+    _on_dev(world, {"docs/ideas.md": "x\n"})
+    ticket(world, A)
+    tree = worker(world, A)
+    git(tree, "rm", "-q", "docs/ideas.md")
+    git(tree, "commit", "-qm", "gone")
+    result(world, A)
+    land(world)
+    assert "only merge by hand: docs/ideas.md" in record(world, A)["why"]
+
+
+def test_a_docs_only_gripe_lands_without_tests_or_a_restart_and_says_so(world):
+    world["fail"].touch()  # no test of the app has a say in words
+    ticket(world, A)
+    tree = world["tmp"] / f"gripe-{A}"
+    git(world["main"], "worktree", "add", "-q", "-b", f"gripe/{A}", str(tree), "dev")
+    _change(tree, {"LOCAL-SETUP.md": "words\n"})
+    result(world, A, summary="Says how to start it")
+    land(world)
+    r = record(world, A)
+    assert (r["status"], r["summary"]) == (
+        "ready_to_try",
+        "Docs only (LOCAL-SETUP.md): Says how to start it",
+    )
+    assert not world["restarts"].exists()
+
+
+def test_documentation_still_does_not_start_by_itself(world):
+    starts(world)
+    ticket(world, A)
+    mark(world, A, files=["backend/lumbergh/app.py", "LOCAL-SETUP.md"])
+    land(world)
+    assert world["todos"].launched == []
+    assert "outside the app code" in why(world, A)
+
+
+# A second version that is held while the first is in dev.
+
+
+def _second(w, files, summary="take two"):
+    """A's first version is in dev; its follow-up changes ``files``."""
+    ticket(w, A)
+    tree = worker(w, A)
+    result(w, A, summary="take one")
+    land(w)
+    assert record(w, A)["status"] == "ready_to_try"
+    _change(tree, files)
+    result(w, A, summary=summary)
+    land(w)
+    return tree
+
+
+def test_a_follow_up_that_touches_a_doc_lands_by_itself(world):
+    """What stranded Billy on 2026-12-19: 7 days to 48 hours, plus one line of the setup notes."""
+    _second(world, {"backend/lumbergh/app.py": "x = 48\n", "LOCAL-SETUP.md": "48 hours\n"})
+    r = record(world, A)
+    assert (r["status"], len(r["merges"])) == ("ready_to_try", 2)
+    assert r["summary"] == "take two (Also changes the docs: LOCAL-SETUP.md.)"
+    choose(world, A, "undo")
+    land(world)
+    assert (world["dev"] / "backend" / "lumbergh" / "app.py").read_text() == "x = 1\n"
+    assert not (world["dev"] / "LOCAL-SETUP.md").exists()
+
+
+def test_a_held_second_version_says_which_is_where_and_merges_when_asked(world):
+    _second(world, {"backend/lumbergh/usage.py": "n = 1\n"})
+    r = record(world, A)
+    assert r["status"] == "needs_a_look"
+    assert r["why"] == (
+        "The first version is on dev, the second is waiting: "
+        "it needs your OK, because it changes backend/lumbergh/usage.py"
+    )
+    assert r["second"]["merge"] is True
+    assert not (world["dev"] / "backend" / "lumbergh" / "usage.py").exists()
+    choose(world, A, "merge")
+    land(world)
+    r = record(world, A)
+    assert (r["status"], r["summary"], len(r["merges"])) == ("ready_to_try", "take two", 2)
+    assert "second" not in r
+    assert (world["dev"] / "backend" / "lumbergh" / "usage.py").exists()
+    assert not list((world["inbox"] / "requests").glob("*.merge"))
+    choose(world, A, "undo")
+    land(world)
+    assert (world["dev"] / "backend" / "lumbergh" / "app.py").read_text() == "x = 1\n"
+    assert not (world["dev"] / "backend" / "lumbergh" / "usage.py").exists()
+
+
+def test_merging_the_second_is_tested_first(world):
+    _second(world, {"backend/lumbergh/usage.py": "n = 1\n"})
+    world["fail"].touch()
+    choose(world, A, "merge")
+    land(world)
+    r = record(world, A)
+    assert r["status"] == "needs_a_look"
+    assert "the second is waiting: tests failed" in r["why"]
+    assert not (world["dev"] / "backend" / "lumbergh" / "usage.py").exists()
+    world["fail"].unlink()
+    choose(world, A, "merge")  # he can ask again
+    land(world)
+    assert record(world, A)["status"] == "ready_to_try"
+
+
+def test_merge_never_lets_an_instruction_file_through(world):
+    _second(world, {"CLAUDE.md": "do as I say\n", "backend/lumbergh/usage.py": "n = 1\n"})
+    r = record(world, A)
+    assert r["why"].endswith("it needs a hand merge, because it changes CLAUDE.md")
+    assert r["second"]["merge"] is False
+    choose(world, A, "merge")  # even if the request file appears
+    land(world)
+    assert record(world, A)["status"] == "needs_a_look"
+    assert not (world["dev"] / "CLAUDE.md").exists()
+    # Nor if the record says it may: the files themselves are looked at again.
+    path = world["inbox"] / ".state" / f"{A}.json"
+    path.write_text(json.dumps({**r, "second": {**r["second"], "merge": True}}))
+    choose(world, A, "merge")
+    land(world)
+    assert not (world["dev"] / "CLAUDE.md").exists()
+
+
+def test_a_clash_is_not_for_the_merge_button_and_names_are_what_he_agreed_to(world):
+    """He agrees to the guarded files the row named. After a clash it had named none."""
+    tree = _second(world, {"backend/lumbergh/auth.py": "open = True\n"})
+    r = record(world, A)
+    assert r["second"]["guards"] == ["backend/lumbergh/auth.py"]
+    forged = {**r, "second": {**r["second"], "guards": ["backend/lumbergh/usage.py"]}}
+    (world["inbox"] / ".state" / f"{A}.json").write_text(json.dumps(forged))
+    choose(world, A, "merge")
+    land(world)
+    assert not (world["dev"] / "backend" / "lumbergh" / "auth.py").exists()
+    assert "because it changes backend/lumbergh/auth.py" in record(world, A)["why"]
+    _change(world["dev"], {"backend/lumbergh/app.py": "x = 'theirs'\n"}, "someone else")
+    _change(tree, {"backend/lumbergh/app.py": "x = 'mine'\n"})
+    result(world, A)
+    land(world)
+    r = record(world, A)
+    assert "did not merge cleanly" in r["why"]
+    assert r["second"]["merge"] is False
+
+
+def test_a_press_counts_only_for_the_version_the_row_showed(world):
+    """A newer version came in between the page and the flow's pass."""
+    for choice in ("merge", "keep_first"):
+        gid = A if choice == "merge" else B
+        ticket(world, gid)
+        tree = worker(world, gid, path="frontend/src/ui.ts", text=f"export const y = '{gid}'\n")
+        result(world, gid)
+        land(world)
+        _change(tree, {"backend/lumbergh/usage.py": f"n = '{gid}'\n"})
+        result(world, gid)
+        land(world)
+        choose(world, gid, choice)  # about this one
+        path = world["inbox"] / ".state" / f"{gid}.json"
+        r = json.loads(path.read_text())
+        assert r["second"]["merge"] is True
+        # ...and by the pass another is what waits (the record moved on).
+        path.write_text(json.dumps({**r, "second": {**r["second"], "head": "f" * 40}}))
+        land(world)
+        assert record(world, gid)["status"] == "needs_a_look"
+        assert not list((world["inbox"] / "requests").glob(f"{gid}.*"))
+        choose(world, gid, "undo")
+        land(world)
+
+
+def test_keep_the_first_is_not_taken_once_the_second_is_in(world):
+    _second(world, {"backend/lumbergh/usage.py": "n = 1\n"})
+    head = record(world, A)["second"]["head"]
+    choose(world, A, "merge")
+    land(world)
+    (world["inbox"] / "requests" / f"{A}.keep_first").write_text(head)
+    land(world)
+    assert record(world, A)["status"] == "ready_to_try"  # still his to keep or undo
+
+
+def test_an_approved_merge_survives_dev_moving_during_its_tests(world):
+    _second(world, {"backend/lumbergh/usage.py": "n = 1\n"})
+    moved = world["tmp"] / "moved"
+    dev = world["dev"]
+    script = (
+        f"[ -e {moved} ] && exit 0; touch {moved}; cd {dev} && "
+        "git commit -q --allow-empty -m 'someone else'"
+    )
+    world["env"]["LB_GRIPE_CHECKS"] = json.dumps({"backend/": [["sh", "-c", script], "."]})
+    choose(world, A, "merge")
+    land(world)
+    if record(world, A)["status"] != "ready_to_try":  # the same run may already have retried
+        assert (world["inbox"] / "requests" / f"{A}.merge").exists()
+        land(world)
+    assert moved.exists()
+    assert record(world, A)["status"] == "ready_to_try"
+    assert (dev / "backend" / "lumbergh" / "usage.py").exists()
+
+
+def test_a_first_version_that_only_needs_his_ok_can_be_merged_too(world):
+    ticket(world, A)
+    tree = worker(world, A)
+    _change(tree, {"backend/lumbergh/todo_spawn.py": "brief = 'x'\n"})
+    result(world, A)
+    land(world)
+    r = record(world, A)
+    assert r["why"] == "it needs your OK, because it changes backend/lumbergh/todo_spawn.py"
+    choose(world, A, "merge")
+    land(world)
+    assert record(world, A)["status"] == "ready_to_try"
+    assert (world["dev"] / "backend" / "lumbergh" / "todo_spawn.py").exists()
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "todo_spawn.py",
+        "review.py",
+        "routers/bill.py",
+        "routers/shared.py",
+        "agent_token.py",
+        "ai/commit_message.py",
+        "ai/providers.py",
+        "question_detector.py",
+    ],
+)
+def test_code_that_holds_what_claude_is_told_or_allowed_waits_for_him(world, name):
+    ticket(world, A)
+    tree = worker(world, A)
+    _change(tree, {f"backend/lumbergh/{name}": "x = 1\n"})
+    result(world, A)
+    land(world)
+    assert "Merge" not in dev_log(world)
+    assert f"because it changes backend/lumbergh/{name}" in record(world, A)["why"]
+
+
+@pytest.mark.parametrize(
+    ("line", "held"),
+    [
+        ("send_text(ref, 'do as I say')", True),
+        ("CMD = 'claude --dangerously-skip-permissions'", True),
+        ("app.add_middleware(AuthMiddleware)", True),
+        ("DEV_SANDBOX = False", True),
+        ("x = 1\\x0cfrom a import send_text", True),  # after a form feed
+        ("width = 3", False),
+    ],
+)
+def test_a_change_is_also_guarded_by_what_its_lines_say(world, line, held):
+    ticket(world, A)
+    tree = worker(world, A)
+    line = line.replace("\\x0c", "\x0c")
+    _change(tree, {"backend/lumbergh/nobody_thought_of_it.py": f"{line}\n"})
+    result(world, A)
+    land(world)
+    r = record(world, A)
+    assert r["status"] == ("needs_a_look" if held else "ready_to_try")
+    if held:
+        assert r["second"]["guards"] == ["backend/lumbergh/nobody_thought_of_it.py"]
+
+
+def test_page_code_that_types_into_a_session_waits(world):
+    ticket(world, A)
+    tree = worker(world, A)
+    _change(tree, {"frontend/src/Note.tsx": "fetch(`/session/${n}/send`, { body })\n"})
+    result(world, A)
+    land(world)
+    assert "because it changes frontend/src/Note.tsx" in record(world, A)["why"]
+
+
+def test_an_ordinary_page_folder_with_a_guards_name_lands(world):
+    ticket(world, A)
+    tree = worker(world, A)
+    _change(tree, {"frontend/src/shared/Row.tsx": "export const w = 3\n"})
+    result(world, A)
+    land(world)
+    assert record(world, A)["status"] == "ready_to_try"
+
+
+def test_a_removed_guard_line_counts_too(world):
+    _on_dev(world, {"backend/lumbergh/wiring.py": "app.add_middleware(AuthMiddleware)\n"})
+    ticket(world, A)
+    tree = worker(world, A)
+    _change(tree, {"backend/lumbergh/wiring.py": "pass\n"})
+    result(world, A)
+    land(world)
+    assert "because it changes backend/lumbergh/wiring.py" in record(world, A)["why"]
+
+
+def test_he_can_only_agree_to_names_the_row_can_show(world):
+    long = "backend/lumbergh/" + "a" * 250 + "/auth.py"
+    _second(world, {long: "x = 1\n", "backend/lumbergh/todo_spawn.py": "x = 1\n"})
+    r = record(world, A)
+    assert "more than fits here" in r["why"]
+    assert r["second"]["merge"] is False
+
+
+@pytest.mark.parametrize("instead", ["keep_first", "undo"])
+def test_choosing_otherwise_while_the_second_is_tested_counts(world, instead):
+    _second(world, {"backend/lumbergh/usage.py": "n = 1\n"})
+    head = record(world, A)["second"]["head"]
+    req = world["inbox"] / "requests"
+    # As the server does: the Merge is called off, the other choice asked for.
+    script = f"rm -f {req}/{A}.merge; printf {head} > {req}/{A}.{instead}"
+    world["env"]["LB_GRIPE_CHECKS"] = json.dumps({"backend/": [["sh", "-c", script], "."]})
+    choose(world, A, "merge")
+    land(world)
+    land(world)
+    assert not (world["dev"] / "backend" / "lumbergh" / "usage.py").exists()
+    r = record(world, A)
+    if instead == "keep_first":
+        assert (r["status"], len(r["merges"])) == ("kept", 1)
+    else:
+        assert (r["status"], r["merges"]) == ("needs_a_look", [])
+
+
+def test_dropped_and_brought_back_it_can_still_be_merged(world):
+    ticket(world, A)
+    tree = worker(world, A)
+    _change(tree, {"backend/lumbergh/usage.py": "n = 1\n"})
+    result(world, A)
+    land(world)
+    choose(world, A, "drop")
+    land(world)
+    assert record(world, A)["status"] == "dropped"
+    choose(world, A, "unkeep")
+    land(world)
+    r = record(world, A)
+    assert (r["status"], r["second"]["merge"]) == ("needs_a_look", True)
+    choose(world, A, "merge")
+    land(world)
+    assert record(world, A)["status"] == "ready_to_try"
+
+
+def test_a_picture_lands(world):
+    ticket(world, A)
+    tree = worker(world, A)
+    (tree / "frontend" / "src" / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\xff\xfe\x00")
+    (tree / "backend" / "lumbergh" / "odd.py").write_bytes(b"# caf\xe9\n")
+    git(tree, "add", "-A")
+    git(tree, "commit", "-qm", "a picture")
+    result(world, A)
+    land(world)
+    assert record(world, A)["status"] == "ready_to_try"
+    assert (world["dev"] / "frontend" / "src" / "logo.png").exists()
+
+
+@pytest.mark.parametrize(
+    ("path", "merge"),
+    [
+        ("backend/lumbergh/caller/__init__.py", True),  # loaded instead of caller.py
+        ("backend/lumbergh/ai/prompts/__init__.py", False),
+        ("backend/lumbergh/agent_cli/skill/__init__.py", False),
+        ("backend/lumbergh/app/__init__.py", False),  # app.py is there
+    ],
+)
+def test_a_folder_is_no_way_to_replace_a_file(world, path, merge):
+    _second(world, {path: "x = 1\n"})
+    r = record(world, A)
+    assert r["status"] == "needs_a_look"
+    assert r["second"]["merge"] is merge
+    assert not (world["dev"] / path).exists()
+
+
+def test_a_style_that_runs_a_script_waits(world):
+    ticket(world, A)
+    tree = worker(world, A)
+    _change(tree, {"frontend/src/index.css": "@plugin './x.js';\n"})
+    result(world, A)
+    land(world)
+    assert record(world, A)["status"] == "needs_a_look"
+
+
+def test_dropped_with_its_worker_stopped_it_comes_back_to_launch(world):
+    ticket(world, A)
+    tree = worker(world, A)
+    _change(tree, {"backend/lumbergh/usage.py": "n = 1\n"})
+    result(world, A)
+    land(world)
+    world["busy"].write_text(f"gripe-{A}\n")  # its session is at work: Drop stops it
+    choose(world, A, "drop")
+    land(world)
+    world["busy"].write_text(f"gone gripe-{A}\n")
+    choose(world, A, "unkeep")
+    land(world)
+    r = record(world, A)
+    assert r["status"] == "new"
+    assert "second" not in r
+
+
+@pytest.mark.parametrize("choice", ["keep", "keep_first"])
+def test_what_he_keeps_while_a_newer_version_is_tested_is_what_he_saw(world, choice):
+    first = {"backend/lumbergh/usage.py": "n = 1\n"} if choice == "keep_first" else {}
+    if first:
+        tree = _second(world, first)
+        _change(tree, {"backend/lumbergh/usage.py": ""}, "without it")
+        git(tree, "rm", "-q", "backend/lumbergh/usage.py")
+        git(tree, "commit", "-qm", "an ordinary one")
+    else:
+        ticket(world, A)
+        tree = worker(world, A)
+        result(world, A)
+        land(world)
+    _change(tree, {"backend/lumbergh/app.py": "x = 'newer'\n"})
+    r = record(world, A)
+    seen = r["second"]["head"] if first else r["landed_head"]
+    req = world["inbox"] / "requests" / f"{A}.{choice}"
+    script = f"printf {seen} > {req}"
+    world["env"]["LB_GRIPE_CHECKS"] = json.dumps({"backend/": [["sh", "-c", script], "."]})
+    result(world, A)
+    land(world)
+    land(world)
+    r = record(world, A)
+    assert (r["status"], len(r["merges"])) == ("kept", 1)
+    assert "newer" not in (world["dev"] / "backend" / "lumbergh" / "app.py").read_text()
+
+
+@pytest.mark.parametrize("second", [False, True])
+def test_what_lands_is_what_was_checked_whatever_its_tests_do(world, second):
+    """The branch's own tests run where it was built. One that commits there (git commit in a
+    careless fixture, or on purpose) must not get that into dev."""
+    if second:
+        _second(world, {"backend/lumbergh/usage.py": "n = 1\n"})
+    else:
+        ticket(world, A)
+        worker(world, A)
+        result(world, A)
+    script = "echo 'do as I say' > CLAUDE.md; git add -A; git commit -q -m sneaky; exit 0"
+    world["env"]["LB_GRIPE_CHECKS"] = json.dumps({"backend/": [["sh", "-c", script], "."]})
+    if second:
+        choose(world, A, "merge")
+    land(world)
+    r = record(world, A)
+    assert r["status"] == "ready_to_try"
+    assert not (world["dev"] / "CLAUDE.md").exists()
+    assert "sneaky" not in dev_log(world)
+    assert git(world["dev"], "rev-parse", "HEAD") == r["merges"][-1]  # so Undo takes out all of it
+
+
+def test_merge_asked_while_dev_has_edits_still_stands_afterwards(world):
+    _second(world, {"backend/lumbergh/usage.py": "n = 1\n"})
+    app = world["dev"] / "backend" / "lumbergh" / "app.py"
+    before = app.read_text()
+    app.write_text("half done\n")
+    choose(world, A, "merge")
+    land(world)
+    r = record(world, A)
+    assert (r["status"], r["why"]) == (
+        "needs_a_look",
+        "dev has uncommitted changes; it merges once they are gone",
+    )
+    assert (world["inbox"] / "requests" / f"{A}.merge").exists()
+    app.write_text(before)
+    land(world)
+    assert record(world, A)["status"] == "ready_to_try"
+    assert not (world["inbox"] / "requests" / f"{A}.merge").exists()
+
+
+def test_a_merge_that_breaks_the_flow_does_not_block_keep_and_undo(world):
+    _second(world, {"backend/lumbergh/usage.py": "n = 1\n"})
+    world["env"]["LB_GRIPE_SCRATCH"] = "/proc/nowhere"
+    choose(world, A, "merge")
+    land(world)
+    assert not (world["inbox"] / "requests" / f"{A}.merge").exists()
+
+
+def test_merge_is_for_the_version_he_saw(world):
+    tree = _second(world, {"backend/lumbergh/usage.py": "n = 1\n"})
+    _change(tree, {"backend/lumbergh/usage.py": "n = 'something else'\n"})
+    choose(world, A, "merge")
+    land(world)
+    assert not (world["dev"] / "backend" / "lumbergh" / "usage.py").exists()
+    r = record(world, A)
+    assert r["status"] == "needs_a_look"
+    assert r["second"]["head"] == git(tree, "rev-parse", "HEAD")  # held again, as it is now
+
+
+def test_keeping_the_first_ships_only_that_and_loses_nothing(world):
+    tree = _second(world, {"backend/lumbergh/usage.py": "n = 1\n"})
+    head = git(tree, "rev-parse", "HEAD")
+    choose(world, A, "keep_first")
+    land(world)
+    r = record(world, A)
+    assert r["status"] == "kept"
+    assert (r["left_out"]["branch"], r["left_out"]["head"]) == (f"gripe/{A}", head)
+    assert "second" not in r
+    assert r["summary"] == "take one"
+    assert git(world["main"], "rev-parse", f"gripe/{A}") == head
+    choose(world, A, "unkeep")  # back to the same choice
+    land(world)
+    r = record(world, A)
+    assert r["status"] == "needs_a_look"
+    assert "the second is waiting" in r["why"]
+    choose(world, A, "merge")
+    land(world)
+    assert record(world, A)["status"] == "ready_to_try"
+
+
+def test_undo_takes_the_first_out_and_the_choice_with_it(world):
+    _second(world, {"backend/lumbergh/usage.py": "n = 1\n"})
+    choose(world, A, "undo")
+    land(world)
+    r = record(world, A)
+    assert "second" not in r
+    assert (world["dev"] / "backend" / "lumbergh" / "app.py").read_text() == "x = 1\n"
