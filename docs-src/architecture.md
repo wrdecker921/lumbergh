@@ -57,7 +57,7 @@ graph TD
 
 Requests pass through these layers in order:
 
-1. **CORS** -- allow cross-origin requests (dev mode)
+1. **Own page only** -- `/api` and websockets refuse calls from any other website's page (`caller.py`)
 2. **AuthMiddleware** -- cookie-based ASGI middleware. Blocks unauthenticated requests to `/api/*` (except `/api/auth/*` and `/api/health`). Works for both HTTP and WebSocket.
 3. **ETagMiddleware** -- computes MD5 hash of GET response bodies. Returns `304 Not Modified` if the client's `If-None-Match` header matches. Reduces bandwidth for polling clients.
 

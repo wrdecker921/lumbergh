@@ -500,6 +500,30 @@ With the hook on, a missing or different scanner stops the push too. A machine t
 pulls, such as the work laptop, needs none of this. A fake value
 in a test can be allowed with a `betterleaks:allow` comment on its line.
 
+## Only Lumbergh's own page may call it (added 2026-12-19)
+
+Any website open in the browser can send requests to `localhost:8420`. Lumbergh used to tell the
+browser that every site may. Now nothing under `/api`, and no live terminal, answers a page other
+than its own (`backend/lumbergh/caller.py`, `OwnPageOnly`).
+
+- "Its own" is worked out per request: the page's address has to be the very address the request
+  was sent to. So localhost, the machine's name, its Tailscale address and `tailscale serve` all
+  work, on every machine, with no list to keep.
+- A website can also point a name of its own at this machine. So the name must be one that no
+  website can hand out: an IP address, a bare name, or one ending in `.ts.net`, `.local` or
+  `.localhost`. Opening Lumbergh by any other name, such as through a domain of your own, is refused.
+- Scripts (`lb`, `lb-send`, hooks, curl) name no page and work as before.
+- No website can show Lumbergh inside its own page either, where a click meant for it could land in
+  Lumbergh.
+- The glasses app packed as its own file (`glasses/pack.sh`) runs from another address, so it is
+  refused. The glasses page opened from Lumbergh itself (`/glasses`) works. To use the packed one
+  it would first need a key of its own.
+- Behind the dev page Vite sees who calls and vouches for it, terminals included
+  (`frontend/viteCallerGuard.ts`).
+
+This is about websites. It does not keep other people on the same network out: that takes a
+password, or listening on fewer addresses.
+
 ## Which machine is this: desktop or laptop (added 2026-12-19)
 
 One line in `~/.config/lumbergh/workstation.env` says which machine Lumbergh runs on:

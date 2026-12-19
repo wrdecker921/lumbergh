@@ -111,7 +111,7 @@ def test_the_page_itself_can(call):
     assert call("192.168.1.5", **ours).status_code == 200
 
 
-@pytest.mark.parametrize("host", ["evil.example", "evil.example:8421", "8.8.8.8", "", "[bad"])
+@pytest.mark.parametrize("host", ["evil.example", "evil.example:8421", "", "[bad"])
 def test_a_website_that_points_its_own_name_here_cannot_even_read(call, host):
     """Its page reads without an Origin: the name it was opened under gives it away."""
     assert call("127.0.0.1", "/api/gripe/list", Host=host).status_code == 403

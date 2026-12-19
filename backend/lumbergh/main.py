@@ -13,7 +13,6 @@ from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -22,6 +21,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from lumbergh import usage
 from lumbergh.auth import AuthMiddleware
 from lumbergh.auth import router as auth_router
+from lumbergh.caller import OwnPageOnly
 from lumbergh.constants import TMUX_CMD
 from lumbergh.file_utils import get_file_language, list_project_files, validate_path_within_root
 from lumbergh.git_utils import (
@@ -203,15 +203,6 @@ app.include_router(usage_router.router)
 # Project root (parent of backend/)
 PROJECT_ROOT = Path(__file__).parent.parent.parent
 
-# CORS for local development
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],  # In production, restrict this
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-    expose_headers=["ETag"],
-)
 app.add_middleware(usage.CountErrors)
 app.add_middleware(AuthMiddleware)
 app.add_middleware(ETagMiddleware)
@@ -220,6 +211,9 @@ app.add_middleware(ETagMiddleware)
 # reason: a 1000-commit payload is ~470KB raw and gets polled every 5 seconds,
 # which is unusable from a phone.
 app.add_middleware(GZipMiddleware, minimum_size=1000)
+# Outside even that: another website's page gets no answer at all. There is no CORS here on
+# purpose: the page is served from the same address as the API, also behind Vite.
+app.add_middleware(OwnPageOnly)
 
 
 @app.get("/api/health")
