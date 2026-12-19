@@ -7,7 +7,7 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { VitePWA } from 'vite-plugin-pwa'
-import { markCaller } from './viteCallerGuard'
+import { OUTSIDE, markCaller, markSocket } from './viteCallerGuard'
 
 const certDir = path.join(os.homedir(), '.config', 'lumbergh')
 const certFile = path.join(certDir, 'tls.crt')
@@ -31,8 +31,14 @@ function markOutsideCallers(): Plugin {
   return {
     name: 'mark-outside-callers',
     configureServer(server) {
-      server.middlewares.use((req, _res, next) => {
+      server.middlewares.use((req, res, next) => {
         markCaller(req)
+        // Vite's own tools, such as opening a file in the editor, ask nobody.
+        if (req.headers[OUTSIDE] === 'page' && req.url?.startsWith('/__')) {
+          res.statusCode = 403
+          res.end()
+          return
+        }
         next()
       })
     },
@@ -150,11 +156,19 @@ export default defineConfig({
     port: 5420,
     https: httpsConfig,
     allowedHosts: true, // Allow all hosts (for Tailscale access)
+    // Not inside another website (backend/lumbergh/caller.py says why, and says it for prod).
+    headers: {
+      'Content-Security-Policy': "frame-ancestors 'self'",
+      'X-Frame-Options': 'SAMEORIGIN',
+    },
     proxy: {
       '/api': {
         target: devApiTarget,
         changeOrigin: true,
         ws: true,
+        configure: (proxy) => {
+          proxy.on('proxyReqWs', (onward, req) => markSocket(onward, req))
+        },
       },
       // The glasses HUD is served by the backend's own static mount, not by Vite,
       // so without this the SPA fallback answers /glasses/* with index.html — and

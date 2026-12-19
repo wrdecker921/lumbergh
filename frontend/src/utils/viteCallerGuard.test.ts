@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { OUTSIDE, markCaller } from '../../viteCallerGuard'
+import { OUTSIDE, markCaller, markSocket } from '../../viteCallerGuard'
 
 const LOCAL = '192.168.1.5'
 
@@ -58,9 +58,50 @@ describe('who is calling the dev page', () => {
     [{ origin: 'http://localhost:9999' }],
     // A website that points its own name at this machine.
     [{ host: 'evil.example:5173', origin: 'http://evil.example:5173' }],
-    [{ host: '8.8.8.8:5173', origin: 'http://8.8.8.8:5173' }],
+    [{ origin: 'http://localhost:5173.evil.example' }],
+    [{ 'sec-fetch-site': 'same-site' }],
     [{ host: 'evil.example:5173' }], // reading, without an Origin
   ])('marks a call made by another page: %o', (headers) => {
     expect(marked('127.0.0.1', headers as Record<string, string>)).toBe('page')
+  })
+
+  it('lets his own page in from the home network, marked for the gripes', () => {
+    const headers = { host: '192.168.1.5:5173', origin: 'http://192.168.1.5:5173' }
+    const req = { headers: headers as Record<string, string | undefined> }
+    markCaller({ ...req, socket: { remoteAddress: '192.168.1.9', localAddress: LOCAL } })
+    expect(req.headers[OUTSIDE]).toBe('address')
+    expect(req.headers.origin).toBeUndefined() // checked here: the backend has another address
+  })
+
+  it.each([
+    ['http://localhost:5173', undefined],
+    ['https://evil.example', 'page'],
+  ])('says the same of a terminal, opened by %s', (origin, said) => {
+    const onward: Record<string, string> = { origin, [OUTSIDE]: 'spoofed' }
+    const headers = { host: 'localhost:5173', origin, [OUTSIDE]: 'spoofed' }
+    markSocket(
+      {
+        setHeader: (k, v) => {
+          onward[k] = v
+        },
+        removeHeader: (k) => {
+          delete onward[k]
+        },
+      },
+      { headers, socket: { remoteAddress: '127.0.0.1', localAddress: '127.0.0.1' } }
+    )
+    expect(onward[OUTSIDE]).toBe(said)
+    expect('origin' in onward).toBe(said === 'page')
+  })
+
+  it('knows the page over HTTP/2 too, where the address is called :authority', () => {
+    const at = (authority: string, origin: string) => {
+      const headers: Record<string, string | undefined> = { ':authority': authority, origin }
+      const socket = { remoteAddress: '127.0.0.1', localAddress: '127.0.0.1' }
+      markCaller({ headers, socket })
+      return headers[OUTSIDE]
+    }
+    expect(at('box.tail1.ts.net:5173', 'https://box.tail1.ts.net:5173')).toBeUndefined()
+    expect(at('box.tail1.ts.net:5173', 'https://evil.example')).toBe('page')
   })
 })
