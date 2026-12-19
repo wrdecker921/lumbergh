@@ -169,7 +169,7 @@ class SessionUpdate(BaseModel):
     theOne: bool | None = None  # noqa: N815 - API field name
     # The explorer group this session belongs to; "" clears it back to the
     # name-based rules. Shared by every browser, unlike the old per-browser pick.
-    kind: Literal["coordinator", "code", "research", "journal", ""] | None = None
+    kind: Literal["coordinator", "code", "research", "journal", "upkeep", ""] | None = None
 
 
 class TodoMoveRequest(BaseModel):

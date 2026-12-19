@@ -15,7 +15,7 @@ export interface SessionBase {
   idleStateUpdatedAt?: string | null
   /** Explorer group pinned on the server; null/absent = use the name rules. Absent
    * altogether from a backend that predates the field. */
-  kind?: 'coordinator' | 'code' | 'research' | 'journal' | null
+  kind?: 'coordinator' | 'code' | 'research' | 'journal' | 'upkeep' | null
   /** The pane shows Claude Code's "restart to apply" update notice. */
   updatePending?: boolean
   /** Work this Claude scheduled for itself (soak check-ins); a restart cancels it. */

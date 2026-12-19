@@ -1,15 +1,16 @@
 import type { SessionBase } from './sessionStatus'
 
 /** The explorer's groups, in the order they are drawn (and Alt+Arrow walks them). */
-export type SessionKind = 'coordinator' | 'code' | 'research' | 'journal'
+export type SessionKind = 'coordinator' | 'code' | 'research' | 'journal' | 'upkeep'
 
-export const SESSION_KINDS: SessionKind[] = ['coordinator', 'code', 'research', 'journal']
+export const SESSION_KINDS: SessionKind[] = ['coordinator', 'code', 'research', 'journal', 'upkeep']
 
 export const SESSION_KIND_LABELS: Record<SessionKind, string> = {
   coordinator: 'Coordinator',
   code: 'Code',
   research: 'Research',
   journal: 'Journal',
+  upkeep: 'Upkeep',
 }
 
 /** Edit these to change how sessions are grouped. First match wins; anything that
@@ -22,6 +23,7 @@ export const KIND_RULES: { kind: SessionKind; test: (text: string) => boolean }[
   { kind: 'coordinator', test: (t) => t.includes('coordinator') },
   { kind: 'journal', test: (t) => t.includes('journal') || t.includes('second-brain') },
   { kind: 'research', test: (t) => t.includes('research') || t.startsWith('explore') },
+  { kind: 'upkeep', test: (t) => t.includes('friction') },
 ]
 
 export const KIND_OVERRIDES_KEY = 'lumbergh:sessionKinds'

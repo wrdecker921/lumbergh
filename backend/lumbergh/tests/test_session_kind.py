@@ -13,6 +13,12 @@ def test_setting_a_kind_stores_it():
     assert record["kind"] == "research"
 
 
+def test_a_session_can_be_moved_into_upkeep():
+    record = {"name": "s"}
+    _apply_session_updates(record, SessionUpdate(kind="upkeep"))
+    assert record["kind"] == "upkeep"
+
+
 def test_an_empty_kind_hands_the_session_back_to_the_rules():
     record = {"name": "s", "kind": "journal"}
     _apply_session_updates(record, SessionUpdate(kind=""))

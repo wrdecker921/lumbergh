@@ -10,6 +10,8 @@ describe('ruleKind', () => {
     ['daily-journal', null, 'journal'],
     ['explore-auth', null, 'research'],
     ['market-research', null, 'research'],
+    ['friction', null, 'upkeep'],
+    ['tickets', '/home/u/projects/lumbergh-friction', 'upkeep'],
     ['lumbergh', '/home/u/projects/lumbergh', 'code'],
     ['kricanovo', null, 'code'],
   ])('%s (%s) is %s', (name, workdir, kind) => {
