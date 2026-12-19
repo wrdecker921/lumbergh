@@ -68,6 +68,19 @@ describe('GripeButton', () => {
     fireEvent.click(screen.getByTestId('gripe-send'))
     expect((await screen.findByRole('alert')).textContent).toMatch(/not a PNG/)
   })
+
+  it('leaves the page behind it sharp and keeps the draft on an outside click', async () => {
+    stub(true)
+    render(<GripeButton />)
+    fireEvent.click(await screen.findByTestId('gripe-btn'))
+    fireEvent.change(screen.getByTestId('gripe-note'), { target: { value: 'half typed' } })
+    const backdrop = screen.getByTestId('modal-backdrop')
+    expect(backdrop.className).not.toMatch(/blur|bg-bg-overlay/)
+    fireEvent.click(backdrop)
+    expect((screen.getByTestId('gripe-note') as HTMLTextAreaElement).value).toBe('half typed')
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByTestId('gripe-note')).toBeNull()
+  })
 })
 
 describe('pickImages', () => {

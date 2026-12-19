@@ -7,6 +7,10 @@ interface ModalProps {
   children: ReactNode
   footer?: ReactNode
   maxWidth?: string
+  /** 'clear' leaves the page behind sharp and undimmed, for forms that describe it. */
+  backdrop?: 'dim' | 'clear'
+  /** false keeps a click outside the box from closing it (and losing a draft). */
+  closeOnBackdrop?: boolean
 }
 
 export default function Modal({
@@ -16,6 +20,8 @@ export default function Modal({
   children,
   footer,
   maxWidth = 'max-w-lg',
+  backdrop = 'dim',
+  closeOnBackdrop = true,
 }: ModalProps) {
   useEffect(() => {
     if (!open) return
@@ -30,8 +36,9 @@ export default function Modal({
 
   return (
     <div
-      className="fixed inset-0 bg-bg-overlay backdrop-blur-[8px] flex items-center justify-center z-50 p-4"
-      onClick={onClose}
+      data-testid="modal-backdrop"
+      className={`fixed inset-0 ${backdrop === 'dim' ? 'bg-bg-overlay backdrop-blur-[8px]' : ''} flex items-center justify-center z-50 p-4`}
+      onClick={closeOnBackdrop ? onClose : undefined}
     >
       <div
         className={`bg-bg-surface border border-border-default rounded-[var(--radius-2xl)] w-full ${maxWidth} shadow-[var(--shadow-high)] flex flex-col max-h-[90vh]`}
