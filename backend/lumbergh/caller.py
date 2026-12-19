@@ -60,6 +60,19 @@ def _own_name(host: str, own: str | None) -> bool:
     return not set(".:") & set(name) or name.endswith(".ts.net") or _nearby(name, own)
 
 
+def only_own_page(request: Request) -> None:
+    """Router dependency for the usage counts: 403 unless it comes from Lumbergh's own page.
+
+    Not ``only_nearby``: on a laptop running Lumbergh inside WSL the browser's address is
+    whatever Windows hands on, so an address says nothing there. This asks only which page
+    sent it. That is enough for an endpoint that reads nothing back and stores names from a
+    fixed list: the worst another device on the network can do, by opening Lumbergh's page
+    itself, is add to a count, up to the endpoint's daily cap."""
+    own = str((request.scope.get("server") or (None,))[0] or "") or None
+    if OUTSIDE in request.headers or not _own_page(request, own):
+        raise HTTPException(status_code=403, detail="counts are only taken from Lumbergh's page")
+
+
 def only_nearby(request: Request) -> None:
     """Router dependency: 403 for anyone else."""
     server = request.scope.get("server") or (None, None)

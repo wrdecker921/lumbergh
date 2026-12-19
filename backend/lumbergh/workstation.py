@@ -17,8 +17,8 @@ from lumbergh.constants import CONFIG_DIR
 VARIABLE = "LUMBERGH_WORKSTATION"
 
 
-def _from_file() -> str:
-    """The variable's last value in the file: ``KEY=value`` lines, quotes and ``export``
+def _from_file(variable: str) -> str:
+    """A variable's last value in the file: ``KEY=value`` lines, quotes and ``export``
     allowed, as a shell would take them. Windows line ends and a BOM do no harm."""
     try:
         text = (CONFIG_DIR / "workstation.env").read_text(encoding="utf-8-sig", errors="replace")
@@ -27,15 +27,19 @@ def _from_file() -> str:
     found = ""
     for line in text.splitlines():
         key, eq, value = line.strip().removeprefix("export ").partition("=")
-        if eq and key.strip() == VARIABLE:
+        if eq and key.strip() == variable:
             found = value.split(" #")[0].strip().strip("\"'")
     return found
 
 
-@lru_cache(maxsize=1)
+@lru_cache(maxsize=8)
+def setting(variable: str) -> str:
+    """A line of workstation.env, or the environment variable of that name, which wins."""
+    return os.environ.get(variable, "").strip() or _from_file(variable)
+
+
 def name() -> str:
-    value = os.environ.get(VARIABLE, "").strip() or _from_file()
-    return "desktop" if value.lower() == "desktop" else "laptop"
+    return "desktop" if setting(VARIABLE).lower() == "desktop" else "laptop"
 
 
 def is_desktop() -> bool:

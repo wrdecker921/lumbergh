@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
-from lumbergh import session_attention
+from lumbergh import session_attention, usage
 from lumbergh.constants import TMUX_CMD
 from lumbergh.tmux_pty import (
     IS_WINDOWS,
@@ -623,6 +623,8 @@ class SessionManager:
                 from lumbergh.idle_monitor import idle_monitor
 
                 idle_monitor.note_input(session_name)
+                if usage.submits(data):
+                    usage.session_sent(session_name, "terminal")
 
         elif mtype == "refresh":
             # Client asked for a repaint (session switch/activate, Fit button).

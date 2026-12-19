@@ -275,12 +275,20 @@ def pending() -> int:
     return sum(1 for p in outbox().iterdir() if p.is_dir()) if outbox().is_dir() else 0
 
 
+def _look_for_usage() -> None:
+    """Let the usage log see how far the gripes are, also when no page is open."""
+    from lumbergh.routers.gripe import look
+
+    look()
+
+
 async def retry_loop() -> None:
     """Send what is waiting now, then every RETRY_SECONDS (off the event loop)."""
     while True:
         try:
             if config() and pending():
                 await asyncio.to_thread(send_pending)
+            await asyncio.to_thread(_look_for_usage)
         except Exception:
             logger.warning("gripe retry failed", exc_info=True)
         await asyncio.sleep(RETRY_SECONDS)

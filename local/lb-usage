@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""lb-usage [--days N] [--dev] - what Lumbergh counted here, as plain text.
+
+Reads ~/.config/lumbergh/usage.sqlite (--dev: the dev sandbox's). It holds event names and
+numbers only (backend/lumbergh/usage.py), so the output is safe to paste anywhere. Nothing is
+sent and nothing is changed.
+"""
+
+import argparse
+import json
+import os
+import re
+import sqlite3
+import sys
+import time
+from collections import Counter, defaultdict
+from pathlib import Path
+
+ASIDE = 3 * 3600  # a longer wait is a night or a session put aside, not a wait
+
+
+def span(seconds: float) -> str:
+    if seconds < 90:
+        return f"{seconds:.0f}s"
+    if seconds < 5400:
+        return f"{seconds / 60:.0f}m"
+    return f"{seconds / 3600:.1f}h"
+
+
+def spread(values: list[float]) -> str:
+    """How many, the middle one, and the one that only a tenth are slower than."""
+    v = sorted(values)
+    slow = v[min(len(v) - 1, int(len(v) * 0.9))]
+    return f"{len(v):>5} times   typical {span(v[len(v) // 2]):>5}   slow {span(slow):>5}"
+
+
+def waits(events: list[tuple]) -> tuple[list[float], list[float], int]:
+    """(how long sessions waited for him, how long they worked, waits put aside)."""
+    quiet: dict[str, float] = {}
+    waited, worked, aside = [], [], 0
+    for at, name, ref, p in events:
+        if name == "session.state" and p.get("kind") != "upkeep":
+            if p.get("was") == "working" and "seconds" in p:
+                worked.append(p["seconds"])
+            # Only a turn that ended starts a new wait: going to "working" may be no more
+            # than the screen redrawing itself, and then no "idle" follows.
+            if p.get("now") in ("idle", "blocked") and (p.get("was") == "working" or ref not in quiet):
+                quiet[ref] = at
+        elif name == "session.sent" and ref in quiet:
+            gap = at - quiet.pop(ref)
+            if p.get("via") == "script":
+                continue  # another session's doing, not his
+            if gap > ASIDE:
+                aside += 1
+            else:
+                waited.append(gap)
+    return waited, worked, aside
+
+
+def without_loops(events: list[tuple]) -> list[tuple]:
+    """Without the reviews that a review loop handed back by itself: nobody waited there, and
+    their answers include fixing the code."""
+    loops = {ref for _, n, ref, p in events
+             if n == "review.second.start" and p.get("by_hand") is False}
+    return [e for e in events if e[2] not in loops]
+
+
+def between(events: list[tuple], start: str, end: str) -> list[float]:
+    """Seconds from ``start`` to ``end`` of the same thing."""
+    began, out = {}, []
+    for at, name, ref, _ in events:
+        if name == start:
+            began[ref] = at
+        elif name == end and ref in began:
+            out.append(at - began.pop(ref))
+    return out
+
+
+def report(events: list[tuple], days: int) -> str:
+    out = []
+    by_day: dict[str, Counter] = defaultdict(Counter)
+    counts: Counter = Counter()
+    for at, name, _, _ in events:
+        day = time.strftime("%a %d %b", time.localtime(at))
+        by_day[day][name.split(".")[0]] += 1
+        counts[name] += 1
+    groups = ("nav", "pr", "review", "gripe", "session", "error")
+    out += ["Per day", "  " + " " * 12 + "".join(f"{g:>9}" for g in groups)]
+    out += [f"  {d:<12}" + "".join(f"{c[g]:>9}" for g in groups) for d, c in by_day.items()]
+
+    first = [p["seconds"] for _, n, _, p in events if n == "review.first.end" and "seconds" in p]
+    waited, worked, aside = waits(events)
+    by_hand = without_loops(events)
+    times = [
+        ("review: first pass", first),
+        ("review: ready, until you sent it", between(by_hand, "review.first.end", "review.second.start")),
+        ("review: second opinion", between(by_hand, "review.second.start", "review.second.end")),
+        ("session: working", worked),
+        ("session: waiting for you", waited),
+    ]
+    out += ["", "Times"]
+    out += [f"  {label:<34}{spread(v)}" for label, v in times if v] or ["  none yet"]
+    if aside:
+        out.append(f"  ({aside} waits over {ASIDE // 3600} hours left out)")
+    if waited and worked:
+        out.append(f"  in all: sessions worked {span(sum(worked))}, waited for you {span(sum(waited))}")
+
+    ends = [p for _, n, _, p in events if n == "review.first.end"]
+    if ends:
+        failed = sum(p.get("ok") is False for p in ends)
+        usd = sum(p.get("usd", 0) for p in ends)
+        out += ["", f"First passes: {len(ends)}, failed {failed}, list price ${usd:.2f}"]
+    steps = Counter(str(p.get("to")) for _, n, _, p in events if n == "gripe.step")
+    if steps:
+        out += ["", "Gripes: " + ", ".join(f"{s} {c}" for s, c in steps.most_common())]
+
+    out += ["", "Counts"]
+    out += [f"  {n:<34}{c:>5}" for n, c in sorted(counts.items(), key=lambda x: (-x[1], x[0]))]
+    errors: Counter = Counter()
+    for _, n, _, p in events:
+        if n == "error.backend":
+            errors[(p.get("status", 0), p.get("route") or "(no such route)")] += int(p.get("times", 1))
+    if errors:
+        out += ["", "Backend errors"]
+        out += [f"  {c:>5}  {int(s)}  {r}" for (s, r), c in errors.most_common(15)]
+    return "\n".join(out)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="What Lumbergh counted here, as plain text.")
+    ap.add_argument("--days", type=int, default=7)
+    ap.add_argument("--dev", action="store_true", help="the dev sandbox's counts")
+    a = ap.parse_args()
+    base = Path.home() / (".local/state/lumbergh-dev-data" if a.dev else ".config/lumbergh")
+    file = Path(os.environ.get("LUMBERGH_DATA_DIR") or base) / "usage.sqlite"
+    if not file.is_file():
+        print(f"Nothing counted here yet ({file}).")
+        return 1
+    db = sqlite3.connect(f"file:{file}?mode=ro", uri=True, timeout=5)
+    rows = db.execute(
+        "SELECT at, machine, name, ref, props FROM events WHERE at >= ? ORDER BY at",
+        (time.time() - a.days * 86400,),
+    ).fetchall()
+    events = [(r[0], r[2], r[3], json.loads(r[4] or "{}")) for r in rows
+              if re.fullmatch(r"[a-z_.]+", r[2])]
+    if not events:
+        print(f"Nothing counted in the last {a.days} days.")
+        return 1
+    where = "/".join(sorted({r[1] for r in rows if r[1] in ("desktop", "laptop")}))
+    print(f"Lumbergh usage, last {a.days} days ({where}{', dev' if a.dev else ''})\n")
+    print(report(events, a.days))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

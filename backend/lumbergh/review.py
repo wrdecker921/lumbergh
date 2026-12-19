@@ -30,8 +30,9 @@ import time
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
-from lumbergh import review_checks, review_pr
+from lumbergh import review_checks, review_pr, usage
 from lumbergh.constants import CONFIG_DIR
 from lumbergh.db_utils import get_session_data_db
 
@@ -956,10 +957,30 @@ def start(
     )
     _jobs[name] = job
     _persist(name, job)  # a restart mid-review then shows it as interrupted, not gone
+    _count("review.first.start", name, job, checks=run_checks)
     threading.Thread(
         target=_run, args=(name, workdir, job, bundle), daemon=True, name=f"review-{name}"
     ).start()
     return job
+
+
+def _count(event: str, name: str, job: Job, **props: Any) -> None:
+    """Count a step of this review (lumbergh.usage: numbers only, never what it is of)."""
+    of = "pr" if job.pr else "folder" if job.folder else "session"
+    usage.record(event, about=f"{name} {job.started_at}", of=of, **props)
+
+
+def _count_first_pass(name: str, job: Job) -> None:
+    _count(
+        "review.first.end",
+        name,
+        job,
+        ok=job.state == "ready",
+        seconds=job.duration_s,
+        usd=job.cost_usd,
+        findings=len(job.findings),
+        verdict=summarize(job.review)["verdict"] if job.review else None,
+    )
 
 
 def _run(name: str, workdir: str, job: Job, bundle: Bundle) -> None:
@@ -1013,6 +1034,7 @@ def _run(name: str, workdir: str, job: Job, bundle: Bundle) -> None:
             logger.warning("could not log %s's review", name, exc_info=True)
         finally:
             job.state = final
+            _count_first_pass(name, job)
             try:
                 _persist(name, job)
             except Exception:
@@ -1156,6 +1178,14 @@ def _capture(name: str, job: Job, text: str) -> bool:
         logger.warning("could not save %s's answer to its review", name, exc_info=True)
     job.state = "answered"
     _persist(name, job)
+    tally = [a["verdict"] for a in answers]
+    _count(
+        "review.second.end",
+        name,
+        job,
+        missed=len(job.missed),
+        **{v: tally.count(v) for v in ("confirmed", "wrong", "unsure")},
+    )
     if job.pr:  # the opinion is in: the throwaway PR checkout has done its job
         from lumbergh import review_prs
 
@@ -1198,9 +1228,13 @@ def handback_prompt(path: str, pr: int | None = None, folder: str | None = None)
     )
 
 
-def mark(name: str, state: str) -> None:
+def mark(name: str, state: str, by_hand: bool = True) -> None:
     job = get(name)
     if job:
+        if state == "sent":
+            _count("review.second.start", name, job, by_hand=by_hand)
+        elif state == "dismissed" and job.state != "dismissed":
+            _count("review.closed", name, job)
         job.state = state
         _persist(name, job)
 

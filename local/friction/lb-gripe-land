@@ -254,6 +254,8 @@ HELD_NAMES = {
     "auth.py", "caller.py", "viteCallerGuard.ts", "linear.py",
     # Whether this machine has gripes at all.
     "workstation.py", "gripe.py",
+    # What may be counted about his use.
+    "usage.py", "track.ts",
 }
 
 

@@ -16,7 +16,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
-from lumbergh import gripe, linear
+from lumbergh import gripe, linear, usage
 from lumbergh.caller import only_nearby
 
 # Every endpoint here: a gripe may start a worker by itself, so who sends one matters.
@@ -67,6 +67,7 @@ def send_gripe(
         gid = gripe.save(note, page, data, cfg)
     except gripe.GripeError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+    usage.record("gripe.sent", about=gid, pictures=len(data))
     result = gripe.send_pending()
     if (gripe.refused_dir() / gid).is_dir():  # by this request's send or another's
         why = (gripe.refused_dir() / gid / "refused.txt").read_text().strip()
@@ -131,8 +132,16 @@ def _linear_ready() -> dict | None:
     return {"problem": linear.key_problem()} if _linear_where() else None
 
 
+def look() -> None:
+    """Read the gripes once, for the usage log (no-op where they are not worked on)."""
+    cfg = gripe.config()
+    if cfg and cfg.get("mode") == "local":
+        _rows(_local_inbox())
+
+
 def _rows(inbox: Path) -> list[dict]:
     rows = []
+    started = {}  # by itself, or by his Launch
     for path in sorted((inbox / ".state").glob("*.json"), reverse=True):
         if not _ID.fullmatch(path.stem):
             continue
@@ -156,7 +165,9 @@ def _rows(inbox: Path) -> list[dict]:
                 elif record.get("feature"):
                     row["status"] = "feature"
             _add_linear(row, _sent_to_linear(inbox, path.stem))
+            started[row["id"]] = bool(record.get("auto"))
             rows.append(row)
+    usage.gripe_rows([{**r, "auto": started[r["id"]]} for r in rows])
     return rows
 
 

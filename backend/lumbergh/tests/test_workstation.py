@@ -35,10 +35,10 @@ def machine(tmp_path, monkeypatch):
             (inbox.parent / "tickets").mkdir(parents=True, exist_ok=True)
             (inbox.parent / "tickets" / f"{GID}.md").write_text("# T\n")
             cfg.write_text(json.dumps({"mode": "local", "inbox": str(inbox)}))
-        workstation.name.cache_clear()
+        workstation.setting.cache_clear()
 
     yield start
-    workstation.name.cache_clear()
+    workstation.setting.cache_clear()
 
 
 @pytest.mark.parametrize(

@@ -7,7 +7,15 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from lumbergh import agent_restart, review, review_checks, review_loop, review_pr, review_prs
+from lumbergh import (
+    agent_restart,
+    review,
+    review_checks,
+    review_loop,
+    review_pr,
+    review_prs,
+    usage,
+)
 from lumbergh.idle_detector import SessionState
 from lumbergh.idle_monitor import idle_monitor, tmux_ref
 from lumbergh.routers.sessions import get_session_workdir, get_stored_sessions
@@ -140,7 +148,8 @@ def _hand_back(key: str, session: str, prompt: str | None = None, fresh: bool = 
     idle_monitor.note_input(session)
     if key != session:
         job.sent_to = session
-    review.mark(key, "sent")
+    review.mark(key, "sent", by_hand=prompt is None)
+    usage.session_sent(session, "button" if prompt is None else "script")
     return {"job": review.as_dict(job)}
 
 

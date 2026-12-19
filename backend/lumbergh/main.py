@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from lumbergh import usage
 from lumbergh.auth import AuthMiddleware
 from lumbergh.auth import router as auth_router
 from lumbergh.constants import TMUX_CMD
@@ -50,6 +51,7 @@ from lumbergh.routers import editor as editor_router
 from lumbergh.routers import glasses as glasses_router
 from lumbergh.routers import gripe as gripe_router
 from lumbergh.routers import review as review_router
+from lumbergh.routers import usage as usage_router
 from lumbergh.routers import worktrees as worktrees_router
 
 configure_logging()
@@ -67,7 +69,7 @@ def install_session_hook() -> None:
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):  # noqa: ARG001 - required by FastAPI
+async def lifespan(app: FastAPI):
     """App lifespan handler - runs on startup/shutdown."""
     from lumbergh.diff_cache import diff_cache
     from lumbergh.idle_monitor import idle_monitor
@@ -100,6 +102,8 @@ async def lifespan(app: FastAPI):  # noqa: ARG001 - required by FastAPI
     session_attention.load()
     hook_state.load()
     schedules.load()
+
+    usage.know_routes(lambda: app.openapi()["paths"])
 
     # Start background services
     idle_monitor.observe_only = DEV_SANDBOX
@@ -139,6 +143,7 @@ async def lifespan(app: FastAPI):  # noqa: ARG001 - required by FastAPI
     backup_scheduler.stop()
     diff_cache.stop()
     idle_monitor.stop()
+    await asyncio.to_thread(usage.flush)
 
 
 class ETagMiddleware(BaseHTTPMiddleware):
@@ -193,6 +198,7 @@ app.include_router(comms_router.router)
 app.include_router(editor_router.router)
 app.include_router(review_router.router)
 app.include_router(gripe_router.router)
+app.include_router(usage_router.router)
 
 # Project root (parent of backend/)
 PROJECT_ROOT = Path(__file__).parent.parent.parent
@@ -206,6 +212,7 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=["ETag"],
 )
+app.add_middleware(usage.CountErrors)
 app.add_middleware(AuthMiddleware)
 app.add_middleware(ETagMiddleware)
 # Outermost, so it compresses what ETag has already hashed — the ETag stays a
@@ -505,6 +512,7 @@ async def send_to_session(session_name: str, body: SendInput):
         from lumbergh.message_buffer import message_buffer
 
         message_buffer.add(session_name, body.text)
+        usage.session_sent(session_name, "button")
 
     return {"status": "sent"}
 
@@ -540,6 +548,7 @@ async def select_session_option(session_name: str, body: SelectOptionInput):
     await _exit_copy_mode(session_name)
     keys = ["Down"] * body.index + ["Enter"]
     await _run_tmux("send-keys", "-t", session_name, *keys)
+    usage.session_sent(session_name, "button")
     return {"status": "sent"}
 
 

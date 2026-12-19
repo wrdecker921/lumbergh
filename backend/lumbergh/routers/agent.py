@@ -14,7 +14,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from lumbergh import comms, hook_state, last_reply, session_attention
+from lumbergh import comms, hook_state, last_reply, session_attention, usage
 from lumbergh.activity.resolve import resolve_adapter
 from lumbergh.activity.resolve import session_meta as _meta
 from lumbergh.detect import regions
@@ -215,6 +215,7 @@ async def prompt(name: str, body: PromptBody):
     if not send_text(tmux_ref(name), body.text):
         raise HTTPException(status_code=500, detail={"error": f"failed to send to {name}"})
     idle_monitor.note_input(name)
+    usage.session_sent(name, "script")
     if body.as_session and body.as_session != name:
         comms.record(body.as_session, name)
     changed = False

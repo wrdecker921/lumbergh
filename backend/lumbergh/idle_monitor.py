@@ -27,7 +27,7 @@ from datetime import UTC, datetime
 
 import libtmux
 
-from lumbergh import hook_state, question_detector, session_attention, session_identity
+from lumbergh import hook_state, question_detector, session_attention, session_identity, usage
 from lumbergh.constants import TMUX_CMD
 from lumbergh.db_utils import (
     get_session_data_db,
@@ -296,6 +296,15 @@ class IdleMonitor:
     def _record_state_change(self, session_name: str, state: SessionState) -> None:
         self._states[session_name] = state
         self._state_since[session_name] = time.time()
+
+    def _count_state_change(
+        self, session_name: str, old: SessionState, new: SessionState, real: bool
+    ) -> None:
+        """For the usage log. A pane that only redrew itself did not start waiting."""
+        if old is SessionState.UNKNOWN or (new is SessionState.IDLE and not real):
+            return
+        seconds = self.state_since_seconds(session_name)
+        usage.session_state(session_name, old.value, new.value, seconds)
 
     def note_hook(self, session_name: str) -> None:
         """A hook reported from this session: it is alive, look at it every poll."""
@@ -859,6 +868,7 @@ class IdleMonitor:
             # A hook-reported turn ending is real work by definition.
             real = hooked is not None or self._episode_was_real(session_name, old_state)
             logger.info(f"Session {session_name} state: {old_state.value} -> {state.value}")
+            self._count_state_change(session_name, old_state, state, real)
             self._record_state_change(session_name, state)
             await self._persist_state(session_name, state)
             settling = state is SessionState.IDLE and self._settling_after_reshape(session_name)
