@@ -376,10 +376,11 @@ def head_now(workdir: str, number: int) -> str | None:
 _DISCUSSION_QUERY = (
     "query($owner: String!, $name: String!, $number: Int!) {"
     " repository(owner: $owner, name: $name) { pullRequest(number: $number) {"
-    " comments(last: 40) { nodes { author { login } createdAt body } }"
-    " reviews(last: 40) { nodes { author { login } state submittedAt body } }"
-    " reviewThreads(first: 50) { nodes { isResolved isOutdated path line"
-    " comments(first: 20) { nodes { author { login } createdAt body } } } }"
+    " author { login }"
+    " comments(last: 40) { totalCount nodes { author { login __typename } createdAt body } }"
+    " reviews(last: 40) { totalCount nodes { author { login __typename } state submittedAt body } }"
+    " reviewThreads(first: 50) { totalCount nodes { isResolved isOutdated path line"
+    " comments(first: 20) { totalCount nodes { author { login __typename } createdAt body } } } }"
     " } } }"
 )
 COMMENT_MAX_CHARS = 2_000
@@ -403,8 +404,25 @@ def _when(stamp: str, head_at: str | None) -> str:
     return f"{day}, {'before' if before else 'after'} the reviewed commit"
 
 
-def _said(item: dict, head_at: str | None, stamp_key: str = "createdAt") -> tuple[str, str]:
-    who = str((item.get("author") or {}).get("login") or "someone")
+def _author(item: dict) -> str | None:
+    return str((item.get("author") or {}).get("login") or "") or None
+
+
+def _who(item: dict, pr_author: str | None) -> str:
+    """The commenter's login, marked when GitHub says it is a bot or the PR's author."""
+    login = _author(item)
+    marks = []
+    if (item.get("author") or {}).get("__typename") == "Bot":
+        marks.append("bot")
+    if login and login == pr_author:
+        marks.append("PR author")
+    return (login or "someone") + (f" [{', '.join(marks)}]" if marks else "")
+
+
+def _said(
+    item: dict, head_at: str | None, pr_author: str | None, stamp_key: str = "createdAt"
+) -> tuple[str, str]:
+    who = _who(item, pr_author)
     body = str(item.get("body") or "").strip()
     if len(body) > COMMENT_MAX_CHARS:
         body = body[:COMMENT_MAX_CHARS] + " [comment cut here]"
@@ -423,12 +441,12 @@ def _general(pr: dict, head_at: str | None) -> list[str]:
     """The PR's comments and reviews, oldest first."""
     said: list[tuple[str, str]] = []
     for c in _nodes(pr.get("comments")):
-        head, body = _said(c, head_at)
+        head, body = _said(c, head_at, _author(pr))
         if body:
             said.append((str(c.get("createdAt") or ""), f"- {head}:\n{_quote(body, '  ')}"))
     for r in _nodes(pr.get("reviews")):
         state = str(r.get("state") or "").upper()
-        head, body = _said(r, head_at, "submittedAt")
+        head, body = _said(r, head_at, _author(pr), "submittedAt")
         if not body and state not in ("APPROVED", "CHANGES_REQUESTED"):
             continue  # an empty "commented" review is just the wrapper of inline comments
         word = _REVIEW_WORDS.get(state, state.lower() or "reviewed")
@@ -437,11 +455,13 @@ def _general(pr: dict, head_at: str | None) -> list[str]:
     return [line for _, line in sorted(said, key=lambda t: t[0])]
 
 
-def _threads(pr: dict, head_at: str | None) -> list[str]:
-    """The PR's inline review threads, each marked resolved or not."""
+def _threads(nodes: list[dict], resolved: bool, pr: dict, head_at: str | None) -> list[str]:
+    """The PR's inline review threads that are resolved, or that are not."""
     threads = []
-    for t in _nodes(pr.get("reviewThreads")):
-        said = [_said(c, head_at) for c in _nodes(t.get("comments"))]
+    for t in nodes:
+        if bool(t.get("isResolved")) is not resolved:
+            continue
+        said = [_said(c, head_at, _author(pr)) for c in _nodes(t.get("comments"))]
         said = [(h, b) for h, b in said if b]
         if not said:
             continue
@@ -459,18 +479,31 @@ def _threads(pr: dict, head_at: str | None) -> list[str]:
 def render_discussion(pr: dict, head_at: str | None) -> str | None:
     """A PR's comments, reviews and review threads (GraphQL's shape) as text for the
     reviewer, or None when nobody has said anything."""
-    general, threads = _general(pr, head_at), _threads(pr, head_at)
+    nodes = _nodes(pr.get("reviewThreads"))
+    # Open threads first: a long discussion is cut at the end, and these are what is asked.
     parts = []
-    if general:
-        parts.append("Comments and reviews:\n" + "\n".join(general))
-    if threads:
-        parts.append("Inline review threads:\n" + "\n".join(threads))
+    for title, lines in (
+        ("Open inline review threads", _threads(nodes, False, pr, head_at)),
+        ("Comments and reviews", _general(pr, head_at)),
+        ("Resolved inline review threads", _threads(nodes, True, pr, head_at)),
+    ):
+        if lines:
+            parts.append(f"{title}:\n" + "\n".join(lines))
+    if parts and _more_there(pr, nodes):
+        parts.insert(0, review_pr.DISCUSSION_PARTLY)
     return "\n\n".join(parts) or None
 
 
+def _more_there(pr: dict, threads: list[dict]) -> bool:
+    """GitHub holds more than the query asked for."""
+    asked = [pr.get("comments"), pr.get("reviews"), pr.get("reviewThreads")]
+    asked += [t.get("comments") for t in threads]
+    return any(int((c or {}).get("totalCount") or 0) > len(_nodes(c)) for c in asked)
+
+
 def discussion(workdir: str, number: int, folder: str, head: str) -> str | None:
-    """What people already said on PR ``number``, rendered, or None. Best effort: any
-    failure (gh, offline, an odd answer) is "no discussion", never a failed review."""
+    """What people already said on PR ``number``, rendered, or None. Best effort: a
+    failure (gh, offline, an odd answer) is said as such, and never fails the review."""
     try:
         fork = _your_fork(workdir)
         raw = _gh_json(
@@ -492,7 +525,9 @@ def discussion(workdir: str, number: int, folder: str, head: str) -> str | None:
         repo = (raw.get("data") or {}).get("repository") if isinstance(raw, dict) else None
         pr = (repo or {}).get("pullRequest") if isinstance(repo, dict) else None
         if not isinstance(pr, dict):
-            return None
+            why = raw.reason if isinstance(raw, GhError) else "an odd answer"
+            logger.warning("could not read the discussion of PR #%s: %s", number, why)
+            return review_pr.DISCUSSION_UNREAD
         try:
             head_at = _git(folder, "show", "-s", "--format=%cI", head, timeout=10) or None
         except review.ReviewError:
@@ -500,7 +535,7 @@ def discussion(workdir: str, number: int, folder: str, head: str) -> str | None:
         return render_discussion(pr, head_at)
     except Exception:
         logger.warning("could not read the discussion of PR #%s", number, exc_info=True)
-        return None
+        return review_pr.DISCUSSION_UNREAD
 
 
 def goal(pr: dict, discussion: str | None = None) -> str | None:

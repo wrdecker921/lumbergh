@@ -31,7 +31,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from lumbergh import review_checks
+from lumbergh import review_checks, review_pr
 from lumbergh.constants import CONFIG_DIR
 from lumbergh.db_utils import get_session_data_db
 
@@ -863,7 +863,7 @@ def _save(workdir: str, name: str, job: Job, bundle: Bundle) -> Path:
         )
         description += (
             "\n\n---\n\n# Pull request discussion (what people had already said on it)\n\n"
-            + ((job.pr_discussion or "").strip() or "(no comments or reviews found)")
+            + (review_pr.quoted_discussion(job.pr_discussion) or "(no comments or reviews found)")
         )
     path.write_text(header + (job.review or "") + description + raw + "\n")
     return path
