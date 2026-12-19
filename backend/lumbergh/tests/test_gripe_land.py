@@ -33,6 +33,7 @@ class Todos:
     def __init__(self):
         self.rows: dict[str, dict] = {}
         self.review_busy = False
+        self.gripes_on = True
         self.written: list[str] = []  # every todo text, in order
         self.launch = lambda _gid: None  # what POST /api/gripe/<id>/launch does
         self.launched: list[str] = []
@@ -76,7 +77,14 @@ class Todos:
                 self._send({})
 
             def do_GET(self):
-                self._send({"sessions": [], "busy": todos.review_busy, "loop": False})
+                self._send(
+                    {
+                        "sessions": [],
+                        "busy": todos.review_busy,
+                        "loop": False,
+                        "local": todos.gripes_on,
+                    }
+                )
 
             def _send(self, payload):
                 self.send_response(200)
@@ -953,6 +961,8 @@ def test_a_small_clear_gripe_starts_by_itself(world):
         ({"files": ["backend/app.py", "backend/pyproject.toml"]}, "outside the app code"),
         ({"files": ["backend/../local/x.py"]}, "outside the app code"),
         ({"files": ["backend/app.py", "backend/lumbergh/caller.py"]}, "outside the app code"),
+        ({"files": ["backend/lumbergh/workstation.py"]}, "outside the app code"),
+        ({"files": ["backend/lumbergh/routers/gripe.py"]}, "outside the app code"),
         ({"files": ["/backend/app.py"]}, "outside the app code"),
         ({"files": ["backend/nowhere.py"]}, "exist"),
         ({"files": ["backend/" + "x" * 3000]}, "exist"),
@@ -1253,8 +1263,21 @@ def test_a_dev_backend_that_is_off_costs_no_tries(world):
     world["env"]["LB_DEV_API"] = "http://127.0.0.1:9"
     for _ in range(3):
         land(world)
-    assert why(world, A) == "the dev backend is not running"
+    assert why(world, A) == "the dev backend is not running, or has gripes switched off"
     world["env"]["LB_DEV_API"] = up
+    land(world)
+    assert world["todos"].launched == [A]
+
+
+def test_a_dev_backend_with_gripes_switched_off_costs_no_tries(world):
+    starts(world)
+    ticket(world, A)
+    mark(world, A)
+    world["todos"].gripes_on = False
+    for _ in range(3):
+        land(world)
+    assert "gripes switched off" in why(world, A)
+    world["todos"].gripes_on = True
     land(world)
     assert world["todos"].launched == [A]
 

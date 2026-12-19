@@ -250,6 +250,8 @@ HELD_NAMES = {
     "pytest.ini", "setup.cfg", "tox.ini",
     # Who may call Lumbergh, who may send a gripe, and what uses the Linear key.
     "auth.py", "caller.py", "viteCallerGuard.ts", "linear.py",
+    # Whether this machine has gripes at all.
+    "workstation.py", "gripe.py",
 }
 
 
@@ -858,7 +860,7 @@ def line_up(gid: str, st: dict, records: dict, open_work: dict[str, set[str]], g
         st["queued"] = f"{AUTO_CAP} others are running"
         return 0
     if not dev_up():
-        st["queued"] = "the dev backend is not running"
+        st["queued"] = "the dev backend is not running, or has gripes switched off"
         return 0
     took = start(gid, st)
     if took:
@@ -869,11 +871,13 @@ def line_up(gid: str, st: dict, records: dict, open_work: dict[str, set[str]], g
 
 
 def dev_up() -> bool:
+    """The dev backend answers and has gripes switched on: with them off every launch is
+    refused, which would use up this gripe's tries."""
     try:
-        api("/api/gripe", base=DEV_API, timeout=10)
+        d = api("/api/gripe", base=DEV_API, timeout=10)
     except Exception:
         return False
-    return True
+    return bool(d.get("local"))
 
 
 def start(gid: str, st: dict) -> int:

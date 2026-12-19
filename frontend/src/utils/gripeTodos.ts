@@ -56,8 +56,10 @@ const IN_DEV = /^In dev: yes/m
  * and the gripe id to offer Undo for (ready to try, or anything still in dev). */
 export function gripeRow(
   todo: Row,
-  prev: Row | null
+  prev: Row | null,
+  here: boolean
 ): { heading: GripeGroup | null; undoId: string | null } {
+  if (!here) return { heading: null, undoId: null } // no gripe flow on this machine: a plain todo
   const group = todo.done ? null : gripeGroup(todo)
   const first = group !== null && (!prev || prev.done || gripeGroup(prev) !== group)
   const inDev = group === 'ready' || (group !== null && IN_DEV.test(todo.description ?? ''))

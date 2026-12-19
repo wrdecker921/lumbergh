@@ -32,17 +32,25 @@ describe('gripe todos', () => {
   it('heads each group once and offers undo when ready', () => {
     const a = row('Ready to try [S]: a', { d: T('1') })
     const b = row('Ready to try [S]: b', { d: T('2') })
-    expect(gripeRow(a, row('plain'))).toEqual({ heading: 'ready', undoId: '20261218-031621-b96f' })
-    expect(gripeRow(b, a).heading).toBeNull()
-    expect(gripeRow(row('Working on gripe [S]: w', { d: T('3') }), null).undoId).toBeNull()
+    expect(gripeRow(a, row('plain'), true)).toEqual({
+      heading: 'ready',
+      undoId: '20261218-031621-b96f',
+    })
+    expect(gripeRow(b, a, true).heading).toBeNull()
+    expect(gripeRow(row('Working on gripe [S]: w', { d: T('3') }), null, true).undoId).toBeNull()
   })
 
   it('offers undo on any gripe still in dev, and never on a ticked one', () => {
     const look = row('Needs a look [S]: a', {
       d: `${T('1')}\nWhy: tests failed\nIn dev: yes, Undo takes it out`,
     })
-    expect(gripeRow(look, null).undoId).toBe('20261218-031621-b96f')
-    expect(gripeRow(row('Needs a look [S]: b', { d: T('2') }), null).undoId).toBeNull()
-    expect(gripeRow({ ...look, done: true }, null).undoId).toBeNull()
+    expect(gripeRow(look, null, true).undoId).toBe('20261218-031621-b96f')
+    expect(gripeRow(row('Needs a look [S]: b', { d: T('2') }), null, true).undoId).toBeNull()
+    expect(gripeRow({ ...look, done: true }, null, true).undoId).toBeNull()
+  })
+
+  it('is a plain todo where the gripe flow does not run', () => {
+    const a = row('Ready to try [S]: a', { d: T('1') })
+    expect(gripeRow(a, null, false)).toEqual({ heading: null, undoId: null })
   })
 })

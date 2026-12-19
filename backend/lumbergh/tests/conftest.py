@@ -21,6 +21,8 @@ _SUITE_DIR = Path(tempfile.mkdtemp(prefix="lumbergh-suite-"))
 os.environ["LUMBERGH_DATA_DIR"] = str(_SUITE_DIR / "data")
 (_SUITE_DIR / "tmux").mkdir()
 os.environ["TMUX_TMPDIR"] = str(_SUITE_DIR / "tmux")
+# The gripe tests are about the desktop; test_workstation.py covers the laptop and the default.
+os.environ["LUMBERGH_WORKSTATION"] = "desktop"
 for _var in ("TMUX", "TMUX_PANE"):  # set inside tmux, and it would win over TMUX_TMPDIR
     os.environ.pop(_var, None)
 

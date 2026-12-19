@@ -2,6 +2,7 @@ import { GROUP_TITLE, arrangeTodos, gripeGroup, gripeId, gripeRow } from '../uti
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { getApiBase } from '../config'
+import { useGripes } from '../hooks/useGripes'
 import { usePrompts } from '../hooks/usePrompts'
 import { useLocalStorageDraft } from '../hooks/useLocalStorageDraft'
 import { expandPromptReferences } from '../utils/promptResolver'
@@ -40,6 +41,7 @@ export default function TodoList({
   onSwitchToTerminal,
 }: TodoListProps) {
   const navigate = useNavigate()
+  const { local: gripesHere } = useGripes()
   const [todos, setTodos] = useState<Todo[]>([])
   const [newTodo, setNewTodo, clearNewTodoDraft] = useLocalStorageDraft(`todo:${sessionName}:new`)
   const [loading, setLoading] = useState(true)
@@ -418,7 +420,7 @@ export default function TodoList({
             {todos.map((todo, index) => {
               const prevTodo = index > 0 ? todos[index - 1] : null
               const showCompletedSeparator = todo.done && (!prevTodo || !prevTodo.done)
-              const { heading, undoId } = gripeRow(todo, prevTodo)
+              const { heading, undoId } = gripeRow(todo, prevTodo, gripesHere)
               return (
                 <li key={todo.id || index} data-testid="todo-item">
                   {heading && (

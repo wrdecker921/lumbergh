@@ -500,18 +500,39 @@ With the hook on, a missing or different scanner stops the push too. A machine t
 pulls, such as the work laptop, needs none of this. A fake value
 in a test can be allowed with a `betterleaks:allow` comment on its line.
 
-## Gripe button and gripe flow (added 2026-12-17; on dev, running on the desktop only)
+## Which machine is this: desktop or laptop (added 2026-12-19)
+
+One line in `~/.config/lumbergh/workstation.env` says which machine Lumbergh runs on:
+
+```bash
+echo 'LUMBERGH_WORKSTATION=desktop' > ~/.config/lumbergh/workstation.env   # then restart Lumbergh
+```
+
+Values are `desktop` and `laptop`. No file, an empty value or anything else means `laptop`, so a
+new machine starts without the desktop-only features and needs no setup for that. Lumbergh reads
+the file itself at start, however it was started; an environment variable of the same name wins
+over it. The build is the same everywhere. `dev-backend start` copies the file to the dev
+sandbox with the rest of prod's data. It is not called `.env` because Claude's own settings here
+refuse to read files of that name.
+
+Desktop only so far: the whole gripe system below. A new desktop-only feature asks
+`workstation.is_desktop()` (`backend/lumbergh/workstation.py`) in the backend.
+
+## Gripe button and gripe flow (added 2026-12-17; desktop only)
+
+Needs both `LUMBERGH_WORKSTATION=desktop` (above) and a `gripe.json` (below). Without either, the
+page shows no megaphone and no Gripes button, and the server refuses every gripe call.
 
 A megaphone button in the header sends a short complaint about Lumbergh: a note and up to 5
-pictures. It goes from the laptop to the desktop, where the friction session turns it into a
-ticket and adds it to the lumbergh project's todos. Nothing gets fixed until Billy picks
-tickets.
+pictures. The friction session turns it into a ticket and adds it to the lumbergh project's
+todos. Small, clear ones start by themselves; the rest wait for Billy.
 
 **How a gripe travels.** Lumbergh saves it in `~/.config/lumbergh/gripes/outbox/<id>/`, then
 sends it, and retries with the next gripe, at start and every 15 minutes. It sends only what
 was typed or picked, plus the page address, the Lumbergh commit and the time.
-- Laptop: over ssh to the desktop, with a key that can only drop off a gripe.
 - Desktop: straight into `~/lb-inbox/gripes/<id>/`.
+- From another machine, over ssh to the desktop, with a key that can only drop off a gripe.
+  Built but not in use: the laptop's switch says `laptop`, which turns gripes off there.
 
 In both cases `local/lb-gripe-receive` checks it before filing it.
 - A gripe it turns down lands in `gripes/refused/`, with the reason, and doesn't hold up the
@@ -520,9 +541,9 @@ In both cases `local/lb-gripe-receive` checks it before filing it.
   "busy". The gripe then stays in the outbox for later.
 
 **Config.** `~/.config/lumbergh/gripe.json`. It is set up once by hand on each machine; builds
-and lb-update never write it. No file means no button.
+and lb-update never write it. No file means no gripes there.
 - Desktop: `{"mode": "local", "inbox": "~/lb-inbox/gripes", "host_label": "desktop"}`
-- Laptop: `{"mode": "ssh", "targets": ["wrdecker921@billy-desktop"], "host_label": "laptop"}`.
+- Another machine (not in use): `{"mode": "ssh", "targets": ["wrdecker921@billy-desktop"], "host_label": "laptop"}`.
   `"key"` defaults to `~/.ssh/lb_gripe_ed25519`.
 
 **Who may send one.** Small gripes start a worker by themselves, so every gripe endpoint
@@ -569,12 +590,12 @@ carries the same issue id, so a gripe is filed once. Pictures stay on the deskto
    `~/.ssh/authorized_keys` as one line:
    `command="python3 /var/home/wrdecker921/projects/lumbergh/local/lb-gripe-receive",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-user-rc ssh-ed25519 AAAA... lb-gripe`
 
-**Laptop, one time:**
+**Another machine, one time** (not in use; its switch would have to say `desktop`):
 ```bash
 ssh-keygen -t ed25519 -N '' -f ~/.ssh/lb_gripe_ed25519 -C lb-gripe   # copy the .pub line to the desktop
 ssh -i ~/.ssh/lb_gripe_ed25519 wrdecker921@billy-desktop </dev/null   # accept the host key once
 ```
-Then write the laptop's `gripe.json` and restart Lumbergh.
+Then write its `gripe.json` and restart Lumbergh.
 
 Don't put work screenshots in a gripe from the laptop: they would land on the personal desktop.
 
@@ -627,6 +648,9 @@ friction checkout so merged gripe code never changes it). Each gripe has a recor
    a `Gripe: <id>` line). Nothing is pushed by the flow, ever.
 
 Turn it off: `systemctl --user disable --now lumbergh-gripes.path lumbergh-gripes.timer`.
+The workstation switch alone does not: it stops workers from starting and turns every gripe call
+away, but these units (installed by hand, on the desktop only) would go on filing and merging
+what is already under way.
 
 **Gripes panel** (the button next to the megaphone, with a count of what waits for Billy; only
 where gripes are filed locally). It slides over the right side of any page, which stays usable

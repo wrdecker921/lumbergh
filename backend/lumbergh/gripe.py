@@ -12,7 +12,8 @@ Unsent gripes are retried with the next gripe, at start, and every RETRY_SECONDS
 receiver refuses (exit 1: it got there, but failed a check) is moved to ``refused/`` with
 the reason, so it cannot hold up the ones behind it.
 
-Turned on per machine by ``CONFIG_DIR/gripe.json``; without it there is no button. Only
+On only where the workstation switch says desktop (lumbergh.workstation) and
+``CONFIG_DIR/gripe.json`` exists; everything about gripes asks ``config()`` first. Only
 what the user typed or picked is sent, plus the page, the Lumbergh commit and the time.
 """
 
@@ -31,6 +32,7 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
+from lumbergh import workstation
 from lumbergh.constants import CONFIG_DIR
 
 logger = logging.getLogger(__name__)
@@ -70,7 +72,10 @@ def refused_dir() -> Path:
 
 
 def config() -> dict | None:
-    """This machine's gripe settings, or None (no file, or not usable: no button)."""
+    """This machine's gripe settings, or None: not the desktop, no file, or not usable.
+    None switches off the whole gripe system, its endpoints included."""
+    if not workstation.is_desktop():
+        return None
     try:
         cfg = json.loads((CONFIG_DIR / "gripe.json").read_text())
     except (OSError, ValueError):
