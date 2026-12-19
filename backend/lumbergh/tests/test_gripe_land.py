@@ -157,6 +157,7 @@ grep -qx "$1" {busy} && echo "$1: working for 3s" || echo "$1: idle for 9s"
         "LB_TODO_REPO": str(dev),
         "LUMBERGH_URL": todos.url,
         "LB_DEV_API": todos.url,
+        "LB_PROD_API": "http://127.0.0.1:9",  # never the real one; off, unless a test says so
         "LB_DEV_RESTART": f"sh -c 'echo x >> {restarts}'",
         "LB_GRIPE_CHECKS": json.dumps(checks),
         "LB_GRIPE_REST_POLL": "0",
@@ -1102,6 +1103,7 @@ def test_starting_by_itself_can_be_switched_off(world):
 
 
 def test_drop_stops_a_worker_and_keeps_what_it_had(world):
+    world["env"]["LB_PROD_API"] = world["env"]["LB_DEV_API"]
     starts(world)
     ticket(world, A)
     mark(world, A)
@@ -1114,7 +1116,11 @@ def test_drop_stops_a_worker_and_keeps_what_it_had(world):
     assert (
         sum("kill-session" in x for x in (world["tmp"] / "tmux.log").read_text().splitlines()) == 1
     )
-    assert world["todos"].closed == [f"/api/sessions/gripe-{A}?cleanup_worktree=true"]
+    # Dev forgets it and its folder; prod, which may have launched it, forgets it too.
+    assert world["todos"].closed == [
+        f"/api/sessions/gripe-{A}?cleanup_worktree=true",
+        f"/api/sessions/gripe-{A}",
+    ]
     assert not (world["tmp"] / f"gripe-{A}").exists()
     kept = git(world["main"], "branch", "--list", "gripe-stopped/*", "--format=%(refname:short)")
     assert git(world["main"], "show", f"{kept}:backend/app.py") == "x = 'half'"

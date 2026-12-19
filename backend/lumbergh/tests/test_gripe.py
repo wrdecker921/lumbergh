@@ -2,6 +2,7 @@
 
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -331,47 +332,75 @@ def test_an_unknown_choice_is_refused(client, local):
     assert client.post(f"/api/gripe/{GID}/merge").status_code == 404
 
 
-def test_launch_finds_the_gripes_todo_and_launches_it(client, local, monkeypatch, tmp_path):
-    from tinydb import TinyDB
+def test_launch_needs_no_todo_so_any_lumbergh_here_can_start_the_worker(client, local, monkeypatch):
+    """The gripe todos are in the dev sandbox's data; prod has the button too."""
+    from lumbergh import todo_spawn, worktrees
+    from lumbergh.routers import bill, sessions
+
+    inbox = _gripe(local)
+    (inbox / ".state").mkdir(exist_ok=True)
+    (inbox / ".state" / f"{GID}.json").write_text(json.dumps({"id": GID, "title": "Too dark"}))
+    monkeypatch.setattr(sessions, "get_live_sessions", dict)
+    monkeypatch.setattr(worktrees, "all_entries", list)
+    monkeypatch.setattr(todo_spawn, "existing_branches", lambda _r: {"dev"})
+    monkeypatch.setattr(gripe_router, "_main_repo", lambda: "/repo/lumbergh")
+    spawned = []
+    monkeypatch.setattr(bill, "spawn", lambda b: spawned.append(b) or {"session": b.name})
+    r = client.post(f"/api/gripe/{GID}/launch", json={"session": None})
+    assert r.json() == {"session": f"gripe-{GID}"}
+    body = spawned[0]
+    assert (body.repo, body.branch, body.base_branch) == ("/repo/lumbergh", f"gripe/{GID}", "dev")
+    assert body.task_intent == "Gripe: Too dark"
+    assert (inbox / "requests" / f"{GID}.launched").exists()
+
+
+def test_launch_says_so_before_the_flow_has_seen_the_ticket(client, local, monkeypatch):
+    from lumbergh.routers import sessions
+
+    _gripe(local)
+    monkeypatch.setattr(sessions, "get_live_sessions", dict)
+    r = client.post(f"/api/gripe/{GID}/launch")
+    assert r.status_code == 409
+    assert "try again" in r.json()["detail"]
+
+
+def test_a_worker_branches_off_the_main_checkout_even_when_dev_runs_this(tmp_path, monkeypatch):
+    def git(*args, cwd):
+        subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True)
+
+    main, dev = tmp_path / "lumbergh", tmp_path / "lumbergh-dev"
+    main.mkdir()
+    git("init", "-q", "-b", "main", cwd=main)
+    git(
+        "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x", "--allow-empty", cwd=main
+    )
+    git("worktree", "add", "-q", "-b", "dev", str(dev), cwd=main)
+    for repo in (main, dev):
+        monkeypatch.setattr(gripe, "REPO", repo)
+        assert gripe_router._main_repo() == str(main)
+
+
+def test_another_lumbergh_on_this_machine_cannot_start_a_second_worker(client, local, monkeypatch):
+    """Prod and the dev sandbox share the gripes; neither sees the other's memory."""
+    import fcntl
 
     from lumbergh.routers import sessions
 
     inbox = _gripe(local)
-    db = TinyDB(tmp_path / "p.json")
-    line = f"Ticket: {inbox / 'tickets' / f'{GID}.md'}"
-    db.table("todos").insert(
-        {
-            "items": [
-                {"id": "t1", "text": "mine", "done": False},
-                {
-                    "id": "t2",
-                    "text": "Gripe, needs Billy [S]: x",
-                    "done": False,
-                    "description": line,
-                },
-            ]
-        }
-    )
-    monkeypatch.setattr(sessions, "get_stored_sessions", lambda: {"lumbergh": {}, "other": {}})
+    (inbox / ".state").mkdir(exist_ok=True)
     monkeypatch.setattr(sessions, "get_live_sessions", dict)
-    monkeypatch.setattr(sessions, "get_session_workdir", lambda _n: tmp_path)
-    monkeypatch.setattr(sessions, "get_project_db", lambda _p: db)
-    launched = []
-    monkeypatch.setattr(
-        sessions, "launch_session_todo", lambda n, t: launched.append((n, t)) or {"session": "w"}
-    )
-    r = client.post(f"/api/gripe/{GID}/launch", json={"session": "other"})
-    assert r.json() == {"session": "w"}
-    assert launched == [("other", "t2")]
-
-
-def test_launch_says_so_when_the_todo_is_not_there_yet(client, local, monkeypatch):
-    from lumbergh.routers import sessions
-
-    _gripe(local)
-    monkeypatch.setattr(sessions, "get_stored_sessions", dict)
-    monkeypatch.setattr(sessions, "get_live_sessions", dict)
-    assert client.post(f"/api/gripe/{GID}/launch").status_code == 409
+    monkeypatch.setattr(gripe_router, "_launch", lambda *_a: {"session": "w"})
+    with (inbox / ".state" / f"{GID}.launch.lock").open("w") as theirs:
+        fcntl.flock(theirs, fcntl.LOCK_EX)
+        r = client.post(f"/api/gripe/{GID}/launch")
+        assert (r.status_code, r.json()["detail"]) == (409, "it is already starting")
+    assert client.post(f"/api/gripe/{GID}/launch").status_code == 200
+    # Nor while the other one is filing it in Linear.
+    (inbox / ".state" / f"{GID}.linear").write_text('{"state": "sending"}')
+    with (inbox / ".state" / "linear.lock").open("w") as theirs:
+        fcntl.flock(theirs, fcntl.LOCK_EX)
+        assert client.post(f"/api/gripe/{GID}/launch").status_code == 409
+    assert client.post(f"/api/gripe/{GID}/launch").status_code == 200
 
 
 def test_a_finished_gripe_the_flow_has_not_tested_yet_is_listed_as_waiting(client, local):
@@ -406,7 +435,7 @@ def test_one_worker_per_gripe_however_often_it_is_launched(client, local, monkey
     monkeypatch.setattr(sessions, "get_live_sessions", lambda: live)
     again = []
 
-    def slow_launch(gid, _inbox, _session):
+    def slow_launch(gid, _inbox):
         again.append(client.post(f"/api/gripe/{gid}/launch").status_code)
         return {"session": "w"}
 

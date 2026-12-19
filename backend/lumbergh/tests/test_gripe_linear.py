@@ -314,3 +314,15 @@ def test_a_feature_somebody_is_working_on_is_not_sent(world, monkeypatch):
     assert r.status_code == 409
     assert "already on it" in r.json()["detail"]
     assert world.calls == []
+
+
+def test_not_sent_while_another_lumbergh_here_is_starting_a_worker_on_it(world):
+    """Prod may be launching: no session to see yet, only its lock."""
+    import fcntl
+
+    state = world.inbox / ".state"
+    with (state / f"{GID}.launch.lock").open("w") as theirs:
+        fcntl.flock(theirs, fcntl.LOCK_EX)
+        assert world.send().status_code == 409
+    assert world.calls == []
+    assert world.send().status_code == 200

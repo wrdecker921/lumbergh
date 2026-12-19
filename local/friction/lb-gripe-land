@@ -71,6 +71,8 @@ INBOX = Path(os.environ.get("LB_INBOX") or HOME / "lb-inbox").expanduser()
 DEV = Path(os.environ.get("LB_DEV_TREE") or HOME / "projects/lumbergh-dev").expanduser()
 TODO_REPO = os.environ.get("LB_TODO_REPO") or str(DEV)
 DEV_API = (os.environ.get("LB_DEV_API") or "http://127.0.0.1:8421").rstrip("/")
+# Prod shares the gripes: a worker launched there is in its list too.
+PROD_API = (os.environ.get("LB_PROD_API") or "http://127.0.0.1:8420").rstrip("/")
 # Gripe todos live on dev, where Billy ticks them and where Undo answers.
 URL = (os.environ.get("LUMBERGH_URL") or DEV_API).rstrip("/")
 # Restart dev with this checkout's dev-backend, never the copy a gripe may have just merged.
@@ -671,6 +673,10 @@ def stop_session(session: str, branch: str) -> None:
     except urllib.error.HTTPError as e:
         if e.code != 404:
             raise
+    try:  # and so does prod, if it was launched there; its session and folder are gone already
+        api(f"/api/sessions/{session}", base=PROD_API, method="DELETE", timeout=20)
+    except Exception as e:  # noqa: BLE001 - a row in a list, not worth failing the drop
+        print(f"lb-gripe-land: prod still lists {session} ({plain(e)})", file=sys.stderr)
     if tree and tree.is_dir():
         git(DEV, "worktree", "remove", "--force", str(tree))
     git(DEV, "worktree", "prune")

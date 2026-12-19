@@ -4,15 +4,17 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import threading
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
 
 from lumbergh import gripe, linear
 from lumbergh.caller import only_nearby
@@ -280,6 +282,23 @@ def _filed(gid: str) -> Path:
 _sending = threading.Lock()
 
 
+@contextmanager
+def _claim(inbox: Path, what: str, wait: bool = False) -> Iterator[bool]:
+    """Hold ``what`` against every Lumbergh on this machine: prod and the dev sandbox share
+    one set of gripes, and a lock in memory only holds within one of them. Yields False if
+    another has it. Let go by itself if this process dies."""
+    import fcntl  # only where gripes are filed, never on Windows
+
+    (inbox / ".state").mkdir(exist_ok=True)
+    with (inbox / ".state" / f"{what}.lock").open("w") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError:
+            yield False
+            return
+        yield True
+
+
 @router.post("/{gid}/linear")
 def send_to_linear(gid: str):
     """File a feature in Linear, because Billy pressed the button; nothing else calls this.
@@ -290,14 +309,19 @@ def send_to_linear(gid: str):
     where = _linear_where()
     if where is None:
         raise HTTPException(status_code=404, detail="no Linear team is set for gripes here")
-    with _sending:  # one at a time; a second press waits here, then finds it filed
+    # One at a time; a second press waits here, then finds it filed.
+    with (
+        _sending,
+        _claim(inbox, "linear", wait=True),
+        _claim(inbox, f"{gid}.launch") as not_launching,
+    ):
         row = next((r for r in _rows(inbox) if r["id"] == gid), None)
         sent = _sent_to_linear(inbox, gid)
         if row and row["status"] == "in_linear":
             return {"id": sent.get("id"), "url": sent.get("url")}
         if not row or row["status"] != "feature":
             raise HTTPException(status_code=409, detail="only a feature goes to Linear")
-        if gid in _launching or _has_worker(gid):
+        if not not_launching or gid in _launching or _has_worker(gid):
             raise HTTPException(status_code=409, detail="a worker is already on it")
         if problem := linear.key_problem():
             raise HTTPException(status_code=409, detail=problem)
@@ -340,32 +364,41 @@ _launching: set[str] = set()
 _launching_guard = threading.Lock()
 
 
-class LaunchBody(BaseModel):
-    # The session whose page asks: its backlog is looked at first.
-    session: str | None = None
-
-
 @router.post("/{gid}/launch")
-def launch_gripe(gid: str, body: LaunchBody | None = None):
-    """Start a worker on a gripe, from its todo, exactly as launching the todo does.
+def launch_gripe(gid: str):
+    """Start a worker on a gripe, exactly as launching its todo does, from its record: the
+    todo lives in the dev sandbox's data only, and prod launches gripes too.
 
-    Sync on purpose, like the todo launch it calls (the spawn blocks for seconds). Billy and
-    the gripe flow may both ask at the same moment: one worker per gripe."""
+    Sync on purpose, like the todo launch (the spawn blocks for seconds). Billy and the gripe
+    flow may both ask at the same moment, of different Lumberghs: one worker per gripe."""
     inbox = _known(gid)
     sent = _sent_to_linear(inbox, gid).get("state")
-    if sent == "filed" or (sent == "sending" and _sending.locked()):
+    if sent == "filed" or (sent == "sending" and _linear_busy(inbox)):
         raise HTTPException(status_code=409, detail="it went to Linear")
     with _launching_guard:
         if gid in _launching:
             raise HTTPException(status_code=409, detail="it is already starting")
         _launching.add(gid)
     try:
-        if _has_worker(gid):
-            raise HTTPException(status_code=409, detail="a worker is already on it")
-        return _launch(gid, inbox, body.session if body else None)
+        with _claim(inbox, f"{gid}.launch") as mine:
+            if not mine:
+                raise HTTPException(status_code=409, detail="it is already starting")
+            if _has_worker(gid):
+                raise HTTPException(status_code=409, detail="a worker is already on it")
+            if _sent_to_linear(inbox, gid).get("state") == "filed":  # while we got here
+                raise HTTPException(status_code=409, detail="it went to Linear")
+            return _launch(gid, inbox)
     finally:
         with _launching_guard:
             _launching.discard(gid)
+
+
+def _linear_busy(inbox: Path) -> bool:
+    """Some Lumbergh here is sending a feature to Linear right now."""
+    if _sending.locked():
+        return True
+    with _claim(inbox, "linear") as free:
+        return not free
 
 
 def _has_worker(gid: str) -> bool:
@@ -374,30 +407,38 @@ def _has_worker(gid: str) -> bool:
     return any(re.fullmatch(rf"gripe-{gid}(-\d+)?", n) for n in sessions.get_live_sessions())
 
 
-def _launch(gid: str, inbox: Path, session: str | None):
-    from lumbergh import todos as todo_store
-    from lumbergh.routers import sessions
-    from lumbergh.routers.bill import _has_line
+def _launch(gid: str, inbox: Path):
+    from lumbergh import todo_spawn, worktrees
+    from lumbergh.routers import bill, sessions
 
-    line = f"Ticket: {inbox / 'tickets' / f'{gid}.md'}"
-    names = list(sessions.get_stored_sessions())
-    first = session if session in names else None
-    seen: set[int] = set()  # project databases already looked in (one per repo, cached)
-    for name in ([first] if first else []) + names:
-        try:
-            db = sessions.get_project_db(sessions.get_session_workdir(name))
-        except (HTTPException, OSError):  # a session without a usable folder is skipped
-            continue
-        if id(db) in seen:
-            continue
-        seen.add(id(db))
-        rows = todo_store.load(db.table("todos"))
-        todo = next((t for t in rows if _has_line(t.get("description"), line)), None)
-        if todo is not None:
-            return sessions.launch_session_todo(name, str(todo["id"]))
-    raise HTTPException(
-        status_code=409, detail="its todo is not written yet; try again in a minute"
+    try:
+        title = json.loads((inbox / ".state" / f"{gid}.json").read_text()).get("title")
+    except (OSError, ValueError, AttributeError):
+        title = None
+    if not title:
+        raise HTTPException(status_code=409, detail="its ticket is new; try again in a minute")
+    todo = {
+        "text": f"Gripe: {title}",
+        "description": f"Ticket: {inbox / 'tickets' / f'{gid}.md'}",
+    }
+    taken = set(sessions.get_live_sessions()) | {
+        str(e["branch"]) for e in worktrees.all_entries() if e.get("branch")
+    }
+    return todo_spawn.launch({"workdir": _main_repo()}, todo, taken=taken, spawn=bill.spawn)
+
+
+def _main_repo() -> str:
+    """Lumbergh's main checkout, also when this code runs from a worktree of it (dev): the
+    worker then nests under the same session whichever Lumbergh started it."""
+    r = subprocess.run(
+        ["git", "-C", str(gripe.REPO), "worktree", "list", "--porcelain"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
     )
+    first = r.stdout.splitlines()[0] if r.returncode == 0 and r.stdout else ""
+    return first.removeprefix("worktree ") or str(gripe.REPO)
 
 
 @router.post("/{gid}/{choice}")
