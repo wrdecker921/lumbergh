@@ -1026,6 +1026,11 @@ _ANSWER = re.compile(
 )
 _MISSED = re.compile(r"^\W*S(\d+)\W+(must fix|nit|idea)\b\W*(.*)$", re.IGNORECASE | re.MULTILINE)
 _FEEDBACK = re.compile(r"^\W*Review feedback\W+(.+)$", re.IGNORECASE | re.MULTILINE)
+# The parts of an opinion on a pull request that had no findings to answer.
+_OPINION = re.compile(
+    r"^\W*(Approve\.|Approve with follow-ups\.|Request changes\.|S\d+\W|S: none|Review feedback:)",
+    re.IGNORECASE | re.MULTILINE,
+)
 RESPONSE_MAX_CHARS = 20_000
 
 
@@ -1138,7 +1143,8 @@ def _capture(name: str, job: Job, text: str) -> bool:
     if f"answer to review {review_id(job.path)}".lower() not in text.lower():
         return False
     answers, feedback = parse_answers(text)
-    if not answers:
+    clean = job.pr and not job.findings and _OPINION.search(text)
+    if not answers and not clean:
         return False  # a turn that isn't the answer (e.g. a quick aside): keep waiting
     job.answers, job.feedback = answers, feedback
     job.missed = parse_missed(text) if job.pr else []

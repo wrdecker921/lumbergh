@@ -254,11 +254,18 @@ def test_stays_quiet_without_its_own_pane(home, tmp_path):
 
 
 def test_a_long_reply_keeps_its_end(home):
-    long = "start " + "x" * 10_000 + "\n\nNEEDS FROM BILLY\n1. OK?"
+    long = "start " + "x" * 30_000 + "\n\nNEEDS FROM BILLY\n1. OK?"
     body = _capture_post(home, {"hook_event_name": "Stop", "last_assistant_message": long})
     assert body["last_message"].startswith("start ")
     assert body["last_message"].endswith("NEEDS FROM BILLY\n1. OK?")
-    assert len(body["last_message"]) < 4100
+    assert len(body["last_message"]) < 20_000  # what the server takes at most
+
+
+def test_a_pr_opinion_arrives_whole(home):
+    """Its R and S lines sit in the middle; cut there, the review's answer is never recorded."""
+    reply = "Approve.\n" + "brief " * 800 + "\nR1: confirmed - a.py:1\n" + "comment " * 400
+    body = _capture_post(home, {"hook_event_name": "Stop", "last_assistant_message": reply})
+    assert body["last_message"] == reply
 
 
 def test_a_mirror_spelled_differently_from_the_main_url_is_not_posted_twice(home):

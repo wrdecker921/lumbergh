@@ -19,7 +19,8 @@ MIRROR_FILE = Path.home() / ".config/lumbergh/hook-mirror"
 MIRROR_TIMEOUT = 0.5
 MAX_STDIN = 1_000_000
 # The reply is cut down again server-side; this only bounds what goes over the wire.
-MAX_REPLY = 4000
+# A pull-request opinion runs to several thousand characters, its answer lines in the middle.
+MAX_REPLY = 16_000
 # Claude Code's in-session scheduling tools (Lumbergh keeps a record; see schedules.py).
 SCHEDULING_TOOLS = ("CronCreate", "CronDelete", "ScheduleWakeup")
 PROMPT_PREFIX = 200

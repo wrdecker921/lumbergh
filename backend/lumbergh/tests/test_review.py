@@ -1344,6 +1344,31 @@ def test_a_pr_answer_with_its_verdict_first_is_recorded_with_its_s_lines(
     assert [m["id"] for m in entry["missed"]] == ["S1", "S2", "S3"]
 
 
+def test_the_answer_to_a_pr_review_without_findings_is_recorded_too(repo, monkeypatch, tmp_path):
+    """Nothing to confirm, so no R lines: what it says was missed still counts."""
+    _sent_job(repo, monkeypatch)
+    job = review.get("s")
+    job.pr, job.findings = 7, []
+    rid = review.review_id(job.path)
+    reply = f"Approve. It does what it says.\nAnswer to review {rid}\nS1: idea - a.py:3 - log it\n"
+    assert review.capture_response("s", "Let me look at that first.") is False
+    aside = f"I'll send Answer to review {rid} once the tests are done."
+    assert review.capture_response("s", aside) is False  # taking it would delete the PR's copy
+    assert review.capture_response("s", reply) is True
+    assert review.get("s").state == "answered"
+    entry = json.loads((tmp_path / "config" / "reviews" / "log.jsonl").read_text().splitlines()[-1])
+    assert [m["id"] for m in entry["missed"]] == ["S1"]
+
+
+def test_an_answer_that_skips_the_findings_is_still_waited_for(repo, monkeypatch):
+    _sent_job(repo, monkeypatch)
+    job = review.get("s")
+    job.pr = 7
+    assert job.findings
+    rid = review.review_id(job.path)
+    assert review.capture_response("s", f"Answer to review {rid}\nstill reading") is False
+
+
 def test_review_busy_says_when_any_review_or_loop_is_in_flight(client, monkeypatch):
     """What the gripe flow asks before restarting dev: a pull request's review belongs to
     no session, so the session rows alone can't tell."""
