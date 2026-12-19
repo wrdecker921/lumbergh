@@ -102,6 +102,7 @@ function GripeForm({ onClose }: { onClose: () => void }) {
       title="Gripe about Lumbergh"
       backdrop="clear"
       closeOnBackdrop={false}
+      draggable
       footer={
         done ? (
           <button

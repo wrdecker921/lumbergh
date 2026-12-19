@@ -4,6 +4,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
 import GripeButton from './GripeButton'
+import Modal from './ui/Modal'
 import { pickImages } from '../utils/gripeImages'
 
 afterEach(() => {
@@ -81,7 +82,56 @@ describe('GripeButton', () => {
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(screen.queryByTestId('gripe-note')).toBeNull()
   })
+
+  it('moves when its title bar is dragged, and stays where it is dropped', async () => {
+    stub(true)
+    render(<GripeButton />)
+    fireEvent.click(await screen.findByTestId('gripe-btn'))
+    const { box, header, drag } = dragging('Gripe about Lumbergh')
+    drag(header)
+    expect(box.style.left).toContain('140px')
+    expect(box.style.top).toContain('70px')
+    fireEvent.pointerMove(header, { pointerId: 1, clientX: 500, clientY: 500 })
+    expect(box.style.left).toContain('140px')
+  })
+
+  it('does not drag from the close button, which still closes it', async () => {
+    stub(true)
+    render(<GripeButton />)
+    fireEvent.click(await screen.findByTestId('gripe-btn'))
+    const { box, drag } = dragging('Gripe about Lumbergh')
+    const close = screen.getByText('✕')
+    drag(close)
+    expect(box.style.left).toBe('')
+    fireEvent.click(close)
+    expect(screen.queryByTestId('gripe-note')).toBeNull()
+  })
+
+  it('leaves other modals fixed in place', () => {
+    render(
+      <Modal open onClose={() => {}} title="Settings">
+        x
+      </Modal>
+    )
+    const { box, header, drag } = dragging('Settings')
+    drag(header)
+    expect(box.style.left).toBe('')
+  })
 })
+
+/** The modal's box (placed at 100,50) and header, and a 40,20 drag: press, move, let go. */
+function dragging(title: string) {
+  const header = screen.getByRole('heading', { name: title }).parentElement!
+  const box = header.parentElement!
+  box.getBoundingClientRect = () => new DOMRect(100, 50, 500, 300)
+  header.setPointerCapture = () => {} // jsdom has none
+  const drag = (from: Element) => {
+    fireEvent.pointerDown(from, { pointerId: 1, button: 0, clientX: 200, clientY: 60 })
+    fireEvent.pointerMove(from, { pointerId: 1, clientX: 240, clientY: 80 })
+    fireEvent.pointerUp(from, { pointerId: 1 })
+  }
+  return { box, header, drag }
+}
 
 describe('pickImages', () => {
   it('keeps pictures within the limits and says why one was left out', () => {
