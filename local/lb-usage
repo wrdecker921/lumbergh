@@ -130,17 +130,22 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="What Lumbergh counted here, as plain text.")
     ap.add_argument("--days", type=int, default=7)
     ap.add_argument("--dev", action="store_true", help="the dev sandbox's counts")
+    ap.add_argument("--file", type=Path, help="a usage.sqlite copied from another install")
     a = ap.parse_args()
     base = Path.home() / (".local/state/lumbergh-dev-data" if a.dev else ".config/lumbergh")
-    file = Path(os.environ.get("LUMBERGH_DATA_DIR") or base) / "usage.sqlite"
+    file = a.file or Path(os.environ.get("LUMBERGH_DATA_DIR") or base) / "usage.sqlite"
     if not file.is_file():
         print(f"Nothing counted here yet ({file}).")
         return 1
-    db = sqlite3.connect(f"file:{file}?mode=ro", uri=True, timeout=5)
-    rows = db.execute(
-        "SELECT at, machine, name, ref, props FROM events WHERE at >= ? ORDER BY at",
-        (time.time() - a.days * 86400,),
-    ).fetchall()
+    try:
+        db = sqlite3.connect(f"{file.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
+        rows = db.execute(
+            "SELECT at, machine, name, ref, props FROM events WHERE at >= ? ORDER BY at",
+            (time.time() - a.days * 86400,),
+        ).fetchall()
+    except sqlite3.Error as e:
+        print(f"{file} is not a usage log Lumbergh wrote ({e}).")
+        return 1
     events = [(r[0], r[2], r[3], json.loads(r[4] or "{}")) for r in rows
               if re.fullmatch(r"[a-z_.]+", r[2])]
     if not events:

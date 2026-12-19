@@ -348,3 +348,20 @@ def test_the_summary_says_who_waited_for_whom(log, monkeypatch, capsys):
     assert "session: waiting for you 2 times typical 15m" in out
     assert "4 500 /api/sessions/{name}/prs" in out
     assert REPO not in out
+
+
+def test_a_file_copied_from_another_install_reads_the_same(log, tmp_path, monkeypatch, capsys):
+    usage.record("nav.home")
+    usage.flush()
+    copy = tmp_path / "from the old one.sqlite"
+    copy.write_bytes(usage.path().read_bytes())
+    copy.chmod(0o400)
+    monkeypatch.setattr("sys.argv", ["lb-usage", "--file", str(copy)])
+    assert _lb_usage().main() == 0
+    assert "nav.home" in capsys.readouterr().out
+    other = tmp_path / "notes.txt"
+    other.write_text("not a database, a longer line so that it is read as one at all\n" * 20)
+    monkeypatch.setattr("sys.argv", ["lb-usage", "--file", str(other)])
+    assert _lb_usage().main() == 1
+    assert "is not a usage log" in capsys.readouterr().out
+    assert log
