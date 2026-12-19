@@ -406,10 +406,11 @@ def review_pull_request(name: str, number: int, body: PrReviewBody | None = None
     try:
         folder, pr, base = review_prs.prepare(workdir, number, owner=name)
         head = review_prs._git(folder, "rev-parse", "HEAD")
+        said = review_prs.discussion(workdir, number, folder, head)
         job = review.start(
             review.folder_key(folder),
             folder,
-            review_prs.goal(pr),
+            review_prs.goal(pr, said),
             body.note,
             body.reviewer or review.DEFAULT_REVIEWER,
             review.Scope(kind="since", commit=base, uncommitted=False),
@@ -419,6 +420,7 @@ def review_pull_request(name: str, number: int, body: PrReviewBody | None = None
             pr=number,
             ci=review_prs.ci_summary(pr, head),
             pr_body=str(pr.get("body") or ""),
+            pr_discussion=said,
             pr_url=str(pr.get("url") or "") or None,
         )
     except review.ReviewError as e:

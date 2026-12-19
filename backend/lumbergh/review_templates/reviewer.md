@@ -8,4 +8,6 @@ Lumbergh ran the project's own tests and linters in this folder just before your
 
 A check that failed must be addressed in Findings: name the rule or test and the line, and say whether it is in the changed code or was already there before this change (git blame or the diff tells you).
 
+When the goal includes the pull request's discussion, check whether each earlier review comment was addressed, and do not repeat one that is still open as a new finding.
+
 Do not raise as findings things a diff cannot show: whether Billy approved something, or what is deployed or live. Put those questions under Not checked, unless a check result above gives you the facts.

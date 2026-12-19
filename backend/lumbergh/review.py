@@ -187,6 +187,9 @@ class Job:
     # For a pull request: its whole description, saved at the end of the review file so
     # the session can read what the reviewer may have seen only part of.
     pr_body: str | None = None
+    # For a pull request: what people had already said on it (comments, reviews, review
+    # threads), saved after the description so the second opinion sees it too.
+    pr_discussion: str | None = None
     # For a pull request: its GitHub link, the name "Start fresh" gives the session.
     pr_url: str | None = None
     # Files left out of the review because the change was too big (see Bundle.cut).
@@ -858,6 +861,10 @@ def _save(workdir: str, name: str, job: Job, bundle: Bundle) -> Path:
         description = "\n\n---\n\n# Pull request description (full, as its author wrote it)\n\n" + (
             (job.pr_body or "").strip() or "(no description)"
         )
+        description += (
+            "\n\n---\n\n# Pull request discussion (what people had already said on it)\n\n"
+            + ((job.pr_discussion or "").strip() or "(no comments or reviews found)")
+        )
     path.write_text(header + (job.review or "") + description + raw + "\n")
     return path
 
@@ -912,6 +919,7 @@ def start(
     ci: str | None = None,
     pr_body: str | None = None,
     pr_url: str | None = None,
+    pr_discussion: str | None = None,
 ) -> Job:
     """Begin a review in a background thread; raises ReviewError if it can't start.
     ``folder`` marks a folder review (no session of its own); it is part of the job from
@@ -943,6 +951,7 @@ def start(
         pr=pr,
         ci=ci,
         pr_body=pr_body,
+        pr_discussion=pr_discussion,
         pr_url=pr_url,
     )
     _jobs[name] = job

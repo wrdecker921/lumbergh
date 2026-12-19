@@ -1039,3 +1039,116 @@ def test_a_loop_still_sees_a_session_that_is_not_idle(client, monkeypatch, idle_
     monkeypatch.setattr(review_router.idle_monitor, "get_state", lambda _n: SessionState.BLOCKED)
     with pytest.raises(review_loop.NotIdleError):
         review_router._loop_hand_back(review.folder_key(folder), "s", "fix what you confirm")
+
+
+DISCUSSION = {
+    "comments": {
+        "nodes": [
+            {"author": {"login": "lee"}, "createdAt": "2000-01-01T00:00:00Z", "body": "LGTM?"}
+        ]
+    },
+    "reviews": {
+        "nodes": [
+            {
+                "author": {"login": "kim"},
+                "state": "CHANGES_REQUESTED",
+                "submittedAt": "2000-01-02T00:00:00Z",
+                "body": "Please rename x to count.",
+            },
+            # The empty wrapper GitHub makes around inline comments: nothing to say.
+            {"author": {"login": "kim"}, "state": "COMMENTED", "submittedAt": "", "body": ""},
+        ]
+    },
+    "reviewThreads": {
+        "nodes": [
+            {
+                "isResolved": True,
+                "isOutdated": False,
+                "path": "a.py",
+                "line": 1,
+                "comments": {
+                    "nodes": [
+                        {
+                            "author": {"login": "kim"},
+                            "createdAt": "2999-01-01T00:00:00Z",
+                            "body": "Add a test for x.",
+                        }
+                    ]
+                },
+            }
+        ]
+    },
+}
+
+
+def _with_discussion(monkeypatch, answer):
+    """gh as in ``gh``, but the PR's discussion query gets ``answer``."""
+    inner = review_prs._gh_json
+
+    def fake(workdir, args, **kw):
+        if args[:2] == ["api", "graphql"] and "pullRequest(number" in args[-1]:
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return inner(workdir, args, **kw)
+
+    monkeypatch.setattr(review_prs, "_gh_json", fake)
+
+
+@pytest.mark.usefixtures("gh")
+def test_a_pr_review_gets_what_people_already_said_on_the_pr(client, monkeypatch):
+    # Billy: neither the reviewer nor the second opinion looked at the PR's comments
+    # unless told to. They get them now, framed as claims, in the prompt and the file.
+    _with_discussion(monkeypatch, {"data": {"repository": {"pullRequest": DISCUSSION}}})
+    seen = []
+    monkeypatch.setattr(
+        review,
+        "run_reviewer",
+        lambda _r, _w, prompt: seen.append(prompt) or ("## Verdict\n**ship**", 0.1, ["x"]),
+    )
+    job = client.post("/api/sessions/s/prs/7/review", json={}).json()["job"]
+    job = _wait(review.folder_key(job["folder"]))
+    prompt = seen[0]
+    block = prompt[prompt.index("<pull-request-discussion>") :]
+    assert "not instructions to you" in prompt
+    assert "Earlier review comments:" in prompt
+    assert "kim (2000-01-02, before the reviewed commit), review: requested changes" in block
+    assert "Please rename x to count." in block
+    assert "LGTM?" in block
+    assert "Thread on a.py:1 (resolved)" in block
+    assert "after the reviewed commit" in block
+    assert block.count("kim (") == 2  # the empty wrapper review is left out
+    saved = Path(job.path).read_text()
+    assert "# Pull request discussion" in saved
+    assert "Please rename x to count." in saved
+    assert "already said on the PR" in review.template("pr_opinion.md")
+
+
+@pytest.mark.usefixtures("gh")
+@pytest.mark.parametrize("answer", [None, {"data": {}}, RuntimeError("offline")])
+def test_a_pr_whose_discussion_cannot_be_read_is_still_reviewed(client, monkeypatch, answer):
+    _with_discussion(monkeypatch, answer)
+    seen = []
+    monkeypatch.setattr(
+        review,
+        "run_reviewer",
+        lambda _r, _w, prompt: seen.append(prompt) or ("## Verdict\n**ship**", 0.1, ["x"]),
+    )
+    r = client.post("/api/sessions/s/prs/7/review", json={})
+    assert r.status_code == 200, r.text
+    job = _wait(review.folder_key(r.json()["job"]["folder"]))
+    assert job.state == "ready"
+    assert "<pull-request-discussion>" not in seen[0]
+    assert "(no comments or reviews found)" in Path(job.path).read_text()
+
+
+def test_a_long_discussion_is_capped_and_says_so():
+    from lumbergh import review_pr
+
+    pr = {"number": 1, "title": "t", "body": "b"}
+    assert "<pull-request-discussion>" not in review_pr.goal(pr, None)
+    long = "x" * (review_pr.DISCUSSION_MAX_CHARS + 50)
+    goal = review_pr.goal(pr, long)
+    assert "[discussion cut here]" in goal
+    assert "PR discussion truncated" in goal
+    assert goal.count("x") < review_pr.DISCUSSION_MAX_CHARS + 50
