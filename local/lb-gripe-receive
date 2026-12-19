@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""lb-gripe-receive [--inbox DIR]: take one gripe as a tar on stdin and file it in the inbox.
+
+Runs on the desktop. It is the forced command of the laptop's gripe key in
+~/.ssh/authorized_keys, so this script is all that key can run; Lumbergh's "local" gripe
+mode pipes into it too, so both ways in share these checks. Everything it receives is
+untrusted:
+  - at most MAX_TAR bytes are read;
+  - only regular files named <id>/gripe.json and <id>/img-<n>.<png|jpg|webp> are accepted,
+    for one <id>; anything else (links, devices, directories, other names, "..") is refused;
+  - gripe.json must be version 1 with a matching id and the listed images, and each image
+    must really be the type its name says.
+It extracts into <inbox>/../.incoming and renames the folder into <inbox>/<id> only once it
+is all checked, so a gripe appears whole or not at all. A gripe that is already there is a
+success (the sender retried).
+
+It also refuses for now (exit 3, "busy: ...", the sender keeps it and tries later) while
+MAX_WAITING gripes have no ticket yet, or the disk has under MIN_FREE left: whoever holds
+the key cannot fill the disk or keep the friction session busy forever. Only one receiver
+runs at a time (a lock taken before any input is read; a second one is "busy"), so many
+connections at once can neither dodge those caps nor hold many inputs in memory.
+
+Prints "stored <id>" and exits 0; "refused: <why>" and exits 1 for a gripe that will never
+be accepted; "busy: <why>" and exits 3.
+"""
+
+import fcntl
+import io
+import json
+import os
+import time
+import re
+import shutil
+import sys
+import tarfile
+import tempfile
+from pathlib import Path
+
+MAX_TAR = 60 * 1024 * 1024
+MAX_IMAGE = 10 * 1024 * 1024
+MAX_IMAGES = 5
+MAX_JSON = 64 * 1024
+MAX_NOTE = 5000
+MAX_WAITING = 20
+MIN_FREE = 2 * 1024 * 1024 * 1024
+ID = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{4}")
+IMAGE = re.compile(r"img-([1-5])\.(png|jpg|webp)")
+MAGIC = {
+    "png": lambda b: b.startswith(b"\x89PNG\r\n\x1a\n"),
+    "jpg": lambda b: b.startswith(b"\xff\xd8\xff"),
+    "webp": lambda b: len(b) >= 12 and b[:4] == b"RIFF" and b[8:12] == b"WEBP",
+}
+
+
+class Refused(Exception):
+    pass
+
+
+class Busy(Exception):
+    pass
+
+
+def _members(data: bytes) -> tuple[str, dict[str, bytes]]:
+    """The gripe's id and its files, or Refused. Nothing is written to disk here."""
+    try:
+        tar = tarfile.open(fileobj=io.BytesIO(data), mode="r:")
+        members = tar.getmembers()
+    except (tarfile.TarError, EOFError) as e:
+        raise Refused(f"not a tar: {e}") from None
+    gid, files = None, {}
+    for m in members:
+        parts = m.name.split("/")
+        if parts[-1] == "":
+            parts = parts[:-1]  # "<id>/" written by some tars
+        if not parts or not ID.fullmatch(parts[0]) or (gid and parts[0] != gid):
+            raise Refused(f"unexpected entry {m.name!r}")
+        gid = parts[0]
+        if len(parts) == 1:
+            if not m.isdir():
+                raise Refused(f"unexpected entry {m.name!r}")
+            continue
+        name = parts[1]
+        if len(parts) != 2 or not m.isfile() or name in files:
+            raise Refused(f"unexpected entry {m.name!r}")
+        if name == "gripe.json":
+            limit = MAX_JSON
+        elif IMAGE.fullmatch(name):
+            limit = MAX_IMAGE
+        else:
+            raise Refused(f"unexpected file {name!r}")
+        if m.size > limit:
+            raise Refused(f"{name} is too big")
+        files[name] = tar.extractfile(m).read()
+    if not gid or "gripe.json" not in files:
+        raise Refused("no gripe.json")
+    return gid, files
+
+
+def check(data: bytes) -> tuple[str, dict[str, bytes]]:
+    gid, files = _members(data)
+    try:
+        doc = json.loads(files["gripe.json"])
+    except (ValueError, RecursionError):
+        raise Refused("gripe.json is not JSON") from None
+    if not isinstance(doc, dict) or doc.get("version") != 1 or doc.get("id") != gid:
+        raise Refused("gripe.json is not a version 1 gripe with this id")
+    note = doc.get("note")
+    if not isinstance(note, str) or len(note) > MAX_NOTE:
+        raise Refused("gripe.json has no usable note")
+    listed = doc.get("attachments") or []
+    if not isinstance(listed, list) or len(listed) > MAX_IMAGES:
+        raise Refused("bad attachments list")
+    images = sorted(n for n in files if n != "gripe.json")
+    if sorted(listed) != images:
+        raise Refused("attachments do not match the files sent")
+    for name in images:
+        kind = IMAGE.fullmatch(name).group(2)
+        if not MAGIC[kind](files[name]):
+            raise Refused(f"{name} is not a {kind} image")
+    return gid, files
+
+
+def room(inbox: Path) -> None:
+    """Busy if too many gripes still wait for a ticket, or the disk is nearly full."""
+    tickets = inbox.parent / "tickets"
+    waiting = sum(
+        1
+        for d in inbox.iterdir()
+        if d.is_dir() and ID.fullmatch(d.name) and not (tickets / f"{d.name}.md").exists()
+    )
+    if waiting >= MAX_WAITING:
+        raise Busy(f"{waiting} gripes are still waiting for a ticket")
+    if shutil.disk_usage(inbox).free < MIN_FREE:
+        raise Busy("the desktop is low on disk space")
+
+
+def _sweep(staging: Path) -> None:
+    """Drop what a receiver killed mid-write left behind (older than a day)."""
+    for leftover in staging.iterdir():
+        try:
+            if leftover.stat().st_mtime < time.time() - 86400:
+                shutil.rmtree(leftover, ignore_errors=True)
+        except OSError:
+            continue
+
+
+def store(inbox: Path, gid: str, files: dict[str, bytes]) -> Path:
+    inbox.mkdir(parents=True, exist_ok=True, mode=0o700)
+    final = inbox / gid
+    if final.exists():
+        return final
+    room(inbox)
+    staging = inbox.parent / ".incoming"
+    staging.mkdir(exist_ok=True, mode=0o700)
+    _sweep(staging)
+    tmp = Path(tempfile.mkdtemp(prefix=f"{gid}-", dir=staging))
+    try:
+        for name, body in files.items():
+            fd = os.open(tmp / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(body)
+                f.flush()
+                os.fsync(f.fileno())  # whole on disk before it is renamed into view
+        try:
+            os.rename(tmp, final)
+        except OSError:
+            if not final.exists():
+                raise
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return final
+
+
+def main(argv: list[str]) -> int:
+    inbox = Path.home() / "lb-inbox" / "gripes"
+    if len(argv) == 2 and argv[0] == "--inbox":
+        inbox = Path(argv[1]).expanduser()
+    elif argv:
+        print("usage: lb-gripe-receive [--inbox DIR] < gripe.tar", file=sys.stderr)
+        return 2
+    inbox.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    lock = open(inbox.parent / ".receive.lock", "w")  # noqa: SIM115 - held until exit
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print("busy: another gripe is being received", file=sys.stderr)
+        return 3
+    data = sys.stdin.buffer.read(MAX_TAR + 1)
+    if len(data) > MAX_TAR:
+        print("refused: the gripe is too big", file=sys.stderr)
+        return 1
+    try:
+        gid, files = check(data)
+    except Refused as e:
+        print(f"refused: {e}", file=sys.stderr)
+        return 1
+    try:
+        store(inbox, gid, files)
+    except Busy as e:
+        print(f"busy: {e}", file=sys.stderr)
+        return 3
+    print(f"stored {gid}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
