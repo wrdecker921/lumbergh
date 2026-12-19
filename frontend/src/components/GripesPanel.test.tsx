@@ -121,17 +121,12 @@ describe('GripesPanel', () => {
     expect(screen.getByTestId('gripe-launch-c')).toBeTruthy()
   })
 
-  it('sends a feature to Linear only when pressed, and links to it afterwards', async () => {
+  it('sends a feature to Linear only when pressed, and does not list it afterwards', async () => {
     const calls = stub(
       [
         rec('f', 'feature', { why: 'a new graph' }),
         rec('n', 'new'),
-        rec('l', 'in_linear', {
-          linear_id: 'QUA-7',
-          linear_url: 'https://linear.app/x/issue/QUA-7/t',
-          linear_at: NOW,
-        }),
-        rec('x', 'in_linear', { linear_id: 'QUA-8', linear_url: 'javascript:1', linear_at: NOW }),
+        rec('l', 'in_linear', { linear_at: NOW }),
       ],
       {},
       {},
@@ -147,10 +142,7 @@ describe('GripesPanel', () => {
     expect((await screen.findByText('Sending…')).hasAttribute('disabled')).toBe(true)
     const posts = calls.filter((c) => c.method === 'POST')
     expect(posts.map((c) => c.url.replace(/^.*\/gripe/, ''))).toEqual(['/f/linear'])
-    const link = screen.getByTestId('gripe-linear-link-l')
-    expect(link.textContent).toBe('In Linear: QUA-7')
-    expect(link.getAttribute('href')).toBe('https://linear.app/x/issue/QUA-7/t')
-    expect(screen.getByText('In Linear: QUA-8').tagName).toBe('SPAN') // not a Linear address
+    expect(screen.queryByTestId('gripe-row-l')).toBeNull()
   })
 
   it('keeps the Linear button there but off, with the reason, until the key is set up', async () => {

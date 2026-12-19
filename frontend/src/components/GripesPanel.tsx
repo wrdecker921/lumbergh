@@ -123,24 +123,6 @@ function GripeDetail({ g }: { g: GripeRecord }) {
   )
 }
 
-/** "In Linear: QUA-1" on a gripe that was sent there, as a link when it really is one. */
-function InLinear({ g }: { g: GripeRecord }) {
-  if (g.status !== 'in_linear') return null
-  const text = g.linear_id ? `In Linear: ${g.linear_id}` : 'In Linear'
-  if (!g.linear_url?.startsWith('https://linear.app/')) return <span>{text}</span>
-  return (
-    <a
-      href={g.linear_url}
-      target="_blank"
-      rel="noreferrer"
-      className="text-action hover:underline"
-      data-testid={`gripe-linear-link-${g.id}`}
-    >
-      {text}
-    </a>
-  )
-}
-
 /** One of a row's buttons. ``off``: why it can't be used yet. */
 function RowAction({
   g,
@@ -255,7 +237,6 @@ function GripeItem({
         )}
         <span className="ml-auto flex shrink-0 items-center gap-1.5">
           {asked && <span data-testid={`gripe-asked-${g.id}`}>asked…</span>}
-          <InLinear g={g} />
           {actions.map((a, i) => (
             <RowAction
               key={a}

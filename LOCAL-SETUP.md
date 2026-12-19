@@ -705,7 +705,7 @@ where gripes are filed locally). It slides over the right side of any page, whic
 beside it; Esc or ✕ closes it, and old `?tab=gripes` links open it. Every gripe
 in groups: Needs you, Features (asks for something new: never starts by itself
 and stays until he launches it, drops it or sends it to Linear), Waiting to start, Working, Waiting to be tested, Ready to try on dev, Needs a look, In dev waiting for your OK
-to ship (with how long), Shipped and Dropped (for a week). Each row has its next step
+to ship (with how long), Shipped and Dropped (for 48 hours). Each row has its next step
 (Launch, Open session, Keep, Undo, Drop, Un-keep). Drop on one being worked on stops its
 worker and keeps what it had on a `gripe-stopped/...` branch; opening a row shows what changed, how to
 check, the ticket and the gripe as sent, with its pictures, all as plain text. It checks for

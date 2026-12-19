@@ -55,20 +55,19 @@ describe('gripes view', () => {
     expect(actionsFor(g('f', 'feature'))).toEqual(['linear', 'launch', 'drop'])
   })
 
-  it('shows one sent to Linear for a week, with nothing left to do', () => {
-    const at = (linear_at: number) => [g('l', 'in_linear', { linear_at })]
-    expect(groupGripes(at(NOW - 6 * DAY), NOW).map((x) => x.title)).toEqual(['In Linear'])
-    expect(groupGripes(at(NOW - 8 * DAY), NOW)).toEqual([])
-    expect(actionsFor(g('l', 'in_linear'))).toEqual([])
+  it('leaves out one sent to Linear, but not one with a status it does not know', () => {
+    const sent = { ...g('l', 'in_linear'), linear_at: NOW - DAY } // as the backend sends it
+    const groups = groupGripes([sent, g('u', 'no_such_status')], NOW)
+    expect(groups.map((x) => [x.key, x.rows.map((r) => r.id)])).toEqual([['look', ['u']]])
   })
 
-  it('ages shipped and dropped gripes out after a week', () => {
+  it('ages shipped and dropped gripes out after 48 hours', () => {
     const groups = groupGripes(
       [
-        g('s-old', 'shipped', { shipped_at: NOW - 8 * DAY }),
-        g('s-new', 'shipped', { shipped_at: NOW - DAY }),
-        g('d-old', 'dropped', { updated: NOW - 9 * DAY }),
-        g('d-kept-fresh', 'dropped', { updated: NOW, dropped_at: NOW - 9 * DAY }),
+        g('s-old', 'shipped', { shipped_at: NOW - 2 * DAY - 60 }),
+        g('s-new', 'shipped', { shipped_at: NOW - 2 * DAY + 60 }),
+        g('d-old', 'dropped', { updated: NOW - 3 * DAY }),
+        g('d-kept-fresh', 'dropped', { updated: NOW, dropped_at: NOW - 3 * DAY }),
       ],
       NOW
     )
