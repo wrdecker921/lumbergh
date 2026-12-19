@@ -121,6 +121,11 @@ def running(key: str) -> bool:
     return bool(loop and loop.state == "running")
 
 
+def any_running() -> bool:
+    """Some review loop is between or inside its rounds, in any folder or session."""
+    return any(loop.state == "running" for loop in list(_loops.values()))
+
+
 def request_stop(key: str) -> bool:
     loop = _loops.get(key)
     if not loop or loop.state != "running":

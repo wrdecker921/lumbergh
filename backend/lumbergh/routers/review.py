@@ -228,6 +228,13 @@ def _folder(path: str) -> str:
     return str(p)
 
 
+@router.get("/review/busy")
+def review_busy():
+    """Is any review or review loop in flight, of a session, a folder or a pull request?
+    What a tool asks before restarting this backend (local/friction/lb-gripe-land)."""
+    return {"busy": review.busy(), "loop": review_loop.any_running()}
+
+
 @router.get("/review/folder")
 def folder_status(path: str):
     folder = _folder(path)

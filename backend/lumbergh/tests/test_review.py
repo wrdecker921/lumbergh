@@ -4,6 +4,7 @@ import json
 import subprocess
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -1341,3 +1342,15 @@ def test_a_pr_answer_with_its_verdict_first_is_recorded_with_its_s_lines(
     assert [m["id"] for m in job.missed] == ["S1", "S2", "S3"]
     entry = json.loads((tmp_path / "config" / "reviews" / "log.jsonl").read_text().splitlines()[-1])
     assert [m["id"] for m in entry["missed"]] == ["S1", "S2", "S3"]
+
+
+def test_review_busy_says_when_any_review_or_loop_is_in_flight(client, monkeypatch):
+    """What the gripe flow asks before restarting dev: a pull request's review belongs to
+    no session, so the session rows alone can't tell."""
+    from lumbergh import review_loop
+
+    assert client.get("/api/review/busy").json() == {"busy": False, "loop": False}
+    monkeypatch.setattr(review, "busy", lambda: True)
+    assert client.get("/api/review/busy").json()["busy"] is True
+    monkeypatch.setattr(review_loop, "_loops", {"pr": SimpleNamespace(state="running")})
+    assert client.get("/api/review/busy").json()["loop"] is True
