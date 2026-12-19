@@ -364,10 +364,13 @@ export default function SessionDetail() {
     handleFocusTerminal()
   }, [handleFocusTerminal])
 
-  const handleJumpToTodos = useCallback(() => {
-    if (effectiveTabVisibility['todos'] === false) return
-    setRightPanel('todos')
-    setMobileTab('todos')
+  // Undefined when the Todo tab is hidden, which also hides the git view's link to it.
+  const handleJumpToTodos = useMemo(() => {
+    if (effectiveTabVisibility['todos'] === false) return undefined
+    return () => {
+      setRightPanel('todos')
+      setMobileTab('todos')
+    }
   }, [effectiveTabVisibility])
 
   const handleTodoSent = useCallback(
