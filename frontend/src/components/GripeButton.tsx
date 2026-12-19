@@ -2,31 +2,16 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Megaphone, X } from 'lucide-react'
 import { getApiBase } from '../config'
+import { useGripes } from '../hooks/useGripes'
 import Modal from './ui/Modal'
 import { IMAGE_TYPES, MAX_IMAGES, pickImages } from '../utils/gripeImages'
 
 type Result = { kind: 'sent' } | { kind: 'saved' } | { kind: 'error'; text: string }
 
-/** Whether this machine has the gripe button (backend: ~/.config/lumbergh/gripe.json). */
-function useGripeEnabled(): boolean {
-  const [enabled, setEnabled] = useState(false)
-  useEffect(() => {
-    let gone = false
-    fetch(`${getApiBase()}/gripe`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => !gone && setEnabled(Boolean(d?.enabled)))
-      .catch(() => {})
-    return () => {
-      gone = true
-    }
-  }, [])
-  return enabled
-}
-
 /** A small header button that sends a gripe about Lumbergh: text plus pictures. Shows
  * nothing on a machine without the gripe config. */
 export default function GripeButton({ iconSize = 14 }: { iconSize?: number }) {
-  const enabled = useGripeEnabled()
+  const { enabled } = useGripes()
   const [open, setOpen] = useState(false)
   if (!enabled) return null
   return (

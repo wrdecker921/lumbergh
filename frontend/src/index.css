@@ -222,3 +222,16 @@ body {
   padding-bottom: env(safe-area-inset-bottom);
   padding-left: env(safe-area-inset-left);
 }
+
+/* The gripes panel slides in from the right edge. */
+@media (prefers-reduced-motion: no-preference) {
+  .gripes-panel {
+    animation: gripes-slide-in 140ms ease-out;
+  }
+}
+@keyframes gripes-slide-in {
+  from {
+    transform: translateX(2rem);
+    opacity: 0;
+  }
+}

@@ -1,0 +1,145 @@
+/** The Gripes view's rows and groups, from the gripe flow's records (GET /api/gripe/list). */
+
+export interface GripeRecord {
+  id: string
+  title: string | null
+  size: string | null
+  /** new | feature | queued | working | waiting | ready_to_try | needs_a_look | kept | shipped | dropped */
+  status: string | null
+  branch: string | null
+  session: string | null
+  summary: string | null
+  how_to_check: string | null
+  /** Why it needs a look, is held for Launch, or has not started yet. */
+  why: string | null
+  /** Some of its work is merged into dev (Undo takes it out). */
+  in_dev: boolean
+  created: number | null
+  updated: number | null
+  merged_at: number | null
+  kept_at: number | null
+  dropped_at?: number | null
+  shipped_at: number | null
+}
+
+export type GripeGroupKey =
+  | 'needs'
+  | 'feature'
+  | 'queued'
+  | 'working'
+  | 'waiting'
+  | 'ready'
+  | 'look'
+  | 'kept'
+  | 'shipped'
+  | 'dropped'
+
+export interface GripeGroup {
+  key: GripeGroupKey
+  title: string
+  rows: GripeRecord[]
+}
+
+const TITLES: Record<GripeGroupKey, string> = {
+  needs: 'Needs you',
+  feature: 'Features',
+  queued: 'Waiting to start',
+  working: 'Working',
+  waiting: 'Waiting to be tested',
+  ready: 'Ready to try on dev',
+  look: 'Needs a look',
+  kept: 'In dev, waiting for your OK to ship',
+  shipped: 'Shipped',
+  dropped: 'Dropped',
+}
+
+const BY_STATUS: Record<string, GripeGroupKey> = {
+  new: 'needs',
+  feature: 'feature',
+  queued: 'queued',
+  working: 'working',
+  waiting: 'waiting',
+  ready_to_try: 'ready',
+  needs_a_look: 'look',
+  kept: 'kept',
+  shipped: 'shipped',
+  dropped: 'dropped',
+}
+
+/** Shipped and dropped gripes leave the list after this long, as merged PRs do. */
+export const AGE_OUT_DAYS = 7
+const DAY = 86_400
+
+/** Your move: these groups are marked, and counted on the tab. */
+export const YOUR_MOVE: ReadonlySet<GripeGroupKey> = new Set(['needs', 'ready', 'look'])
+
+/** Grouped in the flow's order, each group oldest first so nothing sinks; shipped and
+ * dropped ones age out. Empty groups are left out. */
+export function groupGripes(rows: GripeRecord[], nowSeconds: number): GripeGroup[] {
+  const groups = new Map<GripeGroupKey, GripeRecord[]>()
+  for (const r of rows) {
+    const key = BY_STATUS[r.status ?? ''] ?? 'look'
+    if (key === 'shipped' && nowSeconds - (r.shipped_at ?? r.updated ?? 0) > AGE_OUT_DAYS * DAY)
+      continue
+    if (key === 'dropped' && nowSeconds - (r.dropped_at ?? r.updated ?? 0) > AGE_OUT_DAYS * DAY)
+      continue
+    groups.set(key, [...(groups.get(key) ?? []), r])
+  }
+  const order = Object.keys(TITLES) as GripeGroupKey[]
+  return order
+    .filter((k) => groups.has(k))
+    .map((k) => ({
+      key: k,
+      title: TITLES[k],
+      rows: [...(groups.get(k) ?? [])].sort((a, b) => since(a) - since(b)),
+    }))
+}
+
+/** When the row's current wait started: kept, merged, or filed. */
+export function since(r: GripeRecord): number {
+  if (r.status === 'kept') return r.kept_at ?? r.merged_at ?? r.created ?? 0
+  if (r.status === 'shipped') return r.shipped_at ?? 0
+  if (r.status === 'ready_to_try') return r.merged_at ?? r.created ?? 0
+  return r.created ?? 0
+}
+
+/** "today", "3d": how long it has been waiting where it is. */
+export function waited(seconds: number | null, nowSeconds: number): string {
+  if (!seconds) return ''
+  const days = Math.floor((nowSeconds - seconds) / DAY)
+  return days < 1 ? 'today' : `${days}d`
+}
+
+export type GripeAction = 'launch' | 'keep' | 'unkeep' | 'undo' | 'drop' | 'open'
+
+/** What each row offers, main action first. */
+export function actionsFor(r: GripeRecord): GripeAction[] {
+  switch (r.status) {
+    case 'new':
+    case 'feature':
+    case 'queued':
+      return ['launch', 'drop']
+    case 'working':
+    case 'waiting':
+      return ['open', 'drop']
+    case 'ready_to_try':
+      return ['keep', 'undo', 'open']
+    case 'needs_a_look':
+      return [r.in_dev ? 'undo' : 'drop', 'open']
+    case 'kept':
+      return ['unkeep']
+    case 'dropped':
+      return ['unkeep']
+    default:
+      return []
+  }
+}
+
+export const ACTION_LABEL: Record<GripeAction, string> = {
+  launch: 'Launch',
+  keep: 'Keep',
+  unkeep: 'Un-keep',
+  undo: 'Undo',
+  drop: 'Drop',
+  open: 'Open session',
+}

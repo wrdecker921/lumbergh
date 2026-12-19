@@ -20,7 +20,8 @@ const FOCUS_WORDS: Record<string, FocusTarget> = {
 /** A bookmarkable arrangement of the session page, read from its URL:
  * `?tab=prs|git|files|todos|prompts|shared` puts that tab in front, and
  * `?focus=split|terminal|panel` picks the layout. Unknown or missing values are
- * ignored, so a plain link behaves exactly as before. */
+ * ignored, so a plain link behaves exactly as before (`?tab=gripes` opens the gripes panel
+ * instead, see useGripes). */
 export function readViewParams(search: string): ViewParams {
   const q = new URLSearchParams(search)
   const out: ViewParams = {}

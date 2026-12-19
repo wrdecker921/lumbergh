@@ -7,6 +7,8 @@ import TerminalWindow from './pages/TerminalWindow'
 import PWAUpdatePrompt from './components/PWAUpdatePrompt'
 import AttentionNotifier from './components/AttentionNotifier'
 import ErrorBoundary from './components/ErrorBoundary'
+import GripesPanel from './components/GripesPanel'
+import { GripesProvider } from './hooks/useGripes'
 import ToastProvider from './components/ui/ToastProvider'
 import Toaster from './components/ui/Toaster'
 import DevMemoryReadout from './components/DevMemoryReadout'
@@ -20,22 +22,27 @@ function App() {
 
   return (
     <ToastProvider>
-      <div className="h-full flex flex-col">
-        <BackendBanner />
-        <div className="flex-1 min-h-0">
-          <ErrorBoundary label="Lumbergh">
-            <Routes>
-              <Route path="/" element={<Dashboard />} />
-              <Route path="/session/:name" element={<SessionDetail />} />
-              <Route path="/session/:name/term" element={<TerminalWindow />} />
-            </Routes>
-          </ErrorBoundary>
+      <GripesProvider>
+        <div className="h-full flex flex-col">
+          <BackendBanner />
+          <div className="relative flex-1 min-h-0">
+            <ErrorBoundary label="Lumbergh">
+              <Routes>
+                <Route path="/" element={<Dashboard />} />
+                <Route path="/session/:name" element={<SessionDetail />} />
+                <Route path="/session/:name/term" element={<TerminalWindow />} />
+              </Routes>
+            </ErrorBoundary>
+            <ErrorBoundary label="Gripes">
+              <GripesPanel />
+            </ErrorBoundary>
+          </div>
         </div>
-      </div>
-      <PWAUpdatePrompt />
-      <AttentionNotifier />
-      <Toaster />
-      {import.meta.env.DEV && <DevMemoryReadout />}
+        <PWAUpdatePrompt />
+        <AttentionNotifier />
+        <Toaster />
+        {import.meta.env.DEV && <DevMemoryReadout />}
+      </GripesProvider>
     </ToastProvider>
   )
 }

@@ -3,7 +3,9 @@
  */
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
-import GripeButton from './GripeButton'
+import { MemoryRouter } from 'react-router-dom'
+import Button from './GripeButton'
+import { GripesProvider } from '../hooks/useGripes'
 import Modal from './ui/Modal'
 import { pickImages } from '../utils/gripeImages'
 
@@ -27,6 +29,14 @@ function stub(enabled: boolean, answer: object = { id: 'x', sent: true, waiting:
   )
   return posts
 }
+
+const GripeButton = () => (
+  <MemoryRouter>
+    <GripesProvider>
+      <Button />
+    </GripesProvider>
+  </MemoryRouter>
+)
 
 const png = (name = 'a.png', size = 10) =>
   new File([new Uint8Array(size)], name, { type: 'image/png' })
