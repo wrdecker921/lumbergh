@@ -3,6 +3,7 @@ lumbergh.review). Every endpoint is a sync def: they run git and tmux."""
 
 import subprocess
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
@@ -14,6 +15,7 @@ from lumbergh import (
     review_loop,
     review_pr,
     review_prs,
+    review_queue,
     usage,
 )
 from lumbergh.idle_detector import SessionState
@@ -239,9 +241,12 @@ def _folder(path: str) -> str:
 
 @router.get("/review/busy")
 def review_busy():
-    """Is any review or review loop in flight, of a session, a folder or a pull request?
+    """Is any review or review loop in flight, of a session, a folder or a pull request (the queue's too)?
     What a tool asks before restarting this backend (local/friction/lb-gripe-land)."""
-    return {"busy": review.busy(), "loop": review_loop.any_running()}
+    return {
+        "busy": review.busy() or review_queue.running(),
+        "loop": review_loop.any_running(),
+    }
 
 
 @router.get("/review/folder")
@@ -420,25 +425,51 @@ def review_pull_request(name: str, number: int, body: PrReviewBody | None = None
     if review.busy():
         raise HTTPException(status_code=409, detail="another review is running; one at a time")
     try:
-        folder, pr, base = review_prs.prepare(workdir, number, owner=name)
-        head = review_prs._git(folder, "rev-parse", "HEAD")
-        said = review_prs.discussion(workdir, number, folder, head)
-        job = review.start(
-            review.folder_key(folder),
-            folder,
-            review_prs.goal(pr, said),
-            body.note,
-            body.reviewer or review.DEFAULT_REVIEWER,
-            review.Scope(kind="since", commit=base, uncommitted=False),
+        _, job = review_prs.start_review(
+            workdir,
+            number,
+            name,
+            note=body.note,
+            reviewer=body.reviewer,
             run_checks=body.run_checks,
-            folder=folder,
-            owner=name,
-            pr=number,
-            ci=review_prs.ci_summary(pr, head),
-            pr_body=str(pr.get("body") or ""),
-            pr_discussion=said,
-            pr_url=str(pr.get("url") or "") or None,
         )
     except review.ReviewError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
     return {"job": review.as_dict(job)}
+
+
+# The PR queue (lumbergh.review_queue): both steps for several PRs, ahead of the user.
+
+
+class QueuedPr(BaseModel):
+    number: int = Field(gt=0)
+    title: str = Field(default="", max_length=500)
+    run_checks: bool = False
+
+
+class QueueBody(BaseModel):
+    prs: list[QueuedPr] = Field(min_length=1, max_length=50)
+
+
+@router.get("/sessions/{name}/prs/queue")
+def pr_queue(name: str):
+    return {"items": review_queue.rows(str(get_session_workdir(name)))}
+
+
+@router.post("/sessions/{name}/prs/queue")
+def queue_prs(name: str, body: QueueBody):
+    workdir = str(get_session_workdir(name))
+    provider = (get_stored_sessions().get(name) or {}).get("agent_provider")
+    problem = review_queue.add(workdir, [p.model_dump() for p in body.prs], provider)
+    return {"items": review_queue.rows(workdir), "problem": problem}
+
+
+@router.post("/sessions/{name}/prs/queue/{number}/{action}")
+def queue_action(name: str, number: int, action: Literal["retry", "done"]):
+    # Asked from the PR's own session, its folder says nothing once the row is gone.
+    workdir = review_queue.repo_of(str(get_session_workdir(name)))
+    try:
+        (review_queue.retry if action == "retry" else review_queue.finish)(workdir, number)
+    except review.ReviewError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    return {"items": review_queue.rows(workdir)}

@@ -61,7 +61,7 @@ def without_loops(events: list[tuple]) -> list[tuple]:
     """Without the reviews that a review loop handed back by itself: nobody waited there, and
     their answers include fixing the code."""
     loops = {ref for _, n, ref, p in events
-             if n == "review.second.start" and p.get("by_hand") is False}
+             if n == "review.second.start" and p.get("by_hand") is False and not p.get("queued")}
     return [e for e in events if e[2] not in loops]
 
 
@@ -91,9 +91,11 @@ def report(events: list[tuple], days: int) -> str:
     first = [p["seconds"] for _, n, _, p in events if n == "review.first.end" and "seconds" in p]
     waited, worked, aside = waits(events)
     by_hand = without_loops(events)
+    queued = {ref for _, n, ref, p in events if n == "review.second.start" and p.get("queued")}
+    sent = [e for e in by_hand if e[2] not in queued]  # the queue passes it on at once
     times = [
         ("review: first pass", first),
-        ("review: ready, until you sent it", between(by_hand, "review.first.end", "review.second.start")),
+        ("review: ready, until you sent it", between(sent, "review.first.end", "review.second.start")),
         ("review: second opinion", between(by_hand, "review.second.start", "review.second.end")),
         ("session: working", worked),
         ("session: waiting for you", waited),

@@ -25,6 +25,7 @@ import re
 import shutil
 import subprocess
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -266,25 +267,51 @@ def prune(owner: str) -> None:
     root = checkout_root()
     if not root.is_dir():
         return
+    from lumbergh import review_queue
+
     now = time.time()
     for d in root.iterdir():
+        if review_queue.holds(str(d)):
+            continue  # a queued PR's copy goes when its row is finished
         job = review.get(review.folder_key(str(d)))
         # A copy the session may still be reading (review sent, no answer yet) stays.
         mine = job is not None and job.owner == owner and job.state not in ("running", "sent")
-        stale = now - d.stat().st_mtime > MAX_AGE_SECONDS and (
-            job is None or job.state != "running"
-        )
+        try:
+            age = now - d.stat().st_mtime
+        except FileNotFoundError:
+            continue  # the queue took it away just now
+        stale = age > MAX_AGE_SECONDS and (job is None or job.state != "running")
         if mine or stale:
             remove_checkout(str(d))
 
 
-def prepare(workdir: str, number: int, owner: str) -> tuple[str, dict, str]:
-    """Fetch PR ``number`` and make its throwaway checkout: (folder, pr, base_sha)."""
+def _fetch_head(workdir: str, remote: str, number: int) -> str:
+    """Fetch PR ``number`` and return its commit. Through a ref of our own, removed again
+    at once: FETCH_HEAD is shared, so two PRs of one repo fetched together could each read
+    the other's."""
+    ref = f"refs/lumbergh/pr-{number}-{uuid.uuid4().hex[:8]}"
+    _git(
+        workdir,
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        remote,
+        f"+pull/{number}/head:{ref}",
+        timeout=120,
+    )
+    try:
+        return _git(workdir, "rev-parse", ref)
+    finally:
+        _git(workdir, "update-ref", "-d", ref)
+
+
+def prepare(workdir: str, number: int, owner: str, tag: str = "") -> tuple[str, dict, str]:
+    """Fetch PR ``number`` and make its throwaway checkout: (folder, pr, base_sha).
+    ``tag`` ends the folder's name, for a copy that must not be the Review button's."""
     pr = _pr(workdir, number)
     fork = _your_fork(workdir)
     remote = fork[0] if fork else "origin"
-    _git(workdir, "fetch", "--quiet", remote, f"pull/{number}/head", timeout=120)
-    head = _git(workdir, "rev-parse", "FETCH_HEAD")
+    head = _fetch_head(workdir, remote, number)
     base_name = str(pr.get("baseRefName") or "")
     base_sha = None
     for ref in (f"{remote}/{base_name}", base_name):
@@ -301,7 +328,7 @@ def prepare(workdir: str, number: int, owner: str) -> tuple[str, dict, str]:
     root = checkout_root()
     root.mkdir(parents=True, exist_ok=True)
     repo = Path(workdir).resolve().name
-    folder = root / f"{repo}-pr{number}-{head[:8]}"
+    folder = root / f"{repo}-pr{number}-{head[:8]}{tag}"
     remove_checkout(str(folder))
     _git(
         root,
@@ -319,6 +346,43 @@ def prepare(workdir: str, number: int, owner: str) -> tuple[str, dict, str]:
 
     review_checks.borrow_environment(str(folder), str(Path(workdir).resolve()))
     return str(folder), pr, base_sha
+
+
+def start_review(
+    workdir: str,
+    number: int,
+    owner: str,
+    *,
+    note: str | None = None,
+    reviewer: str | None = None,
+    run_checks: bool = False,
+    tag: str = "",
+    queued: bool = False,
+) -> tuple[str, review.Job]:
+    """The fresh first pass over PR ``number``, as the Review button and the queue both
+    start it: (job key, job)."""
+    folder, pr, base = prepare(workdir, number, owner=owner, tag=tag)
+    head = _git(folder, "rev-parse", "HEAD")
+    said = discussion(workdir, number, folder, head)
+    key = review.folder_key(folder)
+    job = review.start(
+        key,
+        folder,
+        goal(pr, said),
+        note,
+        reviewer or review.DEFAULT_REVIEWER,
+        review.Scope(kind="since", commit=base, uncommitted=False),
+        run_checks=run_checks,
+        folder=folder,
+        owner=owner,
+        pr=number,
+        ci=ci_summary(pr, head),
+        pr_body=str(pr.get("body") or ""),
+        pr_discussion=said,
+        pr_url=str(pr.get("url") or "") or None,
+        queued=queued,
+    )
+    return key, job
 
 
 _CI_WORDS = {"success": "passed", "failure": "failed", "error": "failed", "neutral": "neutral"}

@@ -194,7 +194,7 @@ class SessionManager:
         capture-pane at that size, and the client renders a mangled snapshot
         until it sends a delayed resize message.
         """
-        from lumbergh.routers.sessions import create_tmux_session, get_stored_sessions
+        from lumbergh.routers.sessions import get_stored_sessions, recreate_tmux_session
 
         is_new_pty = False
         async with self._lock:
@@ -219,7 +219,7 @@ class SessionManager:
                                 f"Auto-recreating tmux session: {session_name} in {workdir}"
                             )
                             try:
-                                create_tmux_session(session_name, workdir)
+                                recreate_tmux_session(session_name, workdir, session_meta)
                             except RuntimeError as create_err:
                                 logger.error(f"Failed to create tmux session: {create_err}")
                                 raise ValueError(f"Failed to recreate session: {create_err}")

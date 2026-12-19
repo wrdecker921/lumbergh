@@ -20,6 +20,7 @@ line are plain files in review_templates/; a copy in CONFIG_DIR/review/ override
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -199,7 +200,8 @@ class Job:
 
 
 _jobs: dict[str, Job] = {}
-_lock = threading.Lock()  # one review at a time, server-wide
+_lock = threading.Lock()  # one review at a time, server-wide (the PR queue has its own cap)
+_checks_lock = threading.Lock()  # one project test run at a time, among the queue's reviews
 
 
 class ReviewError(Exception):
@@ -921,8 +923,11 @@ def start(
     pr_body: str | None = None,
     pr_url: str | None = None,
     pr_discussion: str | None = None,
+    queued: bool = False,
 ) -> Job:
     """Begin a review in a background thread; raises ReviewError if it can't start.
+    ``queued``: started by the PR queue (review_queue), which caps its own reviews, so it
+    neither waits for the one-at-a-time rule of the Review buttons nor holds them up.
     ``folder`` marks a folder review (no session of its own); it is part of the job from
     its first save, so a review interrupted by a restart still knows its folder."""
     if reviewer not in reviewers():
@@ -930,12 +935,13 @@ def start(
     job = get(name)
     if job and job.state == "running":
         raise ReviewError("a review of this session is already running")
-    if not _lock.acquire(blocking=False):
+    if not queued and not _lock.acquire(blocking=False):
         raise ReviewError("another review is running; one at a time")
     try:
         bundle = build_bundle(workdir, name, goal, note, scope)
     except Exception:
-        _lock.release()
+        if not queued:
+            _lock.release()
         raise
     job = Job(
         state="running",
@@ -959,7 +965,7 @@ def start(
     _persist(name, job)  # a restart mid-review then shows it as interrupted, not gone
     _count("review.first.start", name, job, checks=run_checks)
     threading.Thread(
-        target=_run, args=(name, workdir, job, bundle), daemon=True, name=f"review-{name}"
+        target=_run, args=(name, workdir, job, bundle, queued), daemon=True, name=f"review-{name}"
     ).start()
     return job
 
@@ -983,13 +989,15 @@ def _count_first_pass(name: str, job: Job) -> None:
     )
 
 
-def _run(name: str, workdir: str, job: Job, bundle: Bundle) -> None:
+def _run(name: str, workdir: str, job: Job, bundle: Bundle, queued: bool = False) -> None:
     t0 = time.monotonic()
     final = "error"
     before = review_checks.snapshot(workdir)
     try:
         if job.run_checks:
-            results, job.checks = review_checks.run(workdir, pr_copy=job.pr is not None)
+            # The queue's own reviews take turns at the project's tests; a Review button's never waits.
+            with _checks_lock if queued else contextlib.nullcontext():
+                results, job.checks = review_checks.run(workdir, pr_copy=job.pr is not None)
             section = (
                 "## Check results (run by Lumbergh just now, in this folder, before your review)\n\n"
                 + results
@@ -1040,7 +1048,8 @@ def _run(name: str, workdir: str, job: Job, bundle: Bundle) -> None:
             except Exception:
                 logger.warning("could not save %s's review job", name, exc_info=True)
             finally:
-                _lock.release()
+                if not queued:
+                    _lock.release()
 
 
 _ANSWER = re.compile(
@@ -1228,11 +1237,11 @@ def handback_prompt(path: str, pr: int | None = None, folder: str | None = None)
     )
 
 
-def mark(name: str, state: str, by_hand: bool = True) -> None:
+def mark(name: str, state: str, by_hand: bool = True, queued: bool = False) -> None:
     job = get(name)
     if job:
         if state == "sent":
-            _count("review.second.start", name, job, by_hand=by_hand)
+            _count("review.second.start", name, job, by_hand=by_hand, queued=queued)
         elif state == "dismissed" and job.state != "dismissed":
             _count("review.closed", name, job)
         job.state = state

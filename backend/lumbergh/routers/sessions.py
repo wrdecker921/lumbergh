@@ -263,6 +263,17 @@ def create_tmux_session(
     _start_agent_in_target(name, workdir, launch_command)
 
 
+def recreate_tmux_session(name: str, workdir: Path, meta: dict) -> None:
+    """Bring back a session tmux lost (a reboot). One the PR queue opened resumes a conversation
+    that holds a PR's text, so it comes back with its guard."""
+    if meta.get("type") == "pr_review":
+        from lumbergh.review_queue import guarded
+
+        create_tmux_session(name, workdir, guarded(get_launch_command("claude-code")))
+    else:
+        create_tmux_session(name, workdir)
+
+
 def create_tmux_window(
     session: str, window: str, workdir: Path, launch_command: str = "claude --continue || claude"
 ) -> str:
@@ -508,7 +519,7 @@ def _remove_scratch_session(name: str, meta: dict, live: dict) -> None:
     """Remove a single scratch session: kill tmux, delete dir, remove from DB."""
     if name in live:
         subprocess.run(
-            [TMUX_CMD, "kill-session", "-t", name],
+            [TMUX_CMD, "kill-session", "-t", f"={name}"],  # not one that begins like it
             capture_output=True,
             encoding="utf-8",
             errors="replace",
@@ -627,7 +638,7 @@ def _annotate_hierarchy(sessions: list[dict]) -> None:
     for s in sessions:
         if s["name"] == BILL_SESSION:
             s["role"] = "bill"
-        elif s.get("type") == "worktree":
+        elif s.get("type") in ("worktree", "pr_review"):  # both nest under their repo's session
             s["role"] = "worker"
         else:
             s["role"] = "session"
@@ -932,6 +943,12 @@ def _fork_launch_command(body: CreateSessionRequest) -> str:
     stored = get_stored_sessions().get(source)
     if stored is None:
         raise HTTPException(status_code=404, detail=f"No session named '{source}' to fork")
+    if stored.get("type") == "pr_review":
+        raise HTTPException(
+            status_code=400,
+            detail="A PR queue session can't be forked: the fork would go on with other people's "
+            "text and without the guard that keeps it from writing to GitHub.",
+        )
 
     provider = body.agent_provider or stored.get("agent_provider")
     source_cwd = Path(stored["workdir"]) if stored.get("workdir") else None
@@ -972,6 +989,19 @@ def _resolve_launch_command(agent_provider: str | None, *, fresh: bool = False) 
     settings = get_settings()
     default_agent = settings.get("defaultAgent")
     return get_launch_command(agent_provider, default_agent, fresh=fresh)
+
+
+def _relaunch_command(meta: dict) -> str:
+    """The command that starts a session's agent again. One the PR queue opened keeps its guard."""
+    launch = _resolve_launch_command(meta.get("agent_provider"))
+    if meta.get("type") != "pr_review":
+        return launch
+    from lumbergh import review, review_queue
+
+    try:
+        return review_queue.guarded(launch)
+    except review.ReviewError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
 
 
 @router.post("")
@@ -1190,7 +1220,7 @@ async def restart_agent(name: str, confirm: bool = False):
         raise HTTPException(
             status_code=409, detail="Only an idle session can be restarted; let it finish first"
         )
-    launch_cmd = _resolve_launch_command(get_stored_sessions().get(name, {}).get("agent_provider"))
+    launch_cmd = _relaunch_command(get_stored_sessions().get(name, {}))
     try:
         await agent_restart.restart_agent(tmux_ref(name), launch_cmd)
     except agent_restart.RestartRefusedError as e:
@@ -1231,7 +1261,7 @@ async def reset_session(name: str):
         errors="replace",
     )
 
-    launch_cmd = _resolve_launch_command(session_meta.get("agent_provider"))
+    launch_cmd = _relaunch_command(session_meta)
 
     # Activate venv if found
     venv_activate = find_venv_activate(workdir)
@@ -1433,7 +1463,7 @@ async def resume_session(name: str):
         raise HTTPException(status_code=400, detail=f"Session '{name}' has no workdir configured")
     workdir = Path(workdir_str)
 
-    launch_cmd = _resolve_launch_command(session_meta.get("agent_provider"))
+    launch_cmd = _relaunch_command(session_meta)
 
     if name in live:
         shell_pid = _get_pane_pid(name)
@@ -1506,7 +1536,7 @@ def delete_session(name: str, cleanup_worktree: bool = False):
     # Kill the tmux session first
     if name in live:
         result = subprocess.run(
-            [TMUX_CMD, "kill-session", "-t", name],
+            [TMUX_CMD, "kill-session", "-t", f"={name}"],  # not one that begins like it
             capture_output=True,
             encoding="utf-8",
             errors="replace",

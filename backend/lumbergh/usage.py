@@ -86,6 +86,10 @@ PAGE_EVENTS = (
     "pr.list",
     "pr.open_github",
     "pr.review",
+    "pr.queue",
+    "pr.queue_open",
+    "pr.queue_retry",
+    "pr.queue_done",
     "review.open",
     "review.send",
     "review.dismiss",
@@ -114,7 +118,8 @@ EVENTS: dict[str, dict[str, Kind]] = {
         "findings": 100,
         "verdict": _one_of("ship", "fix first", "rethink"),
     },
-    "review.second.start": {"of": _PASS, "by_hand": BOOL},  # by_hand: he pressed Send
+    # by_hand: he pressed Send. queued: the PR queue passed it on, so nobody waited.
+    "review.second.start": {"of": _PASS, "by_hand": BOOL, "queued": BOOL},
     "review.second.end": {
         "of": _PASS,
         "confirmed": 100,
@@ -344,7 +349,7 @@ def _kind_of(session: str) -> str:
         return "upkeep"
     if not meta:
         return "other"
-    return "worker" if meta.get("type") == "worktree" else "claude"
+    return "worker" if meta.get("type") in ("worktree", "pr_review") else "claude"
 
 
 class _Writer:

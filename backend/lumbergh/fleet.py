@@ -227,8 +227,8 @@ def _overseer_rows(
     for name, meta in live_sessions.items():
         if name in overseer_exclude or name in worker_sessions:
             continue
-        if meta.get("type") == "worktree":
-            continue
+        if meta.get("type") in ("worktree", "pr_review"):
+            continue  # a worker's, or the PR queue's: its questions are the user's alone
         if live_targets is not None and name not in agent_sessions:
             continue
         workdir = meta.get("workdir")
