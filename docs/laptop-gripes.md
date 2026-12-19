@@ -19,9 +19,11 @@ laptop-fedora" and waits for Launch; one from the laptop never starts by itself.
 Not tried yet: the real route between two machines. It was proven on the desktop alone, against a
 throwaway SSH server.
 
-**At home, on the same wifi, the laptop can reach the desktop's Lumbergh page also without any of
-this**, as any device there can: it listens on the home network and has no password. Nothing here
-changes that. The dev page (port 5173) passes calls on to Lumbergh too, so it counts as well.
+**Lumbergh on the desktop has no password.** Since 2026-12-19 the desktop's answers only the desktop
+itself and, through `tailscale serve`, your Tailscale (LOCAL-SETUP.md, "Who can reach Lumbergh on
+the desktop"). So the home wifi is no way in, and what the laptop may do on Tailscale is up to step 2.
+
+**Before anything else**, run `lb-update` on the laptop: an older Lumbergh there can't send gripes.
 
 ## 1. Desktop: turn on SSH, on Tailscale only (once)
 
@@ -61,7 +63,17 @@ sudo sshd -T | grep -iE '^(listenaddress|allowusers|permitrootlogin|passwordauth
 ```
 
 It should say one `ListenAddress`, starting with `100.`, your user, and three times `no`. If it
-says `0.0.0.0` or `[::]`, or lists a second address, stop here. Then:
+says `0.0.0.0` or `[::]`, or lists a second address, stop here.
+
+SSH can also be started by systemd's socket, which listens on every network whatever the settings
+above say. It must be off:
+
+```bash
+systemctl is-enabled sshd.socket; systemctl is-active sshd.socket   # must say: disabled, inactive
+sudo systemctl disable --now sshd.socket                            # only if it said anything else
+```
+
+Then:
 
 ```bash
 sudo systemctl daemon-reload && sudo systemctl enable sshd && sudo systemctl restart sshd
@@ -123,13 +135,15 @@ traffic goes through it. Use the desktop's address, not its name: names may not 
 
 On the desktop, the admin page under Machines should show the laptop with `tag:laptop`.
 
-**Both: check the door, and that it is the only one.** With Lumbergh and its dev page running on the
-desktop (or they say closed for the wrong reason), on the laptop, with the desktop's address:
+**Both: check the door, and that it is the only one.** With Lumbergh running on the desktop (or it
+says closed for the wrong reason), on the laptop, with the desktop's address:
 ```bash
-for p in 22 8420 8443 8444 5173 443; do timeout 5 bash -c "</dev/tcp/100.x.y.z/$p" 2>/dev/null \
+for p in 22 8444 8443 443 8501 8321 8420 5173; do timeout 5 bash -c "</dev/tcp/100.x.y.z/$p" 2>/dev/null \
   && echo "$p open" || echo "$p closed"; done
 ```
-Only `22 open` is right. If any other says open, turn Tailscale off on the laptop at once
+Only `22 open` is right. 8444 is Lumbergh and matters most; 8443, 443, 8501 and 8321 are the other
+pages on the desktop. 8420 and 5173 are closed to every device now, so they say nothing about the
+rule. If any other says open, turn Tailscale off on the laptop at once
 (`sudo tailscale down`): either it still has an old sign-in (above), or the rule of step 2 is wrong.
 
 ## 4. Laptop: its own key
@@ -153,7 +167,8 @@ key that proves it is your desktop.
 
 ## 6. Laptop: paste those lines, then try it
 
-Reload Lumbergh's page. The megaphone is there. Send "TEST, ignore: hello" with a picture:
+In a terminal on the laptop (in WSL: the Linux one), paste the three lines that step 5 printed.
+Then reload the laptop's own Lumbergh page. The megaphone is there. Send "TEST, ignore: hello" with a picture:
 
 - it should say **Sent**;
 - on the desktop the row says "from laptop-fedora". Drop it.
@@ -165,6 +180,10 @@ ssh -F /dev/null -i ~/.ssh/lb_gripe_ed25519 -o IdentitiesOnly=yes -o BatchMode=y
   "$(sed 's/.*\["//;s/"\].*//' ~/.config/lumbergh/gripe.json)" </dev/null
 ```
 `refused: not a tar` is good: it got through, and there was no gripe in it.
+
+**WSL, words arrive but a gripe with a picture keeps waiting:** then big packets get lost on the way
+through Windows. Try `sudo ip link set dev eth0 mtu 1280` in WSL and send again. It lasts until WSL
+restarts. (A known cure for this, not tested here.)
 
 ## Moving to another install (WSL to Fedora)
 

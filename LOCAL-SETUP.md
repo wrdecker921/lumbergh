@@ -528,7 +528,16 @@ than its own (`backend/lumbergh/caller.py`, `OwnPageOnly`).
   (`frontend/viteCallerGuard.ts`).
 
 This is about websites. It does not keep other people on the same network out: that takes a
-password, or listening on fewer addresses.
+password, or listening on fewer addresses, as the desktop does (next).
+
+## Who can reach Lumbergh on the desktop (added 2026-12-19)
+
+Only the desktop itself, and Tailscale through `tailscale serve` (https, port 8444: the phone's
+address). Not the home wifi, not `http://<name or address>:8420`. Other machines are as they were.
+
+- Prod: `--host 127.0.0.1` in `~/.config/lumbergh/autostart.sh`. Undo: take it out, restart Lumbergh.
+- Dev page: `LUMBERGH_DEV_PAGE_HOST=127.0.0.1` in `workstation.env`, read by `local/dev-backend`.
+  Undo: take it out, then `local/dev-backend stop` and `start`.
 
 ## Which machine is this: desktop or laptop (added 2026-12-19)
 
@@ -606,7 +615,8 @@ and lb-update never write it. No file means no gripes there.
 answers only this machine and the Tailscale network, and only Lumbergh's own page, not another
 website open in the browser (`backend/lumbergh/caller.py`). Behind the dev page the backend
 can't see who calls; Vite can, and marks outside callers (`frontend/viteCallerGuard.ts`). This
-covers gripes only: the rest of Lumbergh still answers anyone who can reach its port.
+covers gripes only: the rest of Lumbergh answers anyone who can reach its port, other websites'
+pages aside.
 
 **Send to Linear** (features only, only when Billy presses it; `backend/lumbergh/linear.py`).
 Where it files is in `gripe.json`: `"linear": {"team_id": "...", "project_id": "...",
