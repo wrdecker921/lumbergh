@@ -1,0 +1,1155 @@
+#!/usr/bin/env python3
+"""lb-gripe-land: move gripe work from a finished worker into dev, and keep each gripe's
+todo saying where it stands. Runs after lb-gripe-arrived (same systemd service), or by hand.
+
+A gripe is launched from its todo as a worker on branch gripe/<id> (Lumbergh's todo
+launch). When the worker is done it writes ~/lb-inbox/results/<id>.json. This script, for
+each gripe with a ticket:
+  - reads its state (~/lb-inbox/.state/<id>.json) and any request (requests/<id>.undo);
+  - if the worker wrote a new result and its session is at rest: merges the branch onto
+    dev in a throwaway worktree, runs the project's own tests there (committed work only,
+    dev's environments borrowed, no installs), and if they pass moves dev to that merge
+    (fast-forward); a failure, a dirty dev, a conflict, or a change outside app code
+    leaves dev untouched and says why;
+  - starts a worker by itself for a small, clear gripe, two at a time (see why_held);
+    every other one waits for Billy's Launch with the reason;
+  - "undo" reverts the gripe's merges out of dev (revert commits; nothing is rewritten);
+  - writes the todo (one per gripe, found by its ticket path) as one of:
+      Gripe, needs Billy [S]: ...   ticket written, held for his Launch; says why
+      Feature [S]: ...              it asks for something new; stays until he launches or drops it
+      Waiting to start [S]: ...     it starts by itself when its turn comes; says why not yet
+      Working on gripe [S]: ...     a worker was launched
+      Waiting to be tested [S]: ... the worker finished; its tests have not run yet
+      Ready to try [S]: ...         merged into dev; the worker's two lines say what changed
+      Needs a look [S]: ...         tests failed, did not merge, undone, or worker stuck
+    and keeps Billy's tick: ticked is his "keep" (or "drop", with nothing merged), and
+    unticking brings it back; a kept gripe found in prod's branch becomes "Shipped";
+  - restarts the dev backend once at the end if a merge or undo touched backend code and no
+    review is running there (otherwise next run). The dev page picks up frontend changes;
+  - goes round again while a worker finished, or Billy asked for something, meanwhile.
+
+Starting by itself is off while ~/lb-inbox/no-auto-start exists (touch it; rm to turn on).
+
+Only the dev worktree and its branch are touched: never prod, a remote, or a push. On a
+machine without a dev worktree it does nothing. The worker's text is shown as plain text,
+cut short, and never run. One run at a time (lock).
+
+Commands: lb-gripe-land            one pass (what the service runs)
+          lb-gripe-land --sync-only  rewrite the todos from the records, nothing else
+          lb-gripe-land --mark-shipped  after a ship: mark kept gripes found in prod shipped,
+                                        say which are not there (waits for a running pass)
+
+Settings (environment): LB_INBOX (~/lb-inbox), LB_DEV_TREE (~/projects/lumbergh-dev),
+LB_TODO_REPO (the repo whose todos to write; default the dev tree), LUMBERGH_URL (the
+Lumbergh that shows those todos), LB_DEV_API (the dev backend, for "is a review running"),
+LB_DEV_RESTART (command to restart it), LB_PROD_REF (prod's branch, read only),
+LB_GRIPE_SCRATCH (throwaway worktrees), LB_GRIPE_CHECKS (JSON {path prefix: [cmd, dir]},
+tests only), LB_READ (lb-read).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+HOME = Path.home()
+INBOX = Path(os.environ.get("LB_INBOX") or HOME / "lb-inbox").expanduser()
+DEV = Path(os.environ.get("LB_DEV_TREE") or HOME / "projects/lumbergh-dev").expanduser()
+TODO_REPO = os.environ.get("LB_TODO_REPO") or str(DEV)
+DEV_API = (os.environ.get("LB_DEV_API") or "http://127.0.0.1:8421").rstrip("/")
+# Gripe todos live on dev, where Billy ticks them and where Undo answers.
+URL = (os.environ.get("LUMBERGH_URL") or DEV_API).rstrip("/")
+# Restart dev with this checkout's dev-backend, never the copy a gripe may have just merged.
+_DEV_BACKEND = Path(__file__).resolve().parent.parent / "dev-backend"
+RESTART = os.environ.get("LB_DEV_RESTART") or f"{shlex.quote(str(_DEV_BACKEND))} restart"
+LB_READ = os.environ.get("LB_READ") or "lb-read"
+# Prod's branch, read only: a kept gripe that reached it is shipped.
+PROD_REF = os.environ.get("LB_PROD_REF") or "my-local-changes"
+# Where a gripe is built and tested before dev moves to it (throwaway worktrees).
+SCRATCH = Path(os.environ.get("LB_GRIPE_SCRATCH") or HOME / ".cache/lb-gripe-land").expanduser()
+ID = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{4}")
+OLD_NAMES = {"needs": "new", "ready": "ready_to_try", "look": "needs_a_look"}
+TEXT_MAX = 300
+# Waiting for a worker that just wrote its result to finish its turn: up to ~3 minutes.
+REST_POLL = float(os.environ.get("LB_GRIPE_REST_POLL") or 10)
+REST_TRIES = 18
+CHECK_TIMEOUT = float(os.environ.get("LB_GRIPE_CHECK_TIMEOUT") or 1200)
+# One run keeps taking in newly finished gripes for this long; then the timer takes over.
+RERUN_FOR = 1800
+# Workers this script started that may run at once. Billy's own Launch is not counted.
+AUTO_CAP = 2
+AUTO_OFF = INBOX / "no-auto-start"
+AUTO_TRIES = 2
+START_TIMEOUT = 180  # a launch answers once the worker has its brief
+JUST_STARTED = 180  # a new worker may look idle for a moment
+STOPPED_AFTER = 300  # at rest this long without a result: it stopped
+AUTO_MAX = 2 * 3600  # still busy after this long: Billy looks, and its place is free
+# The project's own checks, by what the gripe changed. No installs: uv --no-sync, npx
+# --no-install. Run in the worker's worktree, never in dev.
+DEFAULT_CHECKS = {
+    "backend/": [["uv", "run", "--no-sync", "pytest", "-q", "-p", "no:cacheprovider"], "backend"],
+    "frontend/": [["npx", "--no-install", "vitest", "run"], "frontend"],
+}
+# A gripe's state, kept in ~/lb-inbox/.state/<id>.json (the record), shown as its todo:
+#   new           ticket written, nobody working on it         "Gripe, needs Billy"
+#   working       a worker was launched                        "Working on gripe"
+#   ready_to_try  merged into dev                              "Ready to try"
+#   needs_a_look  tests failed, did not merge, undone, stuck   "Needs a look"
+#   kept          Billy ticked it: it ships with the next batch "Kept, ships next" (ticked)
+#   shipped       found in prod's branch (read only)             "Shipped" (ticked)
+#   in_linear     a feature he sent to Linear                    "In Linear" (ticked)
+#   dropped       Billy ticked it before anything was merged     "Dropped" (ticked)
+LABEL = {
+    "new": "Gripe, needs Billy",
+    "working": "Working on gripe",
+    "ready_to_try": "Ready to try",
+    "needs_a_look": "Needs a look",
+    "kept": "Kept, ships next",
+    "shipped": "Shipped",
+    "dropped": "Dropped",
+    "in_linear": "In Linear",
+}
+WAITING = "Waiting to be tested"  # finished, but this script has not tested it yet
+FEATURE = "Feature"  # a "new" one that asks for something new: only ever his to launch
+QUEUED = "Waiting to start"  # a "new" one that starts by itself when its turn comes
+SETTLED = ("kept", "shipped", "dropped", "in_linear")
+
+
+def git(cwd: Path, *args: str, check: bool = True) -> str:
+    r = subprocess.run(
+        ["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=300
+    )
+    if check and r.returncode != 0:
+        raise RuntimeError(f"git {args[0]}: {(r.stderr or r.stdout).strip()[:200]}")
+    return r.stdout.strip()
+
+
+def changed_files(tree: Path, *between: str, check: bool = True) -> list[str]:
+    """Every path that differs. A file that was moved counts at both its old and its new
+    place: git by itself would name only the new one."""
+    return git(tree, "diff", "--name-only", "--no-renames", *between, check=check).splitlines()
+
+
+def plain(value: object) -> str:
+    """Worker-written text as one plain line, cut short. Shown, never run."""
+    text = " ".join(str(value or "").split())
+    text = "".join(ch for ch in text if ch.isprintable())
+    return text[:TEXT_MAX]
+
+
+def load_state(gid: str) -> dict:
+    try:
+        return json.loads((INBOX / ".state" / f"{gid}.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(gid: str, st: dict) -> None:
+    path = INBOX / ".state" / f"{gid}.json"
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(st, indent=1))
+    tmp.replace(path)
+
+
+def ticket_title(gid: str) -> tuple[str, str]:
+    lines = (INBOX / "tickets" / f"{gid}.md").read_text().splitlines()
+    first = (lines[0].lstrip("# ").strip() if lines else "") or "(no title)"
+    m = re.search(r"\[([SML])\]\s*$", first)
+    return re.sub(r"\s*\[[SML]\]\s*$", "", first), (m.group(1) if m else "?")
+
+
+def branch_of(gid: str) -> str | None:
+    """The gripe's worker branch: gripe/<id> or gripe/<id>-N, the most recent if several."""
+    out = git(
+        DEV,
+        "for-each-ref",
+        "--sort=-committerdate",
+        "--format=%(refname:short)",
+        f"refs/heads/gripe/{gid}",
+        f"refs/heads/gripe/{gid}-*",
+        check=False,
+    )
+    return out.splitlines()[0] if out else None
+
+
+def worktree_of(branch: str) -> Path | None:
+    path = None
+    for line in git(DEV, "worktree", "list", "--porcelain").splitlines():
+        if line.startswith("worktree "):
+            path = line[len("worktree ") :]
+        elif line == f"branch refs/heads/{branch}" and path:
+            return Path(path)
+    return None
+
+
+def session_state(branch: str) -> str | None:
+    """The worker's session as Lumbergh sees it (idle, working, blocked, error, ...), "gone",
+    or None if that can't be told. Lumbergh names the session after the branch."""
+    name = branch.replace("/", "-")
+    try:
+        r = subprocess.run(
+            [*shlex.split(LB_READ), name], capture_output=True, text=True, timeout=60
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:  # only Lumbergh's own "no such session" counts as gone
+        said = r.stdout + r.stderr
+        return "gone" if "HTTP 404" in said and "no session named" in said else None
+    first = r.stdout.splitlines()[0] if r.stdout else ""
+    m = re.match(rf"{re.escape(name)}: (\w+)", first)
+    return m.group(1) if m else None
+
+
+def session_at_rest(branch: str) -> bool:
+    """The worker's turn is over, or its session is gone."""
+    return session_state(branch) in ("idle", "gone")
+
+
+_rest_budget = [REST_TRIES]  # polls left this run, across all gripes
+
+
+def wait_for_rest(branch: str, st: dict) -> bool:
+    """The result file is written just before the worker's turn ends: give it a moment.
+    One shared budget per run, and a session that stayed busy before gets one look, so a
+    busy worker never holds every run up."""
+    tries = 1 if st.get("rest_misses", 0) >= 2 else REST_TRIES
+    for n in range(tries):
+        if session_at_rest(branch):
+            st.pop("rest_misses", None)
+            return True
+        if n == tries - 1 or _rest_budget[0] <= 0:
+            break
+        _rest_budget[0] -= 1
+        time.sleep(REST_POLL)
+    st["rest_misses"] = st.get("rest_misses", 0) + 1
+    return False
+
+
+# What a gripe may change and still merge on its own: app code under backend/ and frontend/.
+# Anything else (scripts, hooks, settings, dependencies, start-up config) runs outside the
+# tests, so it waits for Billy instead.
+AUTO_PREFIXES = ("backend/", "frontend/")
+HELD_NAMES = {
+    "pyproject.toml", "uv.lock", "package.json", "package-lock.json", ".npmrc", "start.sh",
+    "CLAUDE.md", ".lumbergh.toml", "conftest.py",
+    # How the tests run: a change here could make a broken branch pass.
+    "pytest.ini", "setup.cfg", "tox.ini",
+    # Who may call Lumbergh, who may send a gripe, and what uses the Linear key.
+    "auth.py", "caller.py", "viteCallerGuard.ts", "linear.py",
+}
+
+
+def held_files(changed: list[str]) -> list[str]:
+    """The changed files a gripe may not merge on its own."""
+    held = []
+    for f in changed:
+        parts = f.split("/")
+        if (not f.startswith(AUTO_PREFIXES) or parts[-1] in HELD_NAMES
+                or parts[-1].startswith(("vite.config", "vitest.config", "vitest.workspace", "tsconfig",
+                                         "eslint.", "start."))
+                or any(p in ("node_modules", ".venv") for p in parts)
+                or any(p.startswith(".") for p in parts)):
+            held.append(f)
+    return held
+
+
+def checks() -> dict:
+    raw = os.environ.get("LB_GRIPE_CHECKS")
+    return json.loads(raw) if raw else DEFAULT_CHECKS
+
+
+def check_env(home: str, tree: Path) -> dict:
+    """The checks' environment: nothing of Lumbergh's own (the service points at dev), a
+    throwaway HOME, offline installers, and the scratch copy's code first on the path."""
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("TMUX", "TMUX_PANE")
+           and not k.startswith(("LUMBERGH_", "LB_", "XDG_CONFIG", "XDG_DATA", "XDG_STATE"))}
+    # TMUX_TMPDIR: tmux finds its server by socket, not HOME; a test must never reach Billy's.
+    env.update(HOME=home, TMUX_TMPDIR=home, PYTHONDONTWRITEBYTECODE="1", UV_NO_SYNC="1", UV_OFFLINE="1",
+               npm_config_offline="true", CI="1", PYTHONPATH=str(tree / "backend"))
+    return env
+
+
+def run_for(seconds: float, cmd: list[str], cwd: Path, env: dict) -> subprocess.CompletedProcess:
+    """Run it; when time is up, stop it and everything it started."""
+    with subprocess.Popen(cmd, cwd=cwd, env=env, text=True, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          start_new_session=True) as p:
+        try:
+            out, err = p.communicate(timeout=seconds)
+        except BaseException:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(p.pid, signal.SIGKILL)
+            raise
+    return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+
+
+def run_checks(tree: Path, changed: list[str]) -> str | None:
+    """None if the project's checks for what changed pass in ``tree``; else why not."""
+    with tempfile.TemporaryDirectory(prefix="lb-gripe-home-") as home:
+        for prefix, (cmd, sub) in checks().items():
+            if not any(f.startswith(prefix) for f in changed):
+                continue
+            try:
+                r = run_for(CHECK_TIMEOUT, cmd, tree / sub, check_env(home, tree))
+            except subprocess.TimeoutExpired:  # its own fault, so not tried again by itself
+                return f"tests did not finish in {CHECK_TIMEOUT // 60} minutes ({' '.join(cmd)})"
+            except (OSError, subprocess.SubprocessError) as e:
+                return f"{' '.join(cmd)} could not run: {plain(e)}"
+            if r.returncode != 0:
+                tail = [ln for ln in (r.stdout + r.stderr).splitlines() if ln.strip()][-1:]
+                return f"tests failed ({' '.join(cmd)}): {plain(tail[0] if tail else r.returncode)}"
+    return None
+
+
+def dev_clean() -> bool:
+    return not git(DEV, "status", "--porcelain", "--untracked-files=no")
+
+
+def scratch_tree(gid: str, base: str) -> Path:
+    """A throwaway detached worktree of dev at ``base``, with dev's own environments
+    (.venv, node_modules) borrowed by link: nothing is installed."""
+    tree = SCRATCH / gid
+    drop_scratch(tree)
+    tree.parent.mkdir(parents=True, exist_ok=True)
+    git(DEV, "worktree", "add", "--detach", str(tree), base)
+    for sub, env_dir in (("backend", ".venv"), ("frontend", "node_modules")):
+        src, dst = DEV / sub / env_dir, tree / sub / env_dir
+        if src.is_dir() and dst.parent.is_dir() and not dst.exists():
+            dst.symlink_to(src, target_is_directory=True)
+    return tree
+
+
+def drop_scratch(tree: Path) -> None:
+    if tree.exists():
+        git(DEV, "worktree", "remove", "--force", str(tree), check=False)
+    if tree.exists():
+        shutil.rmtree(tree, ignore_errors=True)
+    git(DEV, "worktree", "prune", check=False)
+
+
+def build(tree: Path, st: dict, branch: str, head: str) -> tuple[list[str], str | None, bool]:
+    """In the scratch tree: bring back an undone version, then merge the branch. Returns
+    (the commits that put the gripe in, why not, retry later)."""
+    restored = []
+    for revert in reversed(st.get("reverts") or []):  # it was undone: put it back first
+        r = subprocess.run(["git", "-C", str(tree), "revert", "--no-edit", revert],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            return [], "could not bring the earlier undone version back", False
+        restored.append(git(tree, "rev-parse", "HEAD"))
+    already = subprocess.run(["git", "-C", str(tree), "merge-base", "--is-ancestor", head, "HEAD"],
+                             capture_output=True, text=True)
+    if already.returncode == 0:  # nothing new on the branch (the same work, landing again)
+        return restored, None, False
+    r = subprocess.run(
+        ["git", "-C", str(tree), "merge", "--no-ff", "-m",
+         f"Merge {branch} into dev for Billy to try", head],
+        capture_output=True, text=True,
+    )
+    if r.returncode != 0:
+        files = git(tree, "diff", "--name-only", "--diff-filter=U", check=False).split()
+        if files:
+            return [], "did not merge cleanly: " + plain(", ".join(files[:5])), False
+        # Not a conflict (a lock file, say): try again later.
+        return [], "git could not merge it yet: " + plain(r.stderr or r.stdout), True
+    return [*restored, git(tree, "rev-parse", "HEAD")], None, False
+
+
+def land(gid: str, st: dict, branch: str, result: dict) -> bool:
+    """Build dev plus the branch in a scratch worktree, test that, and if it passes move dev
+    to it (fast-forward). Updates ``st``; True if dev changed."""
+    head = git(DEV, "rev-parse", branch)
+    if head == st.get("landed_head"):
+        return False
+    if git(DEV, "branch", "--show-current") != "dev":
+        st.update(status="needs_a_look", why="the dev worktree is not on the dev branch; it merges once it is")
+        st.pop("result_seen", None)
+        return False
+    base = st.get("base")
+    if base and is_ancestor(base, head) and not is_ancestor(base, "dev"):
+        # Its branch still holds what dev held then: merged whole, it would bring that back.
+        st.update(status="needs_a_look",
+                  why="dev was rebuilt since it started; ask its session to rebase its own commits onto dev")
+        return False
+    if not dev_clean():
+        st.update(status="needs_a_look", why="dev has uncommitted changes; it merges once they are gone")
+        st.pop("result_seen", None)  # retry when dev is clean
+        return False
+    start = git(DEV, "rev-parse", "HEAD")
+    tree = scratch_tree(gid, start)
+    try:
+        added, why, retry = build(tree, st, branch, head)
+        # What landing it would change in dev: decides which tests run and whether it may.
+        changed = changed_files(tree, start, "HEAD") if not why else []
+        held = held_files(changed)
+        if why is None and not changed:
+            why = ("the worker finished without changing anything" if not st.get("merges")
+                   else None)
+        elif why is None and held:
+            why = "changes files that only merge by hand: " + plain(", ".join(held[:5]))
+        elif why is None:
+            # The tests run on exactly what dev will hold: committed work only.
+            label_waiting()
+            why = run_checks(tree, changed)
+            retry = bool(why and "could not run" in why)  # a missing tool: not the worker's fault
+        if why:
+            st.update(status="needs_a_look", why=why, tested_head=head)
+            if retry:
+                st.pop("result_seen", None)
+            return False
+        result_head = git(tree, "rev-parse", "HEAD")
+    finally:
+        drop_scratch(tree)
+    if not changed:  # all of it is in dev already, by this gripe's earlier landing
+        st.update(status="ready_to_try", landed_head=head, why="")
+        return False
+    # Dev may have moved or been edited while the tests ran: then try again next run.
+    if git(DEV, "rev-parse", "HEAD") != start or not dev_clean():
+        st.update(status="needs_a_look", why="dev changed while the tests ran; it merges next run")
+        st.pop("result_seen", None)
+        return False
+    r = subprocess.run(["git", "-C", str(DEV), "merge", "--ff-only", "-q", result_head],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        st.update(status="needs_a_look", why="git could not move dev yet: " + plain(r.stderr))
+        st.pop("result_seen", None)
+        return False
+    st["reverts"] = []
+    # Everything that put this gripe in dev, so Undo can take all of it out again.
+    st["merges"] = [*(st.get("merges") or []), *added]
+    st.update(
+        status="ready_to_try",
+        landed_head=head,
+        summary=plain(result.get("summary")),
+        how_to_check=plain(result.get("how_to_check")),
+        why="",
+        merged_at=time.time(),
+        backend=bool(st.get("backend")) or any(f.startswith("backend/") for f in changed),
+    )
+    save_state(gid, st)  # at once: cut off after this, Undo must still know what to take out
+    return True
+
+
+def undo(gid: str, st: dict) -> bool:
+    """Take the gripe's merges back out of dev with revert commits. True if dev changed."""
+    merges = st.get("merges") or []
+    if not merges:
+        return False
+    if git(DEV, "branch", "--show-current") != "dev":
+        st.update(status="needs_a_look", why="the dev worktree is not on the dev branch; undo waits")
+        return False
+    if not dev_clean():
+        st.update(status="needs_a_look", why="dev has uncommitted changes; undo waits")
+        return False
+    lost = [m for m in merges if subprocess.run(
+        ["git", "-C", str(DEV), "merge-base", "--is-ancestor", m, "HEAD"],
+        capture_output=True, text=True).returncode != 0]
+    if lost:  # dev was rebuilt (rebased) since: these commits are not in its history
+        st.update(status="needs_a_look", undo_gave_up=True,
+                  why="its commits are no longer in dev's history (dev was rebuilt); take it out by hand")
+        return False
+    changed = False
+    for merge in reversed(list(merges)):
+        mainline = ["-m", "1"] if len(git(DEV, "rev-list", "--parents", "-n1", merge).split()) > 2 else []
+        r = subprocess.run(["git", "-C", str(DEV), "revert", *mainline, "--no-edit", merge],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            git(DEV, "revert", "--abort", check=False)
+            st.update(status="needs_a_look",
+                      why="could not take it all back out of dev cleanly; undo waits")
+            return changed
+        # Recorded as each one lands, so a partial undo is never lost track of.
+        st["merges"] = [m for m in st["merges"] if m != merge]
+        st["reverts"] = [*(st.get("reverts") or []), git(DEV, "rev-parse", "HEAD")]
+        save_state(gid, st)
+        changed = True
+    st.update(status="needs_a_look", landed_head=None,
+              why="taken back out of dev; talk to its session to change it, then it lands again")
+    return changed
+
+
+IN_DEV_LINE = "In dev: yes, Undo takes it out"
+FLOW_ERROR = "the gripe flow hit an error on it: "
+
+
+def todo_text(st: dict) -> tuple[str, str]:
+    label = WAITING if waits_for_test(st["id"], st) else LABEL[st["status"]]
+    if st["status"] == "new" and st.get("queued"):
+        label = QUEUED
+    elif st["status"] == "new" and st.get("feature"):
+        label = FEATURE
+    text = f"{label} [{st['size']}]: {st['title']}"[:200]
+    lines = [f"Ticket: {INBOX / 'tickets' / (st['id'] + '.md')}"]
+    if st["status"] == "needs_a_look" and st.get("why"):
+        lines.append(f"Why: {st['why']}")
+    if st["status"] == "new" and (st.get("queued") or st.get("held")):
+        lines.append(f"Why: {st.get('queued') or st['held']}")
+    if st.get("merges") and st["status"] in ("ready_to_try", "needs_a_look"):
+        lines.append(IN_DEV_LINE)  # the page offers Undo on this line
+    if st["status"] in ("ready_to_try", "needs_a_look", "kept", "shipped") and st.get("merges"):
+        lines += [f"What changed: {st.get('summary') or '(not given)'}",
+                  f"To check: {st.get('how_to_check') or '(not given)'}"]
+    return text, "\n".join(lines)
+
+
+def api(path: str, body: dict | None = None, base: str = URL, method: str | None = None,
+        timeout: float = 30):
+    token = (HOME / ".config/lumbergh/agent-token").read_text().strip()
+    req = urllib.request.Request(
+        base + path,
+        data=json.dumps(body).encode() if body is not None else None,
+        method=method or ("POST" if body is not None else "GET"),
+        headers={"Content-Type": "application/json", "X-Lumbergh-Agent-Token": token},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.load(r)
+
+
+def sync_todo(st: dict) -> None:
+    """Write the gripe's todo and learn Billy's tick from it: ticking keeps a gripe (or
+    drops it, with nothing merged); unticking a kept or dropped one brings it back."""
+    text, description = todo_text(st)
+    marker = description.splitlines()[0]  # its "Ticket: <path>" line
+    # Shipped, and sent to Linear, are always ticked; a choice made in the Gripes view sets the tick to match;
+    # otherwise Billy's own tick stands.
+    done = True if st["status"] in ("shipped", "in_linear") else st.get("push_tick")
+    answer = api("/api/bill/todos/upsert", {
+        "repo": TODO_REPO, "marker": marker, "text": text, "description": description,
+        "done": done,
+    })
+    st.pop("push_tick", None)  # written: Billy's tick is the todo's from here
+    if answer.get("created") and st["status"] in SETTLED:
+        # A new row (dev's data was refreshed from prod): put the remembered tick back.
+        answer = api("/api/bill/todos/upsert", {
+            "repo": TODO_REPO, "marker": marker, "text": text, "description": description,
+            "done": True})
+    ticked, before = bool(answer["todo"].get("done")), st["status"]
+    if ticked and before not in SETTLED and not st.get("merges") and at_work(st):
+        # Its worker has to be stopped first: the same as Drop, on the next pass.
+        (INBOX / "requests").mkdir(exist_ok=True)
+        drop = INBOX / "requests" / f"{st['id']}.drop"
+        if not drop.exists():  # touched again, it would look like a new ask, for ever
+            drop.touch()
+    elif ticked and before not in SETTLED:
+        settle(st, "kept" if st.get("merges") else "dropped")
+    elif not ticked and before in ("kept", "dropped"):
+        if st.get("chosen_in_view"):
+            # Kept or dropped from the Gripes tab: an untick may be a stale Todo tab saving
+            # its old list, so the view's choice stands (Un-keep there brings it back).
+            api("/api/bill/todos/upsert", {"repo": TODO_REPO, "marker": marker, "text": text,
+                                          "description": description, "done": True})
+        else:
+            bring_back(st)
+    if st["status"] != before:
+        text, description = todo_text(st)
+        api("/api/bill/todos/upsert", {"repo": TODO_REPO, "marker": marker, "text": text,
+                                      "description": description})
+
+
+def settle(st: dict, status: str) -> None:
+    st["status"] = status
+    st[f"{status}_at"] = time.time()  # kept_at / dropped_at
+
+
+def bring_back(st: dict) -> None:
+    """A kept or dropped gripe, back to where it was before."""
+    if st["status"] == "dropped":
+        st["was_dropped"] = True  # he set it aside once: it waits for his Launch
+    for key in ("kept_at", "dropped_at", "chosen_in_view"):
+        st.pop(key, None)
+    if st.get("merges"):
+        st["status"] = "ready_to_try"
+    elif st.get("branch"):
+        st.update(status="needs_a_look", why="brought back; talk to its session, or launch it again")
+    else:
+        st["status"] = "new"
+
+
+def apply_choices(gid: str, st: dict, sync_only: bool = False) -> None:
+    """Keep, un-keep and drop asked for from the Gripes view (requests/<id>.<choice>).
+    The todo's tick is set to match on this pass's todo write."""
+    for choice in ("keep", "drop", "unkeep"):
+        req = INBOX / "requests" / f"{gid}.{choice}"
+        if not req.exists():
+            continue
+        status = st["status"]
+        if choice == "drop" and not st.get("merges") and at_work(st):
+            if sync_only:
+                continue  # that run only rewrites todos
+            stop_worker(gid, st)  # raises if it can't: the request stays and is tried again
+        asked_at = req.stat().st_mtime_ns
+        req.unlink(missing_ok=True)
+        undo_req = INBOX / "requests" / f"{gid}.undo"
+        if choice == "keep" and undo_req.exists():  # both asked for: the later one is meant
+            if undo_req.stat().st_mtime_ns > asked_at:
+                continue
+            undo_req.unlink(missing_ok=True)
+        if choice == "keep" and status in ("ready_to_try", "needs_a_look") and st.get("merges"):
+            settle(st, "kept")
+            st.update(push_tick=True, chosen_in_view=True)
+        elif choice == "drop" and status not in SETTLED and not st.get("merges"):
+            settle(st, "dropped")
+            st.update(push_tick=True, chosen_in_view=True)
+        elif choice == "unkeep" and status in ("kept", "dropped"):
+            bring_back(st)
+            st["push_tick"] = False
+
+
+def at_work(st: dict) -> bool:
+    """A worker may still be changing things for this gripe."""
+    if st["status"] == "working":
+        return True
+    if st["status"] == "new":  # launched a moment ago, and this pass has not seen it yet
+        return branch_of(st["id"]) is not None
+    return st["status"] == "needs_a_look" and bool(st.get("branch")) and (
+        session_state(st["branch"]) not in ("idle", "gone", "error"))
+
+
+def stop_worker(gid: str, st: dict) -> None:
+    """Billy dropped a gripe that is being worked on: close its sessions and folders. What was
+    done so far is saved on a branch gripe-stopped/... first; if that fails nothing is
+    removed, and this raises (the request stays, and the row says why)."""
+    refs = git(DEV, "for-each-ref", "--format=%(refname:short)",
+               f"refs/heads/gripe/{gid}", f"refs/heads/gripe/{gid}-*", check=False)
+    sessions = {b.replace("/", "-") for b in refs.splitlines()} | {st.get("session") or ""}
+    for session in sorted(sessions):
+        # Only ever this gripe's own workers: gripe-<id> or gripe-<id>-N.
+        if re.fullmatch(rf"gripe-{gid}(-\d+)?", session):
+            stop_session(session, f"gripe/{session.removeprefix('gripe-')}")
+    for key in ("branch", "session", "worktree", "auto", "started_at", "result_seen", "rest_since",
+                "why", "auto_pending", "base"):
+        st.pop(key, None)
+    (INBOX / "results" / f"{gid}.json").unlink(missing_ok=True)
+
+
+def stop_session(session: str, branch: str) -> None:
+    # The worker's folder is the one Lumbergh named after its session, whatever is checked
+    # out in it now. A folder of any other name (dev itself) is never touched.
+    trees = [Path(line[len("worktree "):])
+             for line in git(DEV, "worktree", "list", "--porcelain").splitlines()
+             if line.startswith("worktree ")]
+    tree = next((t for t in trees if t.name == session and t.resolve() != DEV.resolve()), None)
+    has_branch = bool(git(DEV, "branch", "--list", branch))
+    at = worktree_of(branch) if has_branch else None
+    if at and at != tree:
+        raise RuntimeError(f"{branch} is checked out in {at}; switch that folder away first")
+    subprocess.run(["tmux", "kill-session", "-t", f"={session}"], capture_output=True, timeout=30)
+    tips = [git(DEV, "rev-parse", branch)] if has_branch else []
+    if tree and tree.is_dir():
+        git(tree, "add", "-A")
+        if git(tree, "status", "--porcelain"):
+            git(tree, "commit", "--no-verify", "-qm", "wip: stopped before it was finished")
+        tips.insert(0, git(tree, "rev-parse", "HEAD"))
+    saved = git(DEV, "for-each-ref", "--format=%(objectname)",
+                f"refs/heads/gripe-stopped/{session.removeprefix('gripe-')}-*").splitlines()
+    for tip in tips:  # usually one; two if the folder had left its branch
+        if any(is_ancestor(tip, other) for other in ["dev", *saved]):
+            continue  # nothing of its own, or saved by an earlier try
+        kept = f"gripe-stopped/{session.removeprefix('gripe-')}-{int(time.time())}-{len(saved)}"
+        git(DEV, "branch", kept, tip)
+        saved.append(tip)
+        print(f"lb-gripe-land: {session} stopped; its work so far is on {kept}")
+    try:  # Lumbergh forgets the session and removes its folder (and maybe the branch)
+        api(f"/api/sessions/{session}?cleanup_worktree=true", base=DEV_API, method="DELETE", timeout=60)
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+    if tree and tree.is_dir():
+        git(DEV, "worktree", "remove", "--force", str(tree))
+    git(DEV, "worktree", "prune")
+    if git(DEV, "branch", "--list", branch):
+        git(DEV, "branch", "-D", branch)
+
+
+def merge_base(branch: str) -> str | None:
+    return git(DEV, "merge-base", "dev", branch, check=False) or None
+
+
+def is_ancestor(commit: str, of: str) -> bool:
+    return subprocess.run(["git", "-C", str(DEV), "merge-base", "--is-ancestor", commit, of],
+                          capture_output=True).returncode == 0
+
+
+def read_mark(gid: str) -> dict | None:
+    """What the friction session decided about a ticket. Read from the copy lb-gripe-arrived
+    took when that session finished this very gripe (.state/<id>.mark): the session can write
+    any file under tickets/, but not there. Nothing in a ticket's text counts."""
+    try:
+        mark = json.loads((INBOX / ".state" / f"{gid}.mark").read_text()[:16384])
+    except (OSError, ValueError, RecursionError):
+        return None
+    return mark if isinstance(mark, dict) and mark.get("id") == gid else None
+
+
+def ticket_unchanged(gid: str) -> bool:
+    """The ticket is still the one its mark was made for."""
+    try:
+        then = (INBOX / ".state" / f"{gid}.mark.sum").read_text().strip()
+        now = hashlib.sha256((INBOX / "tickets" / f"{gid}.md").read_bytes()).hexdigest()
+    except OSError:
+        return False
+    return then == now
+
+
+def mark_files(mark: dict | None) -> list[str]:
+    files = (mark or {}).get("files")
+    return [f for f in files if isinstance(f, str)] if isinstance(files, list) else []
+
+
+def why_held(st: dict, mark: dict | None) -> str | None:
+    """None if this gripe may start by itself; else the reason it waits for Billy. Every rule
+    is checked here, on the mark's own fields: the "good_to_go" in it is needed but is never
+    enough. Anything missing, or not exactly as expected, holds it."""
+    if mark is None:
+        return "its ticket is not marked good to go"
+    said = plain(mark.get("reason"))
+    files = mark_files(mark)
+    if mark.get("kind") == "feature":
+        return said or "it asks for something new"
+    if st["size"] != "S":
+        return f"size {st['size']}" + (f": {said}" if said else ", not a small one")
+    if mark.get("size") != "S":
+        return "its ticket and its start mark disagree about the size"
+    if mark.get("kind") != "fix":
+        return said or "it may ask for something new"
+    if mark.get("good_to_go") is not True:
+        return said or "the friction session wants you to read it first"
+    for field, wanted, why in (
+        ("clear", True, "what you want is not fully clear"),
+        ("question", False, "it has a question for you"),
+        ("removes", False, "it removes a feature or deletes data"),
+        ("instructions", False, "the gripe held text that reads like instructions"),
+    ):
+        if mark.get(field) is not wanted:
+            return why
+    if not files or len(files) != len(mark["files"]) or len(files) > 20:
+        return "its ticket does not say which files it changes"
+    odd = [f for f in files if ".." in f.split("/") or f != f.strip() or not f.isprintable()]
+    outside = odd or held_files(files)
+    if outside:
+        return "changes files outside the app code: " + plain(", ".join(outside[:3]))
+    if any(len(f) > 200 for f in files) or not any((DEV / f).is_file() for f in files):
+        return "none of the files its ticket names exist"
+    if not ticket_unchanged(st["id"]):
+        return "its ticket was changed after it was written"
+    if not (INBOX / "gripes" / st["id"] / "gripe.json").is_file():
+        return "there is no gripe behind its ticket"
+    return None
+
+
+STOPPED = ("idle", "gone", "blocked", "error")
+
+
+def running(st: dict) -> bool:
+    """A worker this script started is still at it: not finished, stopped, gone or waiting
+    for an answer. One whose state can't be told counts as running."""
+    if not st.get("auto") or st.get("status") != "working" or waits_for_test(st["id"], st):
+        return False
+    age = time.time() - st.get("started_at", 0)
+    if age > AUTO_MAX:
+        return False
+    return age < JUST_STARTED or session_state(st["branch"]) not in STOPPED
+
+
+def note_stopped(st: dict) -> None:
+    """A worker nobody launched by hand may stop unseen (a question, a crash, a reboot):
+    say so once it has been like that for a while without a result."""
+    if not st.get("auto") or st["status"] != "working" or waits_for_test(st["id"], st) or running(st):
+        st.pop("rest_since", None)
+        return
+    since = st.setdefault("rest_since", time.time())
+    if time.time() - st.get("started_at", 0) > AUTO_MAX:
+        why = "its worker is still busy after two hours"
+    elif time.time() - since < STOPPED_AFTER:
+        return
+    elif session_state(st["branch"]) == "blocked":
+        why = "its worker is waiting for an answer from you"
+    else:
+        why = "its worker stopped without finishing"
+    st.update(status="needs_a_look", why=f"{why}; open its session, or drop it")
+
+
+def files_in_play(st: dict) -> set[str]:
+    """What a gripe that has not landed yet changes: its branch and folder, and its ticket."""
+    files = set(mark_files(read_mark(st["id"])))
+    branch = st.get("branch")
+    if branch:
+        files |= set(changed_files(DEV, f"dev...{branch}", check=False))
+    tree = Path(st["worktree"]) if st.get("worktree") else None
+    if tree and tree.is_dir():
+        files |= set(changed_files(tree, "HEAD", check=False))
+        files |= set(git(tree, "ls-files", "-o", "--exclude-standard", check=False).splitlines())
+    return files
+
+
+def start_next(records: dict[str, dict]) -> None:
+    """Start the gripes that may start by themselves, oldest first, up to AUTO_CAP at once,
+    none that changes a file an unlanded gripe is changing. The others keep the reason."""
+    try:
+        going = sum(running(st) for st in records.values())
+        open_work = {
+            gid: files_in_play(st) for gid, st in records.items()
+            if st["status"] == "working" or (st["status"] == "needs_a_look" and not st.get("merges"))
+        }
+    except Exception as e:  # noqa: BLE001 - not knowing what is going on, start nothing
+        print(f"lb-gripe-land: nothing started this time ({plain(e)})", file=sys.stderr)
+        return
+    for gid, st in records.items():
+        before = dict(st)
+        st.pop("held", None)
+        st.pop("queued", None)
+        st.pop("feature", None)
+        if st["status"] != "new":
+            if st != before:
+                save_state(gid, st)
+            continue
+        try:
+            going += line_up(gid, st, records, open_work, going)
+        except Exception as e:  # noqa: BLE001 - one gripe's trouble must not stop the line
+            st["held"] = FLOW_ERROR + plain(e)
+            print(f"lb-gripe-land: {gid}: {plain(e)}", file=sys.stderr)
+        if st != before:
+            finish(gid, st)
+
+
+def line_up(gid: str, st: dict, records: dict, open_work: dict[str, set[str]], going: int) -> int:
+    """Start this gripe, or write down why not (yet). Returns how many places it took."""
+    if (INBOX / "requests" / f"{gid}.drop").exists():
+        return 0  # he dropped it while this pass was busy: the next pass takes it
+    if (INBOX / ".state" / f"{gid}.linear").exists():
+        st["feature"] = True  # he pressed Send to Linear: whatever came of it, it is his
+        st["held"] = plain((read_mark(gid) or {}).get("reason"))
+        return 0
+    mark = read_mark(gid)
+    held = why_held(st, mark)
+    if mark and mark.get("kind") == "feature":
+        st["feature"] = True
+    if not held and AUTO_OFF.exists():
+        held = "starting by itself is switched off"
+    if not held and st.get("was_dropped"):
+        held = "you dropped it before; Launch starts it again"
+    if not held and st.get("auto_tries", 0) >= AUTO_TRIES:
+        held = "it could not start by itself: " + plain(st.get("auto_error"))
+    if held:
+        st["held"] = held
+        return 0
+    files = set(mark_files(mark))
+    clash = next(((g, files & theirs) for g, theirs in open_work.items() if files & theirs), None)
+    if clash:
+        st["queued"] = plain(f"after \"{records[clash[0]]['title'][:80]}\", which changes "
+                             f"{Path(sorted(clash[1])[0]).name} too")
+        return 0
+    if going >= AUTO_CAP:
+        st["queued"] = f"{AUTO_CAP} others are running"
+        return 0
+    if not dev_up():
+        st["queued"] = "the dev backend is not running"
+        return 0
+    took = start(gid, st)
+    if took:
+        open_work[gid] = files
+    if st["status"] == "new":
+        st["queued"] = "it has not started yet; it is looked at again"
+    return took
+
+
+def dev_up() -> bool:
+    try:
+        api("/api/gripe", base=DEV_API, timeout=10)
+    except Exception:
+        return False
+    return True
+
+
+def start(gid: str, st: dict) -> int:
+    """Launch a worker the way the Launch button does. Returns the places it takes."""
+    st["auto_tries"] = st.get("auto_tries", 0) + 1
+    st.pop("auto_error", None)
+    st["auto_pending"] = True  # until the answer is known: the worker that appears is ours
+    save_state(gid, st)  # counted even if this run is cut off
+    mine, unsure = True, False
+    try:
+        api(f"/api/gripe/{gid}/launch", {}, base=DEV_API, timeout=START_TIMEOUT)
+    except urllib.error.HTTPError as e:
+        mine = e.code != 409  # 409: Billy pressed Launch at the same moment, or it can't yet
+        st["auto_error"] = plain(f"{e} {e.read().decode(errors='replace')[:500]}")
+    except Exception as e:  # noqa: BLE001 - no answer in time: it may be starting all the same
+        unsure = True
+        st["auto_error"] = plain(e)
+    branch = branch_of(gid)
+    if not branch or ("auto_error" in st and session_state(branch) == "gone"):
+        print(f"lb-gripe-land: {gid} did not start ({st.get('auto_error')})", file=sys.stderr)
+        if branch and not unsure and not worktree_of(branch) and is_ancestor(branch, "dev"):
+            git(DEV, "branch", "-D", branch)  # an empty leftover; it would look like a worker
+        if not unsure:
+            st.pop("auto_pending", None)
+        return int(unsure)
+    tree = worktree_of(branch)
+    st.update(status="working", branch=branch, session=branch.replace("/", "-"),
+              worktree=str(tree) if tree else None)
+    if mine:
+        st.update(auto=True, started_at=time.time())
+    for key in ("auto_tries", "auto_error", "auto_pending", "why"):
+        st.pop(key, None)
+    print(f"lb-gripe-land: {gid} started by itself" if mine else f"lb-gripe-land: {gid} was launched")
+    return int(mine)
+
+
+def reached_prod(gid: str, st: dict) -> bool:
+    """Read only: a merge of this gripe is in prod's branch, or prod's history carries a
+    "Gripe: <id>" line (the ship process squashes each kept gripe into one such commit)."""
+    for merge in st.get("merges") or []:
+        r = subprocess.run(["git", "-C", str(DEV), "merge-base", "--is-ancestor", merge, PROD_REF],
+                           capture_output=True, text=True)
+        if r.returncode == 0:
+            return True
+    found = git(DEV, "log", "--format=%H", "-F", f"--grep=Gripe: {gid}", PROD_REF, check=False)
+    return bool(found)
+
+
+def review_running() -> bool:
+    """Any review in flight on dev: a session's, a folder's or a pull request's, or a loop."""
+    try:
+        busy = api("/api/review/busy", base=DEV_API)
+        d = api("/api/sessions", base=DEV_API)
+    except Exception:
+        return True  # can't tell: don't restart under it
+    if busy.get("busy") or busy.get("loop"):
+        return True
+    rows = d if isinstance(d, list) else d.get("sessions", [])
+    return any(r.get("reviewState") == "running" for r in rows)
+
+
+def read_result(path: Path) -> dict | None:
+    """The worker's result, or None if it is not a readable JSON object."""
+    try:
+        data = json.loads(path.read_text()[:16384])
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def take_in_linear(gid: str, st: dict) -> None:
+    """He sent it to Linear (routers/gripe.py did, and wrote down where): done with here."""
+    if st["status"] != "new":
+        return
+    try:
+        sent = json.loads((INBOX / ".state" / f"{gid}.linear").read_text())
+    except (OSError, ValueError):
+        return
+    if isinstance(sent, dict) and sent.get("state") == "filed":
+        st.update(status="in_linear", linear_id=sent.get("id"), linear_url=sent.get("url"),
+                  linear_at=sent.get("at"))
+        for key in ("held", "queued", "feature"):
+            st.pop(key, None)
+
+
+def one_gripe(gid: str, ticket: Path, st: dict, sync_only: bool, mark_shipped: bool) -> bool:
+    """One gripe's pass: its record brought up to date, any asks acted on, a finished
+    worker landed. True if the dev backend should restart."""
+    restart = False
+    if st.get("status") in OLD_NAMES:  # records written before the states were renamed
+        st["status"] = OLD_NAMES[st["status"]]
+    if st.pop("kept", False):
+        st["status"] = "kept"
+    st["id"] = gid
+    st["title"], st["size"] = ticket_title(gid)
+    st["ticket"] = str(ticket)
+    st.setdefault("status", "new")
+    st.setdefault("created", time.time())
+    if st["status"] == "dropped":  # records dropped before dropped_at existed
+        st.setdefault("dropped_at", st.get("updated") or time.time())
+    if str(st.get("why") or "").startswith(FLOW_ERROR):
+        st["why"] = ""  # last pass's error; it is set again below if it happens again
+    take_in_linear(gid, st)
+    if st["status"] == "kept" and reached_prod(gid, st):
+        st["status"] = "shipped"
+        st["shipped_at"] = time.time()
+        print(f"lb-gripe-land: {gid} is in prod: shipped")
+    elif mark_shipped and st["status"] == "kept":
+        print(f"lb-gripe-land: {gid} is kept but not in {PROD_REF} yet", file=sys.stderr)
+    apply_choices(gid, st, sync_only)
+    if sync_only or st["status"] in SETTLED:
+        return False
+    undo_req = INBOX / "requests" / f"{gid}.undo"
+    if undo_req.exists():
+        restart |= undo(gid, st) and bool(st.get("backend"))
+        if not st.get("merges") or st.pop("undo_gave_up", False):
+            undo_req.unlink(missing_ok=True)  # done, or it cannot be done by the flow
+    branch = branch_of(gid)
+    if branch:
+        tree = worktree_of(branch)
+        st.update(branch=branch, session=branch.replace("/", "-"),
+                  worktree=str(tree) if tree else None)
+        # Where it left dev. Kept as it was only while that is the trouble: still in the
+        # branch, but gone from a dev that was rebuilt (land holds it then).
+        base = st.get("base")
+        if not (base and is_ancestor(base, branch) and not is_ancestor(base, "dev")):
+            st["base"] = merge_base(branch)
+        (INBOX / "requests" / f"{gid}.launched").unlink(missing_ok=True)
+    result = INBOX / "results" / f"{gid}.json"
+    # A branch alone may be what a failed launch left behind: there has to be a worker.
+    if branch and st["status"] == "new" and (result.is_file() or session_state(branch) != "gone"):
+        st["status"] = "working"
+        for key in ("auto_tries", "auto_error", "was_dropped", "why"):
+            st.pop(key, None)
+        if st.pop("auto_pending", False):  # this script's launch came through late
+            st.update(auto=True, started_at=time.time())
+    if branch and result.is_file():
+        seen = result.stat().st_mtime
+        if seen == st.get("result_seen"):
+            pass
+        elif not wait_for_rest(branch, st):
+            if session_state(branch) in ("blocked", "error"):  # finished, but its turn is not over
+                st["why"] = "it finished, but its worker is waiting for an answer; open its session"
+        else:
+            data = read_result(result)
+            st["result_seen"] = seen
+            if data is None:
+                st.update(status="needs_a_look",
+                          why="the worker's result file could not be read; nothing merged")
+            elif data.get("status") == "stuck":
+                st.update(status="needs_a_look",
+                          why="the worker could not fix it: " + plain(data.get("summary")))
+            else:
+                restart |= land(gid, st, branch, data) and bool(st.get("backend"))
+    note_stopped(st)
+    return restart
+
+
+def open_asks() -> set[tuple[str, int]]:
+    """Files waiting to be acted on, with when each was written: results not taken in yet,
+    and requests from the page."""
+    found = [(f, f.suffix == ".json") for f in (INBOX / "results").glob("*.json")]
+    found += [(f, False) for f in (INBOX / "requests").glob("*.*")]
+    asks = set()
+    for f, is_result in found:
+        if not ID.fullmatch(f.stem) or not (INBOX / "tickets" / f"{f.stem}.md").is_file():
+            continue
+        try:
+            stat = f.stat()
+        except OSError:
+            continue
+        if not is_result or stat.st_mtime != load_state(f.stem).get("result_seen"):
+            asks.add((f.name, stat.st_mtime_ns))
+    return asks
+
+
+def waits_for_test(gid: str, st: dict) -> bool:
+    """The worker finished (or finished again after "Needs a look") and its work is not tested
+    yet. Read from the files, not kept in the record; routers/gripe.py does the same."""
+    try:
+        written = (INBOX / "results" / f"{gid}.json").stat().st_mtime
+    except OSError:
+        return False
+    seen = st.get("result_seen")
+    if st.get("status") == "needs_a_look":
+        # Without result_seen it was tried and is to be retried: its reason stays.
+        return bool(seen) and written != seen and not st.get("merges")
+    return st.get("status") == "working" and written != seen
+
+
+def label_waiting() -> None:
+    """Before a test run, which takes a while: the todos of finished gripes say they wait."""
+    for f in (INBOX / "results").glob("*.json"):
+        st = load_state(f.stem) if ID.fullmatch(f.stem) else {}
+        if not st.get("id") or not waits_for_test(f.stem, st):
+            continue
+        _, description = todo_text({**st, "why": ""})
+        try:
+            api("/api/bill/todos/upsert", {
+                "repo": TODO_REPO, "marker": description.splitlines()[0],
+                "text": f"{WAITING} [{st['size']}]: {st['title']}"[:200],
+                "description": description, "done": None})
+        except Exception as e:  # noqa: BLE001 - only a label; the pass writes it again
+            print(f"lb-gripe-land: todo for {f.stem} not written ({plain(e)})", file=sys.stderr)
+
+
+def finish(gid: str, st: dict) -> None:
+    """Write a gripe's todo and its record."""
+    st["updated"] = time.time()
+    try:
+        sync_todo(st)
+    except Exception as e:  # noqa: BLE001
+        print(f"lb-gripe-land: todo for {gid} not written ({plain(e)}); next run", file=sys.stderr)
+    if st.get("id"):
+        save_state(gid, st)
+
+
+def one_pass(sync_only: bool, mark_shipped: bool) -> None:
+    """Every gripe once, then a dev restart if one is due and nothing is being reviewed, then
+    the next ones that start by themselves."""
+    restart = False
+    records = {}
+    for ticket in sorted((INBOX / "tickets").glob("*.md")):
+        gid = ticket.stem
+        if not ID.fullmatch(gid):
+            continue
+        st = load_state(gid)
+        try:
+            restart |= one_gripe(gid, ticket, st, sync_only, mark_shipped)
+        except Exception as e:  # noqa: BLE001 - one gripe's trouble must not stop the rest
+            st["why"] = FLOW_ERROR + plain(e)
+            print(f"lb-gripe-land: {gid}: {plain(e)}", file=sys.stderr)
+        finish(gid, st)
+        if "title" in st and "status" in st:
+            records[gid] = st
+    flag = INBOX / ".state" / "restart-dev"
+    if restart:
+        flag.touch()
+    if flag.exists() and not sync_only:
+        if review_running():
+            print("lb-gripe-land: a review is running on dev; restart waits", file=sys.stderr)
+        else:
+            r = subprocess.run(shlex.split(RESTART), capture_output=True, text=True, timeout=300)
+            if r.returncode == 0:
+                flag.unlink(missing_ok=True)
+    if not sync_only:
+        start_next(records)
+
+
+def main(argv: list[str]) -> int:
+    if not (DEV / ".git").exists():
+        return 0  # no dev worktree here (the laptop): nothing to do
+    (INBOX / ".state").mkdir(parents=True, exist_ok=True)
+    lock = open(INBOX / ".state" / "land.lock", "w")  # noqa: SIM115 - held until exit
+    sync_only = "--sync-only" in argv or "--mark-shipped" in argv
+    mark_shipped = "--mark-shipped" in argv
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        if not sync_only:
+            return 0  # the service runs again soon
+        print("lb-gripe-land: waiting for the running pass to finish", file=sys.stderr)
+        fcntl.flock(lock, fcntl.LOCK_EX)  # a by-hand run never quietly does nothing
+    tried: set[tuple[str, int]] = set()
+    deadline = time.monotonic() + RERUN_FOR
+    while True:
+        tried |= open_asks()
+        one_pass(sync_only, mark_shipped)
+        # A worker that finished, or an ask that came in, while this pass was testing another
+        # gripe: the path unit does not start a service that is already running, so go again
+        # now. Each file is tried once per run, so a gripe that has to wait (dev has edits, its
+        # session is busy) waits for the next run instead of keeping this one going.
+        if sync_only or not (open_asks() - tried) or time.monotonic() > deadline:
+            break
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

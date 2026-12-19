@@ -50,9 +50,13 @@ case "${1:-status}" in
     rsync -a --delete --exclude scratch/ --exclude shared/ --exclude 'backups*' \
       --exclude '*.log' --exclude hook-mirror \
       --exclude reviews/ --exclude review/ --exclude hook_state.json --exclude schedules.json \
+      --exclude gripe.json --exclude gripes/ --exclude linear-api-key \
       "$PROD_DATA/" "$DATA/"
     start_api
     restart_ui "$PORT"
+    # Gripe todos live in this data copy, which was just refreshed from prod: have the gripe
+    # flow write them back (it keeps their state in ~/lb-inbox), if it is set up here.
+    systemctl --user start --no-block lumbergh-gripes.service 2>/dev/null || true
     # lb-hook copies every Claude hook event here too, so hooked sessions report to dev.
     echo "http://127.0.0.1:$PORT" >"$PROD_DATA/hook-mirror"
     echo "dev backend on :$PORT (sandbox, data copy in $DATA); dev UI http://localhost:5173 now uses it"
