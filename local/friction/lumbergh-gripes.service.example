@@ -1,0 +1,19 @@
+# systemd user service. Install as ~/.config/systemd/user/lumbergh-gripes.service
+[Unit]
+Description=Hand new Lumbergh gripes to the friction session
+
+# Several quick clicks are several starts; hitting a limit would switch the trigger off.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+# Homebrew is where uv and node live on Bazzite; the tests need them.
+Environment=PATH=%h/.local/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin
+# Tickets for new gripes, then todos and merges into dev (- : a failed first step still
+# lets the second keep the todos current).
+ExecStart=-%h/projects/lumbergh-friction/local/friction/lb-gripe-arrived
+ExecStart=%h/projects/lumbergh-friction/local/friction/lb-gripe-land
+# Each gripe may take lb-send's full 300 s, and several can be waiting.
+TimeoutStartSec=1h
+# The friction session (and a tmux server, if this started one) must outlive the run.
+KillMode=process

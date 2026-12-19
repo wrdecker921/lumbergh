@@ -1,0 +1,18 @@
+# systemd user path unit. Install as ~/.config/systemd/user/lumbergh-gripes.path
+[Unit]
+Description=New Lumbergh gripes in ~/lb-inbox/gripes
+
+[Path]
+PathChanged=%h/lb-inbox/gripes
+# A ticket that lands after lb-send stopped waiting still gets its todo.
+PathChanged=%h/lb-inbox/tickets
+# A worker's result (merge it into dev), and launch / undo requests from Lumbergh.
+PathChanged=%h/lb-inbox/results
+PathChanged=%h/lb-inbox/requests
+# No trigger limit (0): hitting one would switch this unit off until restarted, and the
+# default is 200 in 2 s. A burst of arrivals merges into the run already going, which
+# re-scans until nothing is new.
+TriggerLimitBurst=0
+
+[Install]
+WantedBy=default.target

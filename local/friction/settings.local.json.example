@@ -1,0 +1,101 @@
+{
+  "autoMemoryEnabled": false,
+  "permissions": {
+    "defaultMode": "dontAsk",
+    "allow": [
+      "Read(./**)",
+      "Read(~/lb-inbox/gripes/**)",
+      "Read(//HOME_REAL_PATH/lb-inbox/gripes/**)",
+      "Edit(~/lb-inbox/tickets/**)",
+      "Edit(//HOME_REAL_PATH/lb-inbox/tickets/**)"
+    ],
+    "deny": [
+      "Bash",
+      "WebFetch",
+      "WebSearch",
+      "Task",
+      "NotebookEdit",
+      "Edit(~/.claude/**)",
+      "Edit(//HOME_REAL_PATH/.claude/**)",
+      "Read(~/.ssh/**)",
+      "Read(//HOME_REAL_PATH/.ssh/**)",
+      "Read(~/.config/**)",
+      "Read(//HOME_REAL_PATH/.config/**)",
+      "Read(~/.claude/**)",
+      "Read(//HOME_REAL_PATH/.claude/**)",
+      "Read(//**/.env)",
+      "Read(//**/.env.*)"
+    ],
+    "additionalDirectories": [
+      "~/lb-inbox"
+    ]
+  },
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.local/bin/lb-hook",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.local/bin/lb-hook",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.local/bin/lb-hook",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.local/bin/lb-hook",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.local/bin/lb-hook",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.local/bin/lb-hook",
+            "async": true
+          }
+        ]
+      }
+    ]
+  }
+}

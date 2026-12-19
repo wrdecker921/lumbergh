@@ -1,0 +1,13 @@
+# systemd user timer. Install as ~/.config/systemd/user/lumbergh-gripes.timer
+# A safety net: runs the handler every 15 minutes, for a gripe whose trigger came while a
+# run was already finishing, or a run that could not reach the session.
+[Unit]
+Description=Check for unhandled Lumbergh gripes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+Unit=lumbergh-gripes.service
+
+[Install]
+WantedBy=timers.target
