@@ -25,6 +25,16 @@ const payload = {
       state: 'active',
       task_intent: null,
     },
+    {
+      path: '/home/dev/lumbergh-dev',
+      repo: 'lumbergh',
+      branch: 'dev',
+      session: null,
+      agent: null,
+      state: 'orphan',
+      protected: true,
+      task_intent: null,
+    },
   ],
 }
 
@@ -56,5 +66,14 @@ describe('WorktreePanel', () => {
     await waitFor(() => expect(screen.getByText('new_instance')).toBeTruthy())
 
     expect(screen.getByText('stand up a second instance')).toBeTruthy()
+  })
+
+  it('offers no Reap on a protected worktree', async () => {
+    renderPanel()
+
+    await waitFor(() => expect(screen.getByText('new_instance')).toBeTruthy())
+
+    expect(screen.queryByTestId('worktree-row-/home/dev/lumbergh-dev')).toBeNull()
+    expect(screen.getAllByRole('button', { name: 'Reap' })).toHaveLength(1)
   })
 })

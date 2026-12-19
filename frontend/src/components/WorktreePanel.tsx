@@ -11,6 +11,7 @@ interface WorktreeRow {
   agent: string | null
   task_intent: string | null
   state: 'active' | 'orphan'
+  protected?: boolean
 }
 
 interface ReapResponse {
@@ -40,8 +41,9 @@ export default function WorktreePanel() {
       const data = await apiGet<{ worktrees: WorktreeRow[] }>('/worktrees')
       if (mountedRef.current) {
         // Only orphans need a reap affordance here — a worktree backing a live session
-        // is already represented by that session's card, so it would just be clutter.
-        setWorktrees((data.worktrees || []).filter((w) => w.state === 'orphan'))
+        // is already represented by that session's card, so it would just be clutter. Nor a
+        // protected one (the dev checkout): a red button that can only refuse.
+        setWorktrees((data.worktrees || []).filter((w) => w.state === 'orphan' && !w.protected))
         setError(null)
       }
     } catch (err) {

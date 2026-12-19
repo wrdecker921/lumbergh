@@ -70,7 +70,8 @@ def create(body: CreateBody):
 @router.get("")
 def ls(repo: str | None = None):
     if repo is None:
-        return {"worktrees": worktrees.reconcile_all(_live_sessions())}
+        rows = worktrees.reconcile_all(_live_sessions())
+        return {"worktrees": [{**r, "protected": _is_protected(r)} for r in rows]}
     return {"worktrees": worktrees.reconcile(Path(repo).expanduser(), _live_sessions())}
 
 
@@ -118,6 +119,15 @@ def readiness(path: str):
         "session": session,
         "protected": _protection(wt, facts.get("processes") or []),
     }
+
+
+def _is_protected(row: dict) -> bool:
+    """Whether a reap of this row would be refused whatever is in it. Asked only of a folder
+    no session is in: the others are never offered for reaping."""
+    path = Path(row["path"])
+    if row["state"] != "orphan" or not path.exists():
+        return False
+    return _protection(path, worktrees.processes_under(path)) is not None
 
 
 def _protection(wt: Path, processes: list[dict]) -> dict | None:

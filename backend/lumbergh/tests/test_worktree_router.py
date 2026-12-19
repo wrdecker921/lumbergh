@@ -156,6 +156,25 @@ def test_ls_without_repo_returns_worktrees_from_all_repos(client, tmp_path):
     assert repos == {"app-a", "app-b"}
 
 
+def test_ls_says_which_orphans_a_reap_would_refuse(client, tmp_path, monkeypatch):
+    from lumbergh import worktree_protection
+    from lumbergh.tests.test_worktrees import _init_repo
+
+    monkeypatch.setattr(worktree_protection, "STORE", tmp_path / "protected.json")
+    repo = _init_repo(tmp_path / "app")
+    for branch in ("kept", "spare"):
+        body = {"repo": str(repo), "branch": branch, "create_branch": True}
+        assert client.post("/api/worktrees", json=body).status_code == 200
+    kept = next(
+        w for w in client.get("/api/worktrees").json()["worktrees"] if w["branch"] == "kept"
+    )
+    client.post("/api/worktrees/protect", json={"path": kept["path"], "protected": True})
+
+    listed = client.get("/api/worktrees").json()["worktrees"]
+
+    assert {w["branch"]: w["protected"] for w in listed} == {"kept": True, "spare": False}
+
+
 def test_adopt_of_hand_made_worktree(client, tmp_path):
     from lumbergh.tests.test_worktrees import _git, _init_repo
 
