@@ -518,6 +518,30 @@ refuse to read files of that name.
 Desktop only so far: the whole gripe system below. A new desktop-only feature asks
 `workstation.is_desktop()` (`backend/lumbergh/workstation.py`) in the backend.
 
+## What gets used: counts only (added 2026-12-19)
+
+Lumbergh counts what is used here: tabs and buttons by name, the steps of a review and of a
+gripe, when a session stops working or starts waiting, that something was sent to it, and
+errors. On by default on every machine, nothing to set up. The file is
+`~/.config/lumbergh/usage.sqlite`, the dev sandbox's is in its own data folder, and neither is
+ever sent anywhere.
+
+```bash
+local/lb-usage            # the last 7 days as plain text; safe to paste. --days N, --dev
+```
+
+It holds names from a fixed list, numbers, and opaque ids that only say "the same review". No
+repo, session, branch or file names, no PR numbers or titles, nothing typed:
+`backend/lumbergh/usage.py` drops anything else, and `test_usage.py` pushes such text through
+every way in. To count something else, add its name to `EVENTS` there; for a button, also to
+`frontend/src/utils/track.ts`, and put a fixed `data-track="..."` on it.
+
+- Switch it off with `LUMBERGH_USAGE=off` in `workstation.env`, then restart Lumbergh.
+- Rows go after 180 days, or beyond 200,000.
+- It can't see typing into tmux from a terminal outside Lumbergh's page, and a sent "y" counts
+  the same as a long prompt.
+- `/api/usage` takes names from Lumbergh's own page only and gives nothing back.
+
 ## Gripe button and gripe flow (added 2026-12-17; desktop only)
 
 Needs both `LUMBERGH_WORKSTATION=desktop` (above) and a `gripe.json` (below). Without either, the
