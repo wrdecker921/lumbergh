@@ -36,7 +36,7 @@ export interface Session extends SessionBase {
   /** A "Review changes" run for this session: running / ready / error / sent / dismissed. */
   reviewState?: string | null
   idleStateUpdatedAt?: string | null
-  type?: 'direct' | 'worktree' | 'scratch'
+  type?: 'direct' | 'worktree' | 'scratch' | 'pr_review'
   worktreeParentRepo?: string | null
   worktreeBranch?: string | null
   agentProvider?: string | null

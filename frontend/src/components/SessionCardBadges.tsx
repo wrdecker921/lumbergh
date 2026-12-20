@@ -11,7 +11,7 @@ const PROVIDER_LABELS: Record<string, string> = {
 }
 
 interface Props {
-  type?: 'direct' | 'worktree' | 'scratch'
+  type?: 'direct' | 'worktree' | 'scratch' | 'pr_review'
   worktreeBranch?: string | null
   worktreeParentRepo?: string | null
   agentProvider?: string | null

@@ -47,7 +47,7 @@ interface Session extends SessionBase {
   status?: string | null
   statusUpdatedAt?: string | null
   idleStateUpdatedAt?: string | null
-  type?: 'direct' | 'worktree' | 'scratch'
+  type?: 'direct' | 'worktree' | 'scratch' | 'pr_review'
   worktreeParentRepo?: string | null
   worktreeBranch?: string | null
   lastUsedAt?: string | null

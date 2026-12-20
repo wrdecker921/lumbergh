@@ -208,4 +208,134 @@ describe('The PRs tab', () => {
     expect(screen.queryByText('Review changes')).toBeNull()
     expect(screen.queryByText('Review sent')).toBeNull()
   })
+
+  // The queue: ticks, one button, a small state per row.
+
+  /** The tab's own answers plus a queue the test can change; `asked` counts its GETs. */
+  function stubQueue(items: object[], problem: string | null = null, inbox: object = INBOX) {
+    const inboxCalls = stub(inbox)
+    const rest = fetch as unknown as (url: string, init?: RequestInit) => Promise<unknown>
+    const q = { items, problem, asked: 0, posts: [] as { url: string; body: unknown }[] }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (!String(url).includes('/prs/queue')) return rest(url, init)
+        if (init?.method === 'POST')
+          q.posts.push({ url: String(url), body: JSON.parse(String(init.body)) })
+        else q.asked += 1
+        return { ok: true, json: async () => ({ items: q.items, problem: q.problem }) }
+      })
+    )
+    return Object.assign(q, { inboxCalls })
+  }
+  const item = (number: number, state: string, extra: object = {}) => ({
+    number,
+    title: `PR ${number}`,
+    state,
+    note: null,
+    session: null,
+    ...extra,
+  })
+
+  it('queues the ticked PRs with one button, which shows only when something is ticked', async () => {
+    const q = stubQueue([])
+    render(<PrsTab sessionName="demo" />)
+    fireEvent.click(await screen.findByTestId('pr-tick-7'))
+    fireEvent.click(screen.getByTestId('pr-tick-9'))
+    fireEvent.click(screen.getByTestId('pr-tick-12'))
+    fireEvent.click(screen.getByTestId('pr-tick-12'))
+    // Nothing to tick on a merged PR or the session's own branch.
+    expect(screen.queryByTestId('pr-tick-31')).toBeNull()
+    expect(screen.queryByTestId('pr-tick-5')).toBeNull()
+    expect(screen.getByTestId('prs-queue').textContent).toBe('Queue 2')
+    q.items = [item(7, 'first_pass'), item(9, 'queued')]
+    fireEvent.click(screen.getByTestId('prs-queue'))
+    await waitFor(() =>
+      expect(screen.getByTestId('pr-queue-state-7').textContent).toBe('first pass…')
+    )
+    expect(q.posts[0].body).toEqual({
+      prs: [
+        { number: 7, title: 'Asked of me', run_checks: false },
+        { number: 9, title: 'Another one', run_checks: false },
+      ],
+    })
+    expect(screen.queryByTestId('prs-queue')).toBeNull()
+    expect(screen.queryByTestId('pr-tick-7')).toBeNull()
+    // A row not queued keeps its Review button.
+    expect(screen.getByTestId('pr-review-12')).toBeTruthy()
+  })
+
+  it('opens a ready PR in its own session, finishes it, and retries a failed one', async () => {
+    const open = vi.fn()
+    const q = stubQueue([
+      item(7, 'ready', { session: 'demo-pr7' }),
+      item(9, 'failed', { note: 'first pass: usage limit reached' }),
+      item(101, 'first_pass'),
+      item(102, 'asking', { session: 'demo-pr102', note: 'its session stopped on a question' }),
+    ])
+    render(<PrsTab sessionName="demo" onOpenSession={open} />)
+    expect((await screen.findByTestId('pr-queue-state-7')).textContent).toBe('ready for you')
+    fireEvent.click(screen.getByTestId('pr-queue-open-7'))
+    expect(open).toHaveBeenCalledWith('demo-pr7')
+    expect(screen.getByTestId('pr-queue-state-102').textContent).toBe('needs you')
+    expect(screen.getByTestId('pr-queue-note-9').textContent).toBe(
+      'first pass: usage limit reached'
+    )
+    expect(screen.queryByTestId('pr-queue-done-101')).toBeNull()
+    fireEvent.click(screen.getByTestId('pr-queue-retry-9'))
+    q.items = []
+    fireEvent.click(screen.getByTestId('pr-queue-done-7'))
+    await waitFor(() => expect(screen.getByTestId('pr-review-7')).toBeTruthy())
+    expect(q.posts.map((p) => p.url.replace(/.*\/api/, ''))).toEqual([
+      '/sessions/demo/prs/queue/9/retry',
+      '/sessions/demo/prs/queue/7/done',
+    ])
+  })
+
+  it('does not say "no review yet" beside a review the queue is doing', async () => {
+    const tagged = row(9, 'Another one', { tags: ['no review yet', 'conflicts'] })
+    const q = stubQueue([], null, box({ other: [tagged] }))
+    render(<PrsTab sessionName="demo" />)
+    const shown = () => screen.queryAllByTestId('pr-tag-9').map((t) => t.textContent)
+    await waitFor(() => expect(shown()).toEqual(['no review yet', 'conflicts']))
+    q.items = [item(9, 'ready', { session: 'demo-pr9' })]
+    fireEvent.click(screen.getByTestId('pr-tick-9'))
+    fireEvent.click(screen.getByTestId('prs-queue'))
+    await waitFor(() => expect(shown()).toEqual(['conflicts']))
+  })
+
+  it('still shows a queued PR that left the list, and what did not fit', async () => {
+    const q = stubQueue([item(88, 'ready', { session: 'demo-pr88' })])
+    render(<PrsTab sessionName="demo" onOpenSession={vi.fn()} />)
+    const left = await screen.findByTestId('prs-queue-leftovers')
+    expect(left.textContent).toContain('#88 PR 88')
+    expect(screen.getByTestId('pr-queue-done-88')).toBeTruthy()
+    q.problem = 'Not queued: #7.'
+    fireEvent.click(screen.getByTestId('pr-tick-7'))
+    fireEvent.click(screen.getByTestId('prs-queue'))
+    expect(await screen.findByText('Not queued: #7.')).toBeTruthy()
+    expect(screen.getByTestId('prs-queue').textContent).toBe('Queue 1') // still ticked
+  })
+
+  it('polls only while something is moving, and only the queue', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const q = stubQueue([item(7, 'opinion', { session: 'demo-pr7' })])
+      render(<PrsTab sessionName="demo" />)
+      await screen.findByTestId('pr-queue-state-7')
+      const lists = q.inboxCalls.length
+      expect(q.asked).toBe(1)
+      await vi.advanceTimersByTimeAsync(5100)
+      expect(q.asked).toBe(2)
+      q.items = [item(7, 'ready', { session: 'demo-pr7' })]
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(screen.getByTestId('pr-queue-state-7').textContent).toBe('ready for you')
+      const asked = q.asked
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(q.asked).toBe(asked)
+      expect(q.inboxCalls.length).toBe(lists) // never gh's list
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

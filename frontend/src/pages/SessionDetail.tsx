@@ -427,6 +427,16 @@ export default function SessionDetail() {
     navigate('/')
   }, [navigate])
 
+  /** A queued PR's own session, at its terminal whatever this page was showing. */
+  const handleOpenSession = useCallback(
+    (target: string) => {
+      setMobileTab('terminal')
+      if (focus === 'panel') setFocus('none')
+      navigate(`/session/${encodeURIComponent(target)}`)
+    },
+    [focus, setFocus, navigate]
+  )
+
   const handleReset = useCallback(async () => {
     if (!name) return
     try {
@@ -652,7 +662,9 @@ export default function SessionDetail() {
       {mobileTab === 'files' && (
         <FileBrowser sessionName={name} onFocusTerminal={handleFocusTerminal} />
       )}
-      {mobileTab === 'prs' && name && <PrsTab sessionName={name} onWaiting={setPrsWaiting} />}
+      {mobileTab === 'prs' && name && (
+        <PrsTab sessionName={name} onWaiting={setPrsWaiting} onOpenSession={handleOpenSession} />
+      )}
       {mobileTab === 'todos' && name && (
         <VerticalResizablePanes
           top={
@@ -837,7 +849,13 @@ export default function SessionDetail() {
           {rightPanel === 'files' && (
             <FileBrowser sessionName={name} onFocusTerminal={handleFocusTerminal} />
           )}
-          {rightPanel === 'prs' && name && <PrsTab sessionName={name} onWaiting={setPrsWaiting} />}
+          {rightPanel === 'prs' && name && (
+            <PrsTab
+              sessionName={name}
+              onWaiting={setPrsWaiting}
+              onOpenSession={handleOpenSession}
+            />
+          )}
           {rightPanel === 'todos' && name && (
             <VerticalResizablePanes
               top={

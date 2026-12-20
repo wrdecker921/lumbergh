@@ -2,6 +2,9 @@ import { useCallback, useEffect, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
 import { getApiBase } from '../config'
 import { track } from '../utils/track'
+import { enc, getJson } from '../utils/reviewApi'
+import { QueueLeftovers, QueueTag, QueueButtons } from './PrQueue'
+import { usePrQueue, type PrQueue, type QueueItem } from '../hooks/usePrQueue'
 import ReviewChangesButton, { type ReviewJob } from './ReviewChanges'
 
 /** One pull request, as the backend's PR inbox (lumbergh.pr_triage) lists it. */
@@ -49,23 +52,6 @@ export interface PrInbox {
   reason?: string | null
 }
 
-const enc = encodeURIComponent
-
-async function getJson(url: string, body?: object): Promise<Record<string, unknown>> {
-  try {
-    const res = await fetch(url, {
-      method: body === undefined ? 'GET' : 'POST',
-      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    })
-    const data = await res.json().catch(() => ({}))
-    if (!res.ok) return { detail: typeof data.detail === 'string' ? data.detail : `${res.status}` }
-    return data
-  } catch {
-    return { detail: 'could not reach Lumbergh (is the server running?)' }
-  }
-}
-
 function age(iso: string | null): string {
   if (!iso) return ''
   const days = Math.floor((Date.now() - Date.parse(iso)) / 86_400_000)
@@ -106,15 +92,67 @@ function PrFacts({ p }: { p: PrRow }) {
   const removed = p.deletions ?? 0
   return (
     <>
-      <span className="truncate">{p.author}</span>
-      <span>{age(p.mergedAt ?? p.createdAt)}</span>
+      <span className="truncate min-w-0">{p.author}</span>
+      <span className="shrink-0">{age(p.mergedAt ?? p.createdAt)}</span>
       {added + removed > 0 && (
-        <span className="tabular-nums">
+        <span className="shrink-0 tabular-nums">
           <span className="text-success">+{added}</span>{' '}
           <span className="text-danger">-{removed}</span>
         </span>
       )}
     </>
+  )
+}
+
+const canReview = (p: PrRow) => !p.own && !p.mergedAt
+
+/** Tick a PR to queue it. */
+function PrTick({ n, queue }: { n: number; queue: PrQueue }) {
+  return (
+    <input
+      type="checkbox"
+      checked={queue.ticked.has(n)}
+      onChange={() => queue.toggle(n)}
+      className="shrink-0 self-center"
+      aria-label={`Tick #${n} to queue its review`}
+      data-testid={`pr-tick-${n}`}
+    />
+  )
+}
+
+/** The end of a row: where its queued review stands and what to do with it, or Review. */
+function PrAction({
+  p,
+  queued,
+  busy,
+  onReview,
+  queue,
+}: {
+  p: PrRow
+  queued: QueueItem | undefined
+  busy: number | null
+  onReview: (p: PrRow) => void
+  queue: PrQueue
+}) {
+  if (queued)
+    return (
+      <>
+        <QueueTag item={queued} />
+        <QueueButtons item={queued} queue={queue} />
+      </>
+    )
+  if (p.own) return <span>your branch</span>
+  if (!canReview(p)) return null
+  return (
+    <button
+      onClick={() => onReview(p)}
+      disabled={busy !== null}
+      data-track="pr.review"
+      data-testid={`pr-review-${p.number}`}
+      className="px-2.5 py-0.5 rounded border border-action bg-action/25 text-text-primary font-medium hover:bg-action/40 disabled:opacity-50"
+    >
+      {busy === p.number ? 'Starting…' : 'Review'}
+    </button>
   )
 }
 
@@ -124,16 +162,20 @@ function PrItem({
   status,
   busy,
   onReview,
+  queue,
 }: {
   p: PrRow
   /** Where this PR's review stands, when it has one. */
   status: string | null
   busy: number | null
   onReview: (p: PrRow) => void
+  queue: PrQueue
 }) {
-  const tags = status ? [status, ...(p.tags ?? [])] : (p.tags ?? [])
+  const queued = queue.items.get(p.number)
+  // About people's reviews on GitHub: beside the queue's own "second opinion…" it reads as untrue.
+  const known = (p.tags ?? []).filter((t) => !(queued && t === 'no review yet'))
+  const tags = status ? [status, ...known] : known
   const dot = CI_DOT[p.ci ?? '']
-  const merged = Boolean(p.mergedAt)
   return (
     <li
       className={`px-3 py-2 border-b border-border-subtle hover:bg-control-bg ${
@@ -143,6 +185,7 @@ function PrItem({
       data-move={p.move ? 'yes' : undefined}
     >
       <div className="flex items-baseline gap-2 min-w-0">
+        {canReview(p) && !queued && <PrTick n={p.number} queue={queue} />}
         {dot && (
           <span
             className={`shrink-0 inline-block w-2 h-2 rounded-full ${dot.cls}`}
@@ -167,7 +210,9 @@ function PrItem({
       </div>
       <div className="mt-1 flex items-center gap-2 text-xs text-text-tertiary">
         <PrFacts p={p} />
-        <span className="ml-auto flex items-center gap-1.5">
+        {/* A label or button never breaks in two: the author's name gives way first, then a
+            whole label moves down. 7rem is the age and the line counts. */}
+        <span className="ml-auto shrink-0 max-w-[calc(100%-7rem)] flex flex-wrap justify-end items-center gap-1.5 whitespace-nowrap">
           {tags.map((tag) => (
             <span
               key={tag}
@@ -177,21 +222,14 @@ function PrItem({
               {tag}
             </span>
           ))}
-          {p.own || merged ? (
-            p.own && <span>your branch</span>
-          ) : (
-            <button
-              onClick={() => onReview(p)}
-              disabled={busy !== null}
-              data-track="pr.review"
-              data-testid={`pr-review-${p.number}`}
-              className="px-2.5 py-0.5 rounded border border-action bg-action/25 text-text-primary font-medium hover:bg-action/40 disabled:opacity-50"
-            >
-              {busy === p.number ? 'Starting…' : 'Review'}
-            </button>
-          )}
+          <PrAction p={p} queued={queued} busy={busy} onReview={onReview} queue={queue} />
         </span>
       </div>
+      {queued?.note && (
+        <p className="mt-1 text-xs text-text-secondary" data-testid={`pr-queue-note-${p.number}`}>
+          {queued.note}
+        </p>
+      )}
       {p.detail && (
         <p className="mt-1 text-xs text-text-secondary" data-testid={`pr-detail-${p.number}`}>
           {p.detail}
@@ -209,6 +247,7 @@ function PrList({
   onReview,
   runChecks,
   setRunChecks,
+  queue,
 }: {
   inbox: PrInbox | null
   prJob: ReviewJob | null
@@ -216,6 +255,7 @@ function PrList({
   onReview: (p: PrRow) => void
   runChecks: boolean
   setRunChecks: (on: boolean) => void
+  queue: PrQueue
 }) {
   if (!inbox) return <p className="px-3 py-3 text-text-tertiary">Loading pull requests…</p>
   const shown = inbox.groups.filter((g) => g.rows.length > 0)
@@ -242,7 +282,14 @@ function PrList({
           </h3>
           <ul>
             {g.rows.map((p) => (
-              <PrItem key={p.number} p={p} status={statusOf(p)} busy={busy} onReview={onReview} />
+              <PrItem
+                key={p.number}
+                p={p}
+                status={statusOf(p)}
+                busy={busy}
+                onReview={onReview}
+                queue={queue}
+              />
             ))}
           </ul>
         </section>
@@ -271,8 +318,11 @@ function PrList({
 export default function PrsTab({
   sessionName,
   onWaiting,
+  onOpenSession,
 }: {
   sessionName: string
+  /** Open a queued PR's own session, at its terminal. */
+  onOpenSession?: (name: string) => void
   /** How many need you, for the tab's label. */
   onWaiting?: (n: number) => void
 }) {
@@ -282,6 +332,7 @@ export default function PrsTab({
   const [busy, setBusy] = useState<number | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [jobKey, setJobKey] = useState(0)
+  const queue = usePrQueue(sessionName, onOpenSession)
 
   const apply = useCallback(
     (box: PrInbox) => {
@@ -317,6 +368,8 @@ export default function PrsTab({
   }
 
   // The latest PR review, while its PR is still open: its result opens from the top.
+  const rows = (inbox?.groups ?? []).flatMap((g) => g.rows)
+  const ticked = rows.filter((p) => canReview(p) && queue.ticked.has(p.number))
   const openNumbers = new Set(
     (inbox?.groups ?? [])
       .filter((g) => g.key !== 'merged')
@@ -329,6 +382,26 @@ export default function PrsTab({
       <div className="flex items-center gap-2 px-3 py-2 border-b border-border-default">
         <span className="font-medium text-text-primary">Pull requests</span>
         {prJob && <ReviewChangesButton key={jobKey} sessionName={sessionName} />}
+        {ticked.length > 0 && (
+          <button
+            onClick={() =>
+              void queue.add(
+                ticked.map((p) => ({
+                  number: p.number,
+                  title: p.title,
+                  run_checks: Boolean(p.mine) || runChecks,
+                }))
+              )
+            }
+            disabled={queue.adding}
+            title="Run the first pass and the second opinion for each ticked PR, two PRs at a time"
+            data-testid="prs-queue"
+            data-track="pr.queue"
+            className="px-2.5 py-0.5 rounded border border-action bg-action/25 text-text-primary font-medium hover:bg-action/40 disabled:opacity-50"
+          >
+            Queue {ticked.length}
+          </button>
+        )}
         <button
           onClick={refreshList}
           className="ml-auto p-1 rounded text-text-tertiary hover:text-text-primary hover:bg-control-bg-hover"
@@ -339,8 +412,11 @@ export default function PrsTab({
           <RefreshCw size={14} />
         </button>
       </div>
-      {problem && <p className="px-3 py-2 text-xs text-danger">{problem}</p>}
+      {(problem ?? queue.problem) && (
+        <p className="px-3 py-2 text-xs text-danger">{problem ?? queue.problem}</p>
+      )}
       <div className="flex-1 min-h-0 overflow-y-auto">
+        {inbox && <QueueLeftovers queue={queue} shown={new Set(rows.map((p) => p.number))} />}
         <PrList
           inbox={inbox}
           prJob={prJob}
@@ -348,6 +424,7 @@ export default function PrsTab({
           onReview={(row) => void review(row)}
           runChecks={runChecks}
           setRunChecks={setRunChecks}
+          queue={queue}
         />
       </div>
     </div>

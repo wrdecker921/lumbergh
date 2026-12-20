@@ -5,7 +5,7 @@ type ActionSession = {
   name: string
   alive: boolean
   paused?: boolean
-  type?: 'direct' | 'worktree' | 'scratch'
+  type?: 'direct' | 'worktree' | 'scratch' | 'pr_review'
   workdir: string | null
   cloudEnabled?: boolean
   theOne?: boolean

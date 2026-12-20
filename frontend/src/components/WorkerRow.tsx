@@ -13,7 +13,7 @@ import type { SessionBase } from '../utils/sessionStatus'
 import { getSessionStatus, statusColorClasses } from '../utils/sessionStatus'
 
 interface Worker extends SessionBase {
-  type?: 'direct' | 'worktree' | 'scratch'
+  type?: 'direct' | 'worktree' | 'scratch' | 'pr_review'
   workdir?: string | null
   worktreeBranch?: string | null
 }
