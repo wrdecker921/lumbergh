@@ -64,10 +64,7 @@ def _pr_moved(workdir: str | None, job) -> dict | None:
     """A PR review whose PR has new commits since: reviewed vs current head."""
     if not (workdir and job and job.pr and job.head):
         return None
-    now = review_prs.head_now(workdir, job.pr)
-    if now and now != job.head:
-        return {"reviewed": job.head[:7], "now": now[:7]}
-    return None
+    return review_prs.moved(job.head, review_prs.head_now(workdir, job.pr))
 
 
 def _unowned_worktrees(workdir: str) -> list[dict]:
@@ -408,7 +405,17 @@ def stop_folder_loop(body: FolderBody):
 
 @router.get("/sessions/{name}/prs")
 def pull_requests(name: str, refresh: bool = False):
-    return review_prs.inbox(str(get_session_workdir(name)), refresh=refresh)
+    return review_prs.with_reviews(
+        review_prs.inbox(str(get_session_workdir(name)), refresh=refresh)
+    )
+
+
+@router.get("/sessions/{name}/prs/{number}/reviewed")
+def saved_pr_review(name: str, number: int):
+    found = review_prs.saved_review(str(get_session_workdir(name)), number)
+    if not found:
+        raise HTTPException(status_code=404, detail=f"no saved review of #{number}")
+    return found
 
 
 class PrReviewBody(BaseModel):

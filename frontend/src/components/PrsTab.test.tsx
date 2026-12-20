@@ -2,6 +2,7 @@
  * @vitest-environment jsdom
  */
 import { describe, it, expect, vi, afterEach } from 'vitest'
+import { ThemeProvider } from '../hooks/useTheme'
 import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
 import PrsTab from './PrsTab'
 
@@ -93,6 +94,15 @@ const INBOX = box(
   },
   { drafts_hidden: 1 }
 )
+
+/** A review quoting a PR description that tries everything. */
+const HOSTILE = [
+  'Request changes. R1 **holds** [a](javascript:alert(1)) <img src="https://x.example/p.png">',
+  '**hi**<!--rehype:style=background:url(https://x.example/p.png);position:fixed-->',
+  '<table background="https://x.example/p.png"><tr><td class="fixed inset-0">over</td></tr></table>',
+  '<p class="fixed inset-0" style="position:fixed">over</p>',
+  '![p](https://x.example/p.png)',
+].join('\n\n')
 
 describe('The PRs tab', () => {
   it('puts what needs me first, with why, size, CI, and the drafts count', async () => {
@@ -302,6 +312,68 @@ describe('The PRs tab', () => {
     fireEvent.click(screen.getByTestId('pr-tick-9'))
     fireEvent.click(screen.getByTestId('prs-queue'))
     await waitFor(() => expect(shown()).toEqual(['conflicts']))
+  })
+
+  it('says a PR was reviewed, what came out, and opens the saved review', async () => {
+    const at = new Date(Date.now() - 2 * 86_400_000 - 1000).toISOString()
+    const q = stubQueue(
+      [item(9, 'ready', { session: 'demo-pr9' })],
+      null,
+      box({
+        other: [
+          row(9, 'Another one', {
+            tags: ['no review yet'],
+            reviewed: { at, verdict: 'request changes', second: true, moved: null },
+          }),
+          row(10, 'Moved on', {
+            reviewed: {
+              at: new Date().toISOString(),
+              verdict: 'ship',
+              second: false,
+              moved: { reviewed: 'aaaaaaa', now: 'bbbbbbb' },
+            },
+          }),
+        ],
+      })
+    )
+    const rest = fetch as unknown as (url: string, init?: RequestInit) => Promise<unknown>
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) =>
+        String(url).endsWith('/prs/9/reviewed')
+          ? {
+              ok: true,
+              json: async () => ({
+                answer: HOSTILE,
+              }),
+            }
+          : rest(url, init)
+      )
+    )
+    render(<PrsTab sessionName="demo" onOpenSession={vi.fn()} />, { wrapper: ThemeProvider })
+    const moved = await screen.findByTestId('pr-reviewed-10')
+    expect(moved.textContent).toBe('first pass today: ship')
+    expect(screen.getByTestId('pr-moved-10').textContent).toBe('new commits since')
+    // While it is in the queue its own state says where it stands.
+    await screen.findByTestId('pr-queue-state-9')
+    expect(screen.queryByTestId('pr-reviewed-9')).toBeNull()
+    const lists = q.inboxCalls.length
+    q.items = []
+    fireEvent.click(screen.getByTestId('pr-queue-done-9'))
+    const label = await screen.findByTestId('pr-reviewed-9')
+    expect(label.textContent).toBe('reviewed 2d ago: request changes')
+    expect(screen.queryByTestId('pr-tag-9')).toBeNull() // not "no review yet" beside it
+    await waitFor(() => expect(q.inboxCalls.length).toBe(lists + 1))
+    fireEvent.click(label)
+    const shown = await screen.findByTestId('saved-review')
+    await waitFor(() => expect(shown.textContent).toContain('Request changes.'))
+    // What the PR's author wrote cannot load, run or cover anything here.
+    const text = shown.querySelector('.wmde-markdown')!
+    expect(text.querySelector('strong')?.textContent).toBe('holds')
+    expect(text.querySelectorAll('img, table, [style], [background], .fixed')).toHaveLength(0)
+    expect(text.innerHTML).not.toMatch(/x\.example|javascript/)
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('saved-review')).toBeNull())
   })
 
   it('still shows a queued PR that left the list, and what did not fit', async () => {

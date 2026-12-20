@@ -419,6 +419,67 @@ def ci_summary(pr: dict, head: str) -> str | None:
     )
 
 
+def moved(reviewed: str | None, now: str | None) -> dict | None:
+    """A PR with new commits since its review: the reviewed and the current head, shortened."""
+    if not reviewed or not now or reviewed == now:
+        return None
+    return {"reviewed": reviewed[:7], "now": now[:7]}
+
+
+def _last_review(jobs: list[review.Job]) -> review.Job:
+    """The review a row speaks of: the latest, but a first pass alone never hides a full
+    review of the same commit."""
+    last = max(jobs, key=lambda j: j.finished_at or "")
+    full = [j for j in jobs if review.full(j) and j.head == last.head]
+    return max(full, key=lambda j: j.finished_at or "") if full else last
+
+
+def with_reviews(box: dict) -> dict:
+    """The PRs tab's list with each PR's last saved review: when, its verdict, and whether the
+    PR has new commits since. Asks GitHub nothing."""
+    jobs = review.of_prs()
+
+    def row(p: dict) -> dict:
+        mine = jobs.get(p.get("url") or "")
+        if not mine:
+            return p
+        job = _last_review(mine)
+        return {
+            **p,
+            "reviewed": {
+                "at": job.finished_at,
+                **review.outcome(job),
+                "moved": moved(job.head, p.get("commit")),
+            },
+        }
+
+    return {
+        **box,
+        "groups": [{**g, "rows": [row(p) for p in g["rows"]]} for g in box.get("groups") or []],
+    }
+
+
+def saved_review(workdir: str, number: int) -> dict | None:
+    """The review a row's label speaks of, to read: both passes' text. From the list as last
+    fetched, however old: the row was on the page, and reading asks GitHub nothing."""
+    hit = _cache.get(workdir)
+    box = hit[1] if hit else inbox(workdir)
+    rows = [p for g in box.get("groups") or [] for p in g["rows"]]
+    url = next((p.get("url") for p in rows if p.get("number") == number), None)
+    jobs = review.of_prs().get(url or "")
+    if not jobs:
+        return None
+    job = _last_review(jobs)
+    return {
+        "number": number,
+        "at": job.finished_at,
+        **review.outcome(job),
+        "answer": review._read(job.response_path),
+        "review": review._read(job.path),
+        "path": job.path,
+    }
+
+
 _heads: dict[tuple[str, int], tuple[float, str | None]] = {}
 
 

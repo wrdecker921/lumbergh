@@ -440,6 +440,9 @@ Nothing is posted to GitHub. Code: `backend/lumbergh/review_queue.py`.
 - Lumbergh restarted: waiting PRs carry on, a session still answering is picked up again, and
   anything cut off says so and offers Retry, which keeps a finished first pass unless the PR has
   new commits.
+- After Done the row says when the PR was reviewed and what came out ("reviewed today: approve"),
+  or that only a first pass ran, and whether it has new commits since. Click it to read the saved
+  review. Reviews started with the Review button count too. It asks GitHub nothing extra.
 - Forgotten rows close themselves: failed ones after a day, finished ones after three days with
   nothing typed in their session.
 - The page asks for the queue every 5 seconds only while a PR in it is moving, never GitHub.

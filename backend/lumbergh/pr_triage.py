@@ -34,7 +34,7 @@ MERGED_LIMIT = 30
 
 _PR_FIELDS = """
   number title url isDraft createdAt updatedAt mergedAt additions deletions
-  reviewDecision headRefName body
+  reviewDecision headRefName headRefOid body
   author { login }
   reviewRequests(first: 20) { nodes { requestedReviewer {
     __typename ... on User { login } ... on Team { slug name } } } }
@@ -235,6 +235,7 @@ def _row(pr: dict, branch: str | None, me: str) -> dict:
         "mergedAt": pr.get("mergedAt"),
         "draft": bool(pr.get("isDraft")),
         "head": str(pr.get("headRefName") or ""),
+        "commit": str(pr.get("headRefOid") or ""),
         "additions": int(pr.get("additions") or 0),
         "deletions": int(pr.get("deletions") or 0),
         "approved": pr.get("reviewDecision") == "APPROVED",

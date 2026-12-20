@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
 import { getApiBase } from '../config'
 import { track } from '../utils/track'
@@ -6,6 +6,7 @@ import { enc, getJson } from '../utils/reviewApi'
 import { QueueLeftovers, QueueTag, QueueButtons } from './PrQueue'
 import { usePrQueue, type PrQueue, type QueueItem } from '../hooks/usePrQueue'
 import ReviewChangesButton, { type ReviewJob } from './ReviewChanges'
+import { ReviewedTag, type Reviewed } from './PrReviewed'
 
 /** One pull request, as the backend's PR inbox (lumbergh.pr_triage) lists it. */
 export interface PrRow {
@@ -34,6 +35,8 @@ export interface PrRow {
   mine?: boolean
   additions?: number
   deletions?: number
+  /** Lumbergh's last saved review of this PR. */
+  reviewed?: Reviewed
 }
 
 export interface PrGroup {
@@ -156,6 +159,16 @@ function PrAction({
   )
 }
 
+/** A row's labels: what needs saying once, and nothing that contradicts the rest. */
+function labels(p: PrRow, status: string | null, queued: boolean) {
+  // Not while a newer review is under way; once answered, its verdict says more than "answered".
+  const answered = status === JOB_WORDS.answered && p.reviewed
+  const reviewed = !queued && (!status || answered) ? p.reviewed : undefined
+  // About people's reviews on GitHub: beside Lumbergh's own label it reads as untrue.
+  const known = (p.tags ?? []).filter((t) => !((queued || reviewed) && t === 'no review yet'))
+  return { tags: status && !answered ? [status, ...known] : known, reviewed }
+}
+
 /** One PR: CI dot, number and title, then author, age, size, why it is here, and Review. */
 function PrItem({
   p,
@@ -163,8 +176,10 @@ function PrItem({
   busy,
   onReview,
   queue,
+  sessionName,
 }: {
   p: PrRow
+  sessionName: string
   /** Where this PR's review stands, when it has one. */
   status: string | null
   busy: number | null
@@ -172,9 +187,7 @@ function PrItem({
   queue: PrQueue
 }) {
   const queued = queue.items.get(p.number)
-  // About people's reviews on GitHub: beside the queue's own "second opinion…" it reads as untrue.
-  const known = (p.tags ?? []).filter((t) => !(queued && t === 'no review yet'))
-  const tags = status ? [status, ...known] : known
+  const { tags, reviewed } = labels(p, status, queued !== undefined)
   const dot = CI_DOT[p.ci ?? '']
   return (
     <li
@@ -222,6 +235,7 @@ function PrItem({
               {tag}
             </span>
           ))}
+          {reviewed && <ReviewedTag n={p.number} reviewed={reviewed} sessionName={sessionName} />}
           <PrAction p={p} queued={queued} busy={busy} onReview={onReview} queue={queue} />
         </span>
       </div>
@@ -248,7 +262,9 @@ function PrList({
   runChecks,
   setRunChecks,
   queue,
+  sessionName,
 }: {
+  sessionName: string
   inbox: PrInbox | null
   prJob: ReviewJob | null
   busy: number | null
@@ -289,6 +305,7 @@ function PrList({
                 busy={busy}
                 onReview={onReview}
                 queue={queue}
+                sessionName={sessionName}
               />
             ))}
           </ul>
@@ -354,6 +371,15 @@ export default function PrsTab({
       gone = true
     }
   }, [sessionName, apply])
+
+  // A PR that leaves the queue gets its "reviewed" label: read the list again (kept a minute by
+  // the server, so this asks GitHub nothing new).
+  const queued = queue.items.size
+  const before = useRef(0)
+  useEffect(() => {
+    if (queued < before.current) void fetchInbox(sessionName).then(apply)
+    before.current = queued
+  }, [queued, sessionName, apply])
 
   const review = async (p: PrRow) => {
     setBusy(p.number)
@@ -425,6 +451,7 @@ export default function PrsTab({
           runChecks={runChecks}
           setRunChecks={setRunChecks}
           queue={queue}
+          sessionName={sessionName}
         />
       </div>
     </div>

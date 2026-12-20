@@ -1142,6 +1142,46 @@ def owned(session: str) -> tuple[str, Job] | None:
     return best
 
 
+def of_prs() -> dict[str, list[Job]]:
+    """The finished reviews of pull requests that are still on disk, by the PR's GitHub link."""
+    found: dict[str, list[Job]] = {}
+    try:
+        files = list((CONFIG_DIR / "reviews" / "jobs").glob("folder-*.json"))
+    except OSError:
+        return found
+    for f in files:
+        job = get(f.stem)
+        if job and job.pr_url and job.finished_at and job.path and Path(job.path).is_file():
+            found.setdefault(job.pr_url, []).append(job)
+    return found
+
+
+_VERDICT_LINE = re.compile(
+    r"^\W*(Approve with follow-ups|Approve|Request changes)\.", re.IGNORECASE | re.MULTILINE
+)
+
+
+def full(job: Job) -> bool:
+    """Whether the second opinion was given: its saved answer says so, also after Dismiss."""
+    return bool(job.response_path)
+
+
+def outcome(job: Job) -> dict:
+    """What a finished PR review came to, in a word or two: the second opinion's verdict, or
+    the first pass's where there is no second (``second`` says which)."""
+    if full(job):
+        said = _VERDICT_LINE.search(_read(job.response_path))
+        return {"second": True, "verdict": said.group(1).lower() if said else None}
+    return {"second": False, "verdict": summarize(job.review or "")["verdict"]}
+
+
+def _read(path: str | None) -> str:
+    try:
+        return Path(path).read_text(errors="replace") if path else ""
+    except OSError:
+        return ""
+
+
 def _sent_to(session: str) -> list[tuple[str, Job]]:
     """Folder reviews that were handed to ``session`` and await its answer."""
     found = []

@@ -20,6 +20,7 @@ export const TRACKED = [
   'pr.queue_open',
   'pr.queue_retry',
   'pr.queue_done',
+  'pr.reviewed_open',
   'review.open',
   'review.send',
   'review.dismiss',

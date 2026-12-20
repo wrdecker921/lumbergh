@@ -1286,3 +1286,87 @@ def test_a_discussion_too_long_to_fetch_whole_says_so():
     pr["comments"]["totalCount"] = 1
     quoted = review_pr.quoted_discussion(review_prs.render_discussion(pr, None))
     assert "not read" not in quoted
+
+
+def _saved(
+    tmp_path, number, at, state="answered", head="a" * 40, said="Approve. Fine.", first="ship"
+):
+    folder = tmp_path / "config" / "reviews" / "x"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{at}-{number}-{state}.md"
+    path.write_text(f"## Verdict\n**{first}**\n")
+    answer = path.with_suffix(".response.md")
+    answer.write_text(f"{said}\nAnswer to review x\n")
+    review._persist(
+        f"folder-{number}-{at}-{state}",
+        review.Job(
+            state=state,
+            reviewer="claude",
+            started_at=at,
+            finished_at=at,
+            path=str(path),
+            review=path.read_text(),
+            response_path=str(answer) if state == "answered" else None,
+            head=head,
+            pr=number,
+            pr_url=f"https://github.com/me/proj/pull/{number}",
+        ),
+    )
+
+
+def _reviewed(client):
+    groups = client.get("/api/sessions/s/prs").json()["groups"]
+    return {r["number"]: r.get("reviewed") for g in groups for r in g["rows"]}
+
+
+def test_a_row_says_when_it_was_reviewed_and_what_came_out(client, gh, monkeypatch, tmp_path):
+    monkeypatch.setitem(OPEN[0], "headRefOid", "a" * 40)
+    number = OPEN[0]["number"]
+    assert set(_reviewed(client).values()) == {None}
+    _saved(tmp_path, number, "2026-12-08T10:00:00+00:00", said="**Request changes.** Broken.")
+    assert _reviewed(client)[number] == {
+        "at": "2026-12-08T10:00:00+00:00",
+        "second": True,
+        "verdict": "request changes",
+        "moved": None,
+    }
+    assert sum(1 for r in _reviewed(client).values() if r) == 1
+    calls = len(gh)
+    saved = client.get(f"/api/sessions/s/prs/{number}/reviewed").json()
+    assert "Broken." in saved["answer"]
+    assert "## Verdict" in saved["review"]
+    assert len(gh) == calls  # all from what is already here
+    assert client.get("/api/sessions/s/prs/9999/reviewed").status_code == 404
+
+
+def test_dismissing_a_full_review_does_not_change_what_it_said(client, gh, monkeypatch, tmp_path):
+    monkeypatch.setitem(OPEN[0], "headRefOid", "a" * 40)
+    number, at = OPEN[0]["number"], "2026-12-08T10:00:00+00:00"
+    _saved(tmp_path, number, at, first="fix first")
+    review.mark(f"folder-{number}-{at}-answered", "dismissed")
+    got = _reviewed(client)[number]
+    assert (got["second"], got["verdict"]) == (True, "approve")
+    # Reading it needs no GitHub, also when the list is old, and a damaged file breaks nothing.
+    calls = len(gh)
+    monkeypatch.setattr(review_prs, "CACHE_SECONDS", -1)
+    assert "Approve." in client.get(f"/api/sessions/s/prs/{number}/reviewed").json()["answer"]
+    assert len(gh) == calls
+    job = review.get(f"folder-{number}-{at}-answered")
+    Path(job.response_path).write_bytes(b"Approve. \xff\xfe")
+    assert _reviewed(client)[number]["verdict"] == "approve"
+
+
+def test_new_commits_since_and_a_first_pass_alone(client, gh, monkeypatch, tmp_path):  # noqa: ARG001
+    monkeypatch.setitem(OPEN[0], "headRefOid", "b" * 40)
+    number = OPEN[0]["number"]
+    _saved(tmp_path, number, "2026-12-07T10:00:00+00:00", said="Approve with follow-ups. Ok.")
+    got = _reviewed(client)[number]
+    assert got["verdict"] == "approve with follow-ups"
+    assert got["moved"] == {"reviewed": "aaaaaaa", "now": "bbbbbbb"}
+    # Cancelled later, on the same commit: the full review is still what counts.
+    _saved(tmp_path, number, "2026-12-08T10:00:00+00:00", state="dismissed", first="fix first")
+    assert _reviewed(client)[number]["second"] is True
+    # On the new commit only a first pass ran: that is the latest word, and says so.
+    _saved(tmp_path, number, "2026-12-09T10:00:00+00:00", "dismissed", "b" * 40, first="fix first")
+    got = _reviewed(client)[number]
+    assert (got["second"], got["verdict"], got["moved"]) == (False, "fix first", None)
