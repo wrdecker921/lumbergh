@@ -426,7 +426,8 @@ Nothing is posted to GitHub. Code: `backend/lumbergh/review_queue.py`.
 
 - Two PRs run at a time, and the queue holds eight, because an open session takes about 300 MB.
   With under 1 GB of memory free a row waits and says so.
-- A second opinion gets 30 minutes. Then it is stopped, before its place goes to the next PR.
+- A second opinion gets 30 minutes. Then it is stopped, before its place goes to the next PR. Its
+  session and the first pass stay: Open it to see how far it got, or Retry.
 - It works with Claude Code only. In its session anything that could reach GitHub or send something
   elsewhere (`git push`, `gh` beyond reading, `curl`, the web, other sessions, connector tools
   that do more than read) waits for your yes, whatever your own settings allow

@@ -582,7 +582,7 @@ def test_another_agent_is_refused_before_anything_is_paid_for(q, client, repo): 
     assert not q.copies
 
 
-def test_a_second_opinion_out_of_time_is_stopped_before_the_next_one_starts(q, client, monkeypatch):  # noqa: F811
+def test_a_second_opinion_out_of_time_is_stopped_and_kept(q, client, monkeypatch):  # noqa: F811
     monkeypatch.setattr(review_queue, "ANSWER_TIMEOUT", 0.2)
 
     def stop(name):
@@ -591,17 +591,75 @@ def test_a_second_opinion_out_of_time_is_stopped_before_the_next_one_starts(q, c
 
     monkeypatch.setattr(review_queue, "_interrupt", stop)
     _add(client, 7)
-    assert "stopped" in _at(client, 7, "asking")["note"]
+    row = _at(client, 7, "failed")
+    assert "ran out of time" in row["note"]
+    assert row["session"] == "proj-pr7"  # to open
     assert q.pressed == ["proj-pr7"]
+    assert q.live == {"proj-pr7"}
+    # Retry: the session starts over, the first pass is not paid for again.
+    monkeypatch.setattr(review_queue, "ANSWER_TIMEOUT", 60)
+    q.states.clear()
+    _until(lambda: not review_queue.running())
+    client.post("/api/sessions/s/prs/queue/7/retry")
+    _until(lambda: len(q.typed) == 2)
+    assert len(q.copies) == 1
+
+
+def test_one_that_will_not_stop_loses_its_claude_not_its_session(q, client, monkeypatch):  # noqa: F811
+    ended = []
+    monkeypatch.setattr(review_queue, "ANSWER_TIMEOUT", 0.2)
+    monkeypatch.setattr(review_queue, "_end_claude", lambda _i, name: ended.append(name))
+    _add(client, 7)
+    assert "ran out of time" in _at(client, 7, "failed")["note"]
+    assert q.pressed == ["proj-pr7"] * review_queue.STOP_TRIES
+    assert ended == ["proj-pr7"]
     assert q.live == {"proj-pr7"}
 
 
-def test_one_that_will_not_stop_is_closed(q, client, monkeypatch):  # noqa: F811
+def test_out_of_time_presses_once_even_if_it_looks_idle_and_never_elsewhere(q):
+    item = review_queue.Item(id="x", repo="/r", number=7, desk="/d")
+    review_queue._items.append(item)
+    q.states["proj-pr7"] = SessionState.IDLE
+    with pytest.raises(review.ReviewError, match="ran out of time"):
+        review_queue._out_of_time(item, "proj-pr7")
+    assert q.pressed == ["proj-pr7"]
+    q.others.add("his")
+    with pytest.raises(review.ReviewError, match="session closed"):
+        review_queue._out_of_time(item, "his")
+    assert q.pressed == ["proj-pr7"]
+
+
+def test_retry_does_not_throw_away_an_answer_given_meanwhile(q, client, monkeypatch):  # noqa: F811
     monkeypatch.setattr(review_queue, "ANSWER_TIMEOUT", 0.2)
     _add(client, 7)
-    assert "would not stop" in _at(client, 7, "failed")["note"]
-    assert q.pressed == ["proj-pr7"] * review_queue.STOP_TRIES
-    assert not q.live
+    _at(client, 7, "failed")
+    _until(lambda: not review_queue.running())
+    q.answer("proj-pr7")
+    r = client.post("/api/sessions/s/prs/queue/7/retry")
+    assert r.status_code >= 400
+    assert _rows(client)[7]["state"] == "ready"
+    assert q.live == {"proj-pr7"}
+    assert len(q.copies) == 1
+
+
+def test_only_the_rows_own_claude_is_ended(q, monkeypatch):
+    killed = []
+    monkeypatch.setattr(sessions, "_get_pane_pid", lambda name: f"pid of {name}")
+    monkeypatch.setattr(sessions, "_kill_pane_children", killed.append)
+    item = review_queue.Item(id="x", repo="/r", number=7, desk="/d")
+    q.others.add("his")
+    review_queue._end_claude(item, "his")
+    assert killed == []
+    review_queue._end_claude(item, "proj-pr7")
+    assert killed == ["pid of =proj-pr7:"]
+
+
+def test_one_carried_on_by_hand_still_becomes_ready(q, client, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(review_queue, "ANSWER_TIMEOUT", 0.2)
+    _add(client, 7)
+    _at(client, 7, "failed")
+    q.answer("proj-pr7")
+    assert _rows(client)[7]["state"] == "ready"
 
 
 def test_done_leaves_a_session_that_took_the_name_since(q, client):  # noqa: F811

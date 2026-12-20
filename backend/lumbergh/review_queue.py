@@ -50,7 +50,9 @@ MIN_FREE_MB = 1000
 READY_TIMEOUT = 120  # for Claude to start in a new session; a busy laptop is slow
 ANSWER_TIMEOUT = 1800
 STOP_TRIES = 3  # times Escape is pressed in a session that is out of time
-STOP_SECONDS = 10.0  # how long each gets to work
+# How long each gets to work. Claude's hooks do not report an Escape: the idle monitor only
+# believes it after the screen has been still for HOOK_STALE_WORKING_SECONDS (30).
+STOP_SECONDS = 40.0
 POLL_SECONDS = 3.0
 HELD_RETRY_SECONDS = 30
 SWEEP_SECONDS = 3600
@@ -221,7 +223,7 @@ def rows(repo: str) -> list[dict]:
 
 def _settle(item: Item) -> None:
     """A row left waiting on the user whose session has since given its answer."""
-    if item.state == "asking" or (item.state == "ready" and item.note):
+    if item.state in ("asking", "failed") or (item.state == "ready" and item.note):
         job = review.get(item.key) if item.key else None
         if job and job.state == "answered":
             _set(item, "ready")
@@ -265,6 +267,8 @@ def retry(repo: str, number: int) -> None:
     _load()
     with _lock:
         item = _find(repo, number)
+        if item:
+            _settle(item)  # carried on by hand, it may have answered since the page last looked
         if not item or item.state != "failed" or item.id in _running:
             raise review.ReviewError(f"#{number} has nothing to retry")
         _set(item, "queued")
@@ -603,22 +607,35 @@ def _watch(item: Item) -> None:
 
 def _out_of_time(item: Item, name: str) -> None:
     """Stop a second opinion that goes on and on before its place goes to the next PR: otherwise
-    the whole queue could end up working, and costing, at once."""
-    late = f"no answer after {ANSWER_TIMEOUT // 60} minutes"
-    for _ in range(STOP_TRIES):
+    the whole queue could end up working, and costing, at once. Its session stays, to be read,
+    carried on by hand, or left for a Retry; so does the first pass."""
+    for tried in range(STOP_TRIES):
         if _gone(item):
             return
-        if _state(name) is not SessionState.WORKING:
-            _set(item, "asking", f"{late}, so it was stopped; open it")
-            return
+        # Once in any case: between two steps it looks idle for a moment and would go on.
+        if tried and _state(name) is not SessionState.WORKING:
+            break
+        if not _started_here(name, item.desk):
+            raise review.ReviewError("second opinion: its session closed before it answered")
         _interrupt(name)
         until = time.monotonic() + STOP_SECONDS
         while time.monotonic() < until and _state(name) is SessionState.WORKING:
             time.sleep(min(0.5, POLL_SECONDS))
-    if _state(name) is SessionState.WORKING:
-        _close_session(item)
-        raise review.ReviewError(f"second opinion: {late}, and it would not stop; closed it")
-    _set(item, "asking", f"{late}, so it was stopped; open it")
+    else:
+        if _state(name) is SessionState.WORKING and not _gone(item):
+            _end_claude(item, name)
+    raise review.ReviewError(
+        f"the second opinion ran out of time ({ANSWER_TIMEOUT // 60} minutes) and was stopped. The "
+        "first pass is saved. Open it to see how far it got, or Retry"
+    )
+
+
+def _end_claude(item: Item, name: str) -> None:
+    """End the Claude in this row's own session and leave the session, with all it printed."""
+    from lumbergh.routers import sessions
+
+    if _started_here(name, item.desk):
+        sessions._kill_pane_children(sessions._get_pane_pid(_exact(name)))
 
 
 def _interrupt(name: str) -> None:
