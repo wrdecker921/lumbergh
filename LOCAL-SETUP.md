@@ -414,6 +414,36 @@ Worktrees panel: each row has a review button. The same review runs in that fold
 answer goes to a session you pick in the panel (never guessed), or you copy the review's
 path. Send to Claude refuses a session with no Claude running (a shell window).
 
+### The PR queue: several PRs reviewed ahead of you (added 2026-12-19)
+
+In the PRs tab, tick PRs and press **Queue**. For each one Lumbergh runs the two steps that
+Review plus Send would: the same fresh first pass, then the same hand-back typed into a new
+Claude session made for that PR. The row shows where it is (queued, first pass, second opinion,
+ready for you, needs you, failed and why). **Open** goes to that session, with the answer in its
+terminal. **Done** closes the session and deletes its copies; the saved review and
+`reviews/log.jsonl` stay. The Review button and your own session work as before, also meanwhile.
+Nothing is posted to GitHub. Code: `backend/lumbergh/review_queue.py`.
+
+- Two PRs run at a time, and the queue holds eight, because an open session takes about 300 MB.
+  With under 1 GB of memory free a row waits and says so.
+- A second opinion gets 30 minutes. Then it is stopped, before its place goes to the next PR.
+- It works with Claude Code only. In its session anything that could reach GitHub or send something
+  elsewhere (`git push`, `gh` beyond reading, `curl`, the web, other sessions, connector tools
+  that do more than read) waits for your yes, whatever your own settings allow
+  (`backend/lumbergh/hooks/pr_opinion_guard.py`). A guard rail, not a sandbox: a script the session
+  writes and runs itself can still send. Such a session can't be forked, and a Claude you start by
+  hand in its folder has no guard.
+- The PR's session shows under the repo's own session. It works in a worktree of its own,
+  on no branch, at the commit your checkout is on. It does not work in the checkout itself:
+  Claude would then resume the review there instead of your own conversation.
+- Lumbergh restarted: waiting PRs carry on, a session still answering is picked up again, and
+  anything cut off says so and offers Retry, which keeps a finished first pass unless the PR has
+  new commits.
+- Forgotten rows close themselves: failed ones after a day, finished ones after three days with
+  nothing typed in their session.
+- The page asks for the queue every 5 seconds only while a PR in it is moving, never GitHub.
+- Kept in `~/.config/lumbergh/reviews/queue.json`, the worktrees in `reviews/.desks/`.
+
 ## Soak guard: scheduled work survives "Restart all idle" (added 2026-12-07)
 
 A session asked to check back later schedules it with Claude Code's own tools
