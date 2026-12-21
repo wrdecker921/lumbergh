@@ -924,9 +924,10 @@ def why_held(st: dict, mark: dict | None) -> str | None:
     enough. Anything missing, or not exactly as expected, holds it."""
     if mark is None:
         return "its ticket is not marked good to go"
-    if st.get("from"):  # from another machine, over the network: a person looks first
-        return ("it can't be told who sent it" if st["from"] == "unknown" else "it came from the laptop"
-                ) + ", so it waits for your Launch"
+    # From the laptop, by its own key: the same rules as here (Billy, 2026-12-21). Only a
+    # sender that can't be told waits for a person whatever it asks.
+    if st.get("from") == "unknown":
+        return "it can't be told who sent it, so it waits for your Launch"
     said = plain(mark.get("reason"))
     files = mark_files(mark)
     if mark.get("kind") == "feature":

@@ -2245,16 +2245,38 @@ def test_undo_takes_the_first_out_and_the_choice_with_it(world):
     assert (world["dev"] / "backend" / "lumbergh" / "app.py").read_text() == "x = 1\n"
 
 
-def test_one_from_the_laptop_says_so_and_waits_for_his_launch(world):
+def _from_laptop(world, gid):
+    doc = world["inbox"] / "gripes" / gid / "gripe.json"
+    doc.write_text(json.dumps({**json.loads(doc.read_text() or "{}"), "host": "laptop-wsl"}))
+
+
+def test_a_small_clear_one_from_the_laptop_starts_by_itself_and_says_where_from(world):
     starts(world)
     ticket(world, A)
     mark(world, A)
-    doc = world["inbox"] / "gripes" / A / "gripe.json"
-    doc.write_text(json.dumps({**json.loads(doc.read_text() or "{}"), "host": "laptop-wsl"}))
+    _from_laptop(world, A)
+    land(world)
+    assert world["todos"].launched == [A]
+    assert record(world, A)["from"] == "laptop-wsl"
+
+
+@pytest.mark.parametrize(
+    ("size", "changes", "said"),
+    [
+        ("M", {"size": "M"}, "size M"),
+        ("S", {"clear": False}, "not fully clear"),
+        ("S", {"kind": "feature", "reason": "a new view"}, "a new view"),
+        ("S", {"removes": True}, "removes a feature"),
+    ],
+)
+def test_from_the_laptop_anything_else_waits_as_it_would_here(world, size, changes, said):
+    starts(world)
+    ticket(world, A, size=size)
+    mark(world, A, **changes)
+    _from_laptop(world, A)
     land(world)
     assert world["todos"].launched == []
-    assert record(world, A)["from"] == "laptop-wsl"
-    assert why(world, A) == "it came from the laptop, so it waits for your Launch"
+    assert said in why(world, A)
 
 
 @pytest.mark.parametrize("text", ["not json", '{"host": "laptop <x>"}', '{"host": "elsewhere"}'])
