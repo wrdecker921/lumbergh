@@ -29,7 +29,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from lumbergh import review, review_pr
+from lumbergh import auto_fetch, review, review_pr
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +39,7 @@ CACHE_SECONDS = 60
 INBOX_CACHE_SECONDS = 3600
 MAX_AGE_SECONDS = 24 * 3600
 FIELDS = "number,title,author,createdAt,updatedAt,isDraft,headRefName,baseRefName,body,url"
+# By repo, not folder: what gh said (_fetch), shared by all worktrees of the repo.
 _cache: dict[str, tuple[float, dict]] = {}
 
 
@@ -180,29 +181,20 @@ def _empty(reason: str) -> dict:
     return {"available": False, "groups": [], "needs": 0, "drafts_hidden": 0, "reason": reason}
 
 
-def _keeps(box: dict) -> bool:
+def _keeps(found: dict) -> bool:
     """A list worth keeping for an hour: gh gave one, and said who you are. Without that
     nothing is yours or asked of you, and it is asked again after a minute."""
-    return bool(box["available"] and box.get("login"))
+    return bool(found["available"] and found.get("login"))
 
 
-def inbox(workdir: str, refresh: bool = False, any_age: bool = False) -> dict:
-    """The PRs tab: the repo's open PRs (and ones merged in the last hours) sorted by what
-    each needs from you (lumbergh.pr_triage). One ``gh api graphql`` call per refresh,
-    plus the login and teams, asked once. ``refresh`` skips the cache; ``any_age`` takes a
-    list from it however old, for a page that shows its age and asks again by itself."""
-    hit = _cache.get(workdir)
-    if hit and not refresh:
-        good = _keeps(hit[1])
-        keep = INBOX_CACHE_SECONDS if good else CACHE_SECONDS
-        if (any_age and good) or time.monotonic() - hit[0] < keep:
-            return hit[1]
-    try:
-        _git(workdir, "rev-parse", "--git-dir", timeout=10)
-    except review.ReviewError:
-        result = _empty("This folder is not a git repository.")
-        _cache[workdir] = (time.monotonic(), result)
-        return result
+def _repo_key(workdir: str) -> str | None:
+    """The repo behind a folder: the same for all its worktrees, however they are reached."""
+    key = auto_fetch.repo_key(Path(workdir))
+    return str(Path(key).resolve()) if key else None
+
+
+def _fetch(workdir: str) -> dict:
+    """What GitHub says of the repo's PRs: the same from every worktree of it."""
     from lumbergh import pr_triage
 
     fork = _your_fork(workdir)
@@ -222,34 +214,60 @@ def inbox(workdir: str, refresh: bool = False, any_age: bool = False) -> dict:
     )
     repo = ((raw.get("data") or {}).get("repository") or None) if isinstance(raw, dict) else None
     if not isinstance(repo, dict):
-        reason = raw.reason if isinstance(raw, GhError) else "gh gave no list of pull requests"
-        result = _empty(reason)
-    else:
-        open_prs = [p for p in (repo.get("open") or {}).get("nodes") or [] if isinstance(p, dict)]
-        merged = [p for p in (repo.get("merged") or {}).get("nodes") or [] if isinstance(p, dict)]
-        login = _login(workdir) or ""
-        try:
-            branch = _git(workdir, "branch", "--show-current", timeout=10) or None
-        except review.ReviewError:
-            branch = None
-        result = {
-            "available": True,
-            **pr_triage.triage(
-                open_prs,
-                merged,
-                login,
-                _my_teams(workdir),
-                pr_triage.now_utc(),
-                branch,
-            ),
-            "reason": None if open_prs or merged else "No open pull requests.",
-            "fetched_at": pr_triage.now_utc().isoformat(),
-            "login": login,
-        }
+        return _empty(
+            raw.reason if isinstance(raw, GhError) else "gh gave no list of pull requests"
+        )
+    return {
+        "available": True,
+        "open": [p for p in (repo.get("open") or {}).get("nodes") or [] if isinstance(p, dict)],
+        "merged": [p for p in (repo.get("merged") or {}).get("nodes") or [] if isinstance(p, dict)],
+        "login": _login(workdir) or "",
+        "teams": _my_teams(workdir),
+        "at": pr_triage.now_utc(),
+    }
+
+
+def _sorted_for(workdir: str, found: dict) -> dict:
+    """The repo's list as this worktree shows it: its own branch's PR is marked."""
+    if not found["available"]:
+        return found
+    from lumbergh import pr_triage
+
+    try:
+        branch = _git(workdir, "branch", "--show-current", timeout=10) or None
+    except review.ReviewError:
+        branch = None
+    return {
+        "available": True,
+        **pr_triage.triage(
+            found["open"], found["merged"], found["login"], found["teams"], found["at"], branch
+        ),
+        "reason": None if found["open"] or found["merged"] else "No open pull requests.",
+        "fetched_at": found["at"].isoformat(),
+        "login": found["login"],
+    }
+
+
+def inbox(workdir: str, refresh: bool = False, any_age: bool = False) -> dict:
+    """The PRs tab: the repo's open PRs (and ones merged in the last hours) sorted by what
+    each needs from you (lumbergh.pr_triage). One ``gh api graphql`` call per refresh,
+    plus the login and teams, asked once; the answer serves every worktree of the repo.
+    ``refresh`` skips the cache; ``any_age`` takes a list from it however old, for a page
+    that shows its age and asks again by itself."""
+    key = _repo_key(workdir)
+    if not key:
+        return _empty("This folder is not a git repository.")
+    hit = _cache.get(key)
+    if hit and not refresh:
+        good = _keeps(hit[1])
+        keep = INBOX_CACHE_SECONDS if good else CACHE_SECONDS
+        if (any_age and good) or time.monotonic() - hit[0] < keep:
+            return _sorted_for(workdir, hit[1])
+    found = _fetch(workdir)
     # gh failing once does not cost the list there was.
-    if _keeps(result) or not (hit and _keeps(hit[1])):
-        _cache[workdir] = (time.monotonic(), result)
-    return result
+    if _keeps(found) or not (hit and _keeps(hit[1])):
+        _cache[key] = (time.monotonic(), found)
+    return _sorted_for(workdir, found)
 
 
 def _pr(workdir: str, number: int) -> dict:
@@ -481,8 +499,8 @@ def with_reviews(box: dict) -> dict:
 def saved_review(workdir: str, number: int) -> dict | None:
     """The review a row's label speaks of, to read: both passes' text. From the list as last
     fetched, however old: the row was on the page, and reading asks GitHub nothing."""
-    hit = _cache.get(workdir)
-    box = hit[1] if hit else inbox(workdir)
+    hit = _cache.get(_repo_key(workdir) or "")
+    box = _sorted_for(workdir, hit[1]) if hit else inbox(workdir)
     rows = [p for g in box.get("groups") or [] for p in g["rows"]]
     url = next((p.get("url") for p in rows if p.get("number") == number), None)
     jobs = review.of_prs().get(url or "")

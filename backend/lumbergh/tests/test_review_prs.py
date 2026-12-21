@@ -327,6 +327,26 @@ def test_the_list_is_kept_for_an_hour_and_says_when_it_was_fetched(client, gh, m
     assert asked() == 3
 
 
+def test_worktrees_of_one_repo_share_the_list_but_not_whose_branch_it_is(repo, gh, tmp_path):
+    def own(box):
+        return [r["number"] for g in box["groups"] for r in g["rows"] if r["own"]]
+
+    trees = {7: tmp_path / "wt-a", 13: tmp_path / "wt-b"}
+    _git(repo, "worktree", "add", "-q", "-b", "teammate", str(trees[7]))
+    _git(repo, "worktree", "add", "-q", "-b", "mine", str(trees[13]))
+    # Reached through a symlink, as /home is on some systems: still the same repo.
+    (tmp_path / "link").symlink_to(repo)
+    assert own(review_prs.inbox(str(trees[7]), refresh=True)) == [7]
+    calls = len(gh)
+    assert own(review_prs.inbox(str(trees[13]))) == [13]
+    assert own(review_prs.inbox(str(tmp_path / "link"))) == []
+    assert own(review_prs.inbox(str(trees[7]))) == [7]
+    assert review_prs.saved_review(str(trees[13]), 7) is None
+    assert len(gh) == calls
+    review_prs.inbox(str(trees[13]), refresh=True)
+    assert sum(1 for a in gh if a[:2] == ["api", "graphql"]) == 2
+
+
 def test_a_list_without_knowing_who_you_are_is_not_kept(client, gh, monkeypatch):
     now = [1000.0]
     monkeypatch.setattr(review_prs.time, "monotonic", lambda: now[0])
