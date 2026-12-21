@@ -6,7 +6,7 @@ import { useGripes } from '../hooks/useGripes'
 import Modal from './ui/Modal'
 import { IMAGE_TYPES, MAX_IMAGES, pickImages } from '../utils/gripeImages'
 
-type Result = { kind: 'sent' } | { kind: 'saved' } | { kind: 'error'; text: string }
+type Result = { kind: 'saved' } | { kind: 'error'; text: string }
 
 /** A small header button that sends a gripe about Lumbergh: text plus pictures. Shows
  * nothing on a machine without the gripe config. */
@@ -74,10 +74,15 @@ function GripeForm({ onClose }: { onClose: () => void }) {
   const [result, setResult] = useState<Result | null>(null)
   const picker = useRef<HTMLInputElement>(null)
   const urls = useRef(new Map<File, string>())
+  const onScreen = useRef(true)
 
   useEffect(() => {
     const made = urls.current
-    return () => made.forEach((u) => URL.revokeObjectURL(u))
+    onScreen.current = true
+    return () => {
+      onScreen.current = false
+      made.forEach((u) => URL.revokeObjectURL(u))
+    }
   }, [])
   const urlFor = (f: File) => {
     let u = urls.current.get(f)
@@ -105,7 +110,9 @@ function GripeForm({ onClose }: { onClose: () => void }) {
       const r = await fetch(`${getApiBase()}/gripe`, { method: 'POST', body: form })
       const d = await r.json().catch(() => ({}))
       if (!r.ok) setResult({ kind: 'error', text: d.detail ?? `HTTP ${r.status}` })
-      else setResult({ kind: d.sent ? 'sent' : 'saved' })
+      else if (!d.sent) setResult({ kind: 'saved' })
+      // Closed by hand while sending: a form opened since then is a new draft, so leave it.
+      else if (onScreen.current) onClose()
       look()
     } catch {
       setResult({ kind: 'error', text: 'Could not reach Lumbergh.' })
@@ -145,9 +152,8 @@ function GripeForm({ onClose }: { onClose: () => void }) {
     >
       {done ? (
         <p className="text-sm text-text-primary" data-testid="gripe-result">
-          {result.kind === 'sent'
-            ? 'Sent. It will turn into a ticket on the desktop.'
-            : 'Waiting to send: it did not get through to the desktop yet. It is kept here and tried again every 15 minutes.'}
+          Waiting to send: it did not get through to the desktop yet. It is kept here and tried
+          again every 15 minutes.
         </p>
       ) : (
         <div

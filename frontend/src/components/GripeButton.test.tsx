@@ -2,7 +2,7 @@
  * @vitest-environment jsdom
  */
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import Button from './GripeButton'
 import { GripesProvider } from '../hooks/useGripes'
@@ -54,18 +54,36 @@ describe('GripeButton', () => {
     expect(container.innerHTML).toBe('')
   })
 
-  it('sends the note, the page and the pictures, then says it was sent', async () => {
+  it('sends the note, the page and the pictures, then closes', async () => {
     const posts = stub(true)
     render(<GripeButton />)
     fireEvent.click(await screen.findByTestId('gripe-btn'))
     fireEvent.change(screen.getByTestId('gripe-note'), { target: { value: 'tabs too dark' } })
     fireEvent.change(screen.getByTestId('gripe-picker'), { target: { files: [png()] } })
     fireEvent.click(screen.getByTestId('gripe-send'))
-    expect((await screen.findByTestId('gripe-result')).textContent).toMatch(/^Sent/)
+    await waitFor(() => expect(screen.queryByTestId('gripe-note')).toBeNull())
+    expect(screen.queryByTestId('gripe-result')).toBeNull()
     const form = posts[0]
     expect(form.get('note')).toBe('tabs too dark')
     expect(form.get('page')).toBe('/')
     expect(form.getAll('images')).toHaveLength(1)
+  })
+
+  it('leaves a new draft open when one closed mid-send gets through', async () => {
+    stub(true)
+    render(<GripeButton />)
+    fireEvent.click(await screen.findByTestId('gripe-btn'))
+    fireEvent.change(screen.getByTestId('gripe-note'), { target: { value: 'first' } })
+    let answer = (_: object) => {}
+    vi.mocked(fetch).mockImplementationOnce(
+      () => new Promise((resolve) => (answer = resolve as typeof answer))
+    )
+    fireEvent.click(screen.getByTestId('gripe-send'))
+    fireEvent.click(screen.getByText('✕'))
+    fireEvent.click(screen.getByTestId('gripe-btn'))
+    fireEvent.change(screen.getByTestId('gripe-note'), { target: { value: 'second' } })
+    await act(async () => answer({ ok: true, status: 200, json: async () => ({ sent: true }) }))
+    expect((screen.getByTestId('gripe-note') as HTMLTextAreaElement).value).toBe('second')
   })
 
   it('says when it was saved to send later, and shows a refusal as an alert', async () => {
