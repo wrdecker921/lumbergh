@@ -149,7 +149,7 @@ export default function SessionDetail() {
   // "Waiting on you" from the PRs tab, for its label (known once the tab has loaded).
   const [prsWaiting, setPrsWaiting] = useState(0)
   // One look when the session opens, so the label shows before the tab is visited
-  // (the backend caches gh's answer for a minute).
+  // (the backend keeps gh's answer for an hour).
   useEffect(() => {
     if (!name) return
     setPrsWaiting(0)
@@ -663,7 +663,12 @@ export default function SessionDetail() {
         <FileBrowser sessionName={name} onFocusTerminal={handleFocusTerminal} />
       )}
       {mobileTab === 'prs' && name && (
-        <PrsTab sessionName={name} onWaiting={setPrsWaiting} onOpenSession={handleOpenSession} />
+        <PrsTab
+          key={name}
+          sessionName={name}
+          onWaiting={setPrsWaiting}
+          onOpenSession={handleOpenSession}
+        />
       )}
       {mobileTab === 'todos' && name && (
         <VerticalResizablePanes
@@ -851,6 +856,7 @@ export default function SessionDetail() {
           )}
           {rightPanel === 'prs' && name && (
             <PrsTab
+              key={name}
               sessionName={name}
               onWaiting={setPrsWaiting}
               onOpenSession={handleOpenSession}

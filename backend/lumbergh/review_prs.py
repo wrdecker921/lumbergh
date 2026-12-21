@@ -35,6 +35,8 @@ logger = logging.getLogger(__name__)
 
 GH_TIMEOUT = 15
 CACHE_SECONDS = 60
+# The PRs tab's list is kept longer: it says how old it is and has a refresh button.
+INBOX_CACHE_SECONDS = 3600
 MAX_AGE_SECONDS = 24 * 3600
 FIELDS = "number,title,author,createdAt,updatedAt,isDraft,headRefName,baseRefName,body,url"
 _cache: dict[str, tuple[float, dict]] = {}
@@ -178,13 +180,23 @@ def _empty(reason: str) -> dict:
     return {"available": False, "groups": [], "needs": 0, "drafts_hidden": 0, "reason": reason}
 
 
-def inbox(workdir: str, refresh: bool = False) -> dict:
+def _keeps(box: dict) -> bool:
+    """A list worth keeping for an hour: gh gave one, and said who you are. Without that
+    nothing is yours or asked of you, and it is asked again after a minute."""
+    return bool(box["available"] and box.get("login"))
+
+
+def inbox(workdir: str, refresh: bool = False, any_age: bool = False) -> dict:
     """The PRs tab: the repo's open PRs (and ones merged in the last hours) sorted by what
     each needs from you (lumbergh.pr_triage). One ``gh api graphql`` call per refresh,
-    plus the login and teams, asked once. ``refresh`` skips the cache."""
+    plus the login and teams, asked once. ``refresh`` skips the cache; ``any_age`` takes a
+    list from it however old, for a page that shows its age and asks again by itself."""
     hit = _cache.get(workdir)
-    if hit and not refresh and time.monotonic() - hit[0] < CACHE_SECONDS:
-        return hit[1]
+    if hit and not refresh:
+        good = _keeps(hit[1])
+        keep = INBOX_CACHE_SECONDS if good else CACHE_SECONDS
+        if (any_age and good) or time.monotonic() - hit[0] < keep:
+            return hit[1]
     try:
         _git(workdir, "rev-parse", "--git-dir", timeout=10)
     except review.ReviewError:
@@ -215,6 +227,7 @@ def inbox(workdir: str, refresh: bool = False) -> dict:
     else:
         open_prs = [p for p in (repo.get("open") or {}).get("nodes") or [] if isinstance(p, dict)]
         merged = [p for p in (repo.get("merged") or {}).get("nodes") or [] if isinstance(p, dict)]
+        login = _login(workdir) or ""
         try:
             branch = _git(workdir, "branch", "--show-current", timeout=10) or None
         except review.ReviewError:
@@ -224,14 +237,18 @@ def inbox(workdir: str, refresh: bool = False) -> dict:
             **pr_triage.triage(
                 open_prs,
                 merged,
-                _login(workdir) or "",
+                login,
                 _my_teams(workdir),
                 pr_triage.now_utc(),
                 branch,
             ),
             "reason": None if open_prs or merged else "No open pull requests.",
+            "fetched_at": pr_triage.now_utc().isoformat(),
+            "login": login,
         }
-    _cache[workdir] = (time.monotonic(), result)
+    # gh failing once does not cost the list there was.
+    if _keeps(result) or not (hit and _keeps(hit[1])):
+        _cache[workdir] = (time.monotonic(), result)
     return result
 
 
@@ -444,12 +461,14 @@ def with_reviews(box: dict) -> dict:
         if not mine:
             return p
         job = _last_review(mine)
+        # The list may be older than the review, and then it knows less than the review did.
+        newer = (box.get("fetched_at") or "") > job.started_at
         return {
             **p,
             "reviewed": {
                 "at": job.finished_at,
                 **review.outcome(job),
-                "moved": moved(job.head, p.get("commit")),
+                "moved": moved(job.head, p.get("commit")) if newer else None,
             },
         }
 

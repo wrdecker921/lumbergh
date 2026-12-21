@@ -404,9 +404,9 @@ def stop_folder_loop(body: FolderBody):
 
 
 @router.get("/sessions/{name}/prs")
-def pull_requests(name: str, refresh: bool = False):
+def pull_requests(name: str, refresh: bool = False, any_age: bool = False):
     return review_prs.with_reviews(
-        review_prs.inbox(str(get_session_workdir(name)), refresh=refresh)
+        review_prs.inbox(str(get_session_workdir(name)), refresh=refresh, any_age=any_age)
     )
 
 

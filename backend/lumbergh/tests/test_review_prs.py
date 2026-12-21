@@ -307,6 +307,44 @@ def test_the_inbox_is_one_graphql_call_per_refresh(client, gh):
     assert not [a for a in gh if a[:2] == ["pr", "list"]]
 
 
+def test_the_list_is_kept_for_an_hour_and_says_when_it_was_fetched(client, gh, monkeypatch):
+    def asked():
+        return sum(1 for a in gh if a[:2] == ["api", "graphql"])
+
+    now = [1000.0]
+    monkeypatch.setattr(review_prs.time, "monotonic", lambda: now[0])
+    first = client.get("/api/sessions/s/prs").json()
+    assert first["fetched_at"] == "2026-12-09T14:00:00+00:00"
+    now[0] += 3500
+    client.get("/api/sessions/s/prs")
+    assert asked() == 1
+    client.get("/api/sessions/s/prs?refresh=1")
+    assert asked() == 2
+    now[0] += 3700
+    client.get("/api/sessions/s/prs?any_age=1")  # the tab: shown at once, with its age
+    assert asked() == 2
+    client.get("/api/sessions/s/prs")
+    assert asked() == 3
+
+
+def test_a_list_without_knowing_who_you_are_is_not_kept(client, gh, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(review_prs.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(review_prs, "_login", lambda _w: None)
+    assert client.get("/api/sessions/s/prs").json()["needs"] == 0
+    monkeypatch.setattr(review_prs, "_login", lambda _w: "me")
+    now[0] += 61
+    assert client.get("/api/sessions/s/prs?any_age=1").json()["needs"] == 1
+    assert sum(1 for a in gh if a[:2] == ["api", "graphql"]) == 2
+
+
+def test_gh_failing_once_does_not_cost_the_list(client, gh, monkeypatch):  # noqa: ARG001
+    kept = client.get("/api/sessions/s/prs").json()
+    monkeypatch.setattr(review_prs, "_gh_json", lambda _w, _a, **_k: None)
+    assert client.get("/api/sessions/s/prs?refresh=1").json()["available"] is False
+    assert client.get("/api/sessions/s/prs?any_age=1").json() == kept
+
+
 def test_without_gh_there_is_no_inbox(client, monkeypatch):
     monkeypatch.setattr(review_prs, "_gh_json", lambda _w, _a, **_k: None)
     prs = client.get("/api/sessions/s/prs").json()
@@ -1349,12 +1387,21 @@ def test_dismissing_a_full_review_does_not_change_what_it_said(client, gh, monke
     assert (got["second"], got["verdict"]) == (True, "approve")
     # Reading it needs no GitHub, also when the list is old, and a damaged file breaks nothing.
     calls = len(gh)
-    monkeypatch.setattr(review_prs, "CACHE_SECONDS", -1)
+    monkeypatch.setattr(review_prs, "INBOX_CACHE_SECONDS", -1)
     assert "Approve." in client.get(f"/api/sessions/s/prs/{number}/reviewed").json()["answer"]
     assert len(gh) == calls
     job = review.get(f"folder-{number}-{at}-answered")
     Path(job.response_path).write_bytes(b"Approve. \xff\xfe")
     assert _reviewed(client)[number]["verdict"] == "approve"
+
+
+def test_a_review_newer_than_the_list_is_not_called_outdated(client, gh, monkeypatch, tmp_path):  # noqa: ARG001
+    """The PR moved after the list was fetched, and the review read the newer commit."""
+    monkeypatch.setitem(OPEN[0], "headRefOid", "a" * 40)
+    number = OPEN[0]["number"]
+    client.get("/api/sessions/s/prs")  # fetched at 14:00
+    _saved(tmp_path, number, "2026-12-09T14:05:00+00:00", head="b" * 40)
+    assert _reviewed(client)[number]["moved"] is None
 
 
 def test_new_commits_since_and_a_first_pass_alone(client, gh, monkeypatch, tmp_path):  # noqa: ARG001

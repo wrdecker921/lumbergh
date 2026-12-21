@@ -53,6 +53,8 @@ export interface PrInbox {
   drafts_hidden: number
   /** Why the list is empty: gh's own words, or "No open pull requests." */
   reason?: string | null
+  /** When GitHub was asked. */
+  fetched_at?: string
 }
 
 function age(iso: string | null): string {
@@ -69,9 +71,10 @@ const JOB_WORDS: Record<string, string> = {
   error: 'review failed',
 }
 
+/** `refresh` asks GitHub; else the list there is, however old: the tab shows its age. */
 async function fetchInbox(session: string, refresh = false): Promise<PrInbox> {
   const d = (await getJson(
-    `${getApiBase()}/sessions/${enc(session)}/prs${refresh ? '?refresh=1' : ''}`
+    `${getApiBase()}/sessions/${enc(session)}/prs?${refresh ? 'refresh=1' : 'any_age=1'}`
   )) as unknown as PrInbox & { detail?: string }
   return d && Array.isArray(d.groups)
     ? d
@@ -329,6 +332,97 @@ function PrList({
   )
 }
 
+const HOUR = 3_600_000
+const AGAIN = 10 * 60_000 // after a refresh by itself that did not work
+
+/** "updated 12m ago", from when GitHub was asked. */
+function sinceWords(iso: string | undefined, now: number): string {
+  if (!iso) return ''
+  const min = Math.max(0, Math.floor((now - Date.parse(iso)) / 60_000))
+  if (min < 1) return 'updated just now'
+  if (min < 60) return `updated ${min}m ago`
+  return min < 1440
+    ? `updated ${Math.floor(min / 60)}h ago`
+    : `updated ${Math.floor(min / 1440)}d ago`
+}
+
+/** Keeps the list fresh without making anyone wait for it: asks GitHub when the button is
+ * pressed, and by itself once the list is an hour old and the page is in view. */
+function useRefresh(
+  session: string,
+  inbox: PrInbox | null,
+  apply: (box: PrInbox) => void,
+  setProblem: (why: string | null) => void
+) {
+  const [refreshing, setRefreshing] = useState(false)
+  const [now, setNow] = useState(() => Date.now())
+  const tried = useRef(0)
+  const gone = useRef(false)
+  useEffect(() => {
+    gone.current = false
+    return () => {
+      gone.current = true
+    }
+  }, [])
+  const at = inbox?.available ? inbox.fetched_at : undefined
+
+  const refreshList = useCallback(async () => {
+    tried.current = Date.now()
+    setRefreshing(true)
+    const box = await fetchInbox(session, true)
+    if (gone.current) return // the page shows another session by now, and its count
+    setRefreshing(false)
+    setNow(Date.now())
+    // Offline, say: the list there was is worth more than none.
+    if (!box.available && at) setProblem(`Could not refresh: ${box.reason ?? 'gh gave no answer'}`)
+    else {
+      setProblem(null)
+      apply(box)
+    }
+  }, [session, apply, setProblem, at])
+
+  useEffect(() => {
+    if (!at) return
+    const look = () => {
+      const t = Date.now()
+      setNow(t)
+      if (!document.hidden && t - Date.parse(at) >= HOUR && t - tried.current >= AGAIN)
+        void refreshList()
+    }
+    look()
+    const timer = setInterval(look, 60_000)
+    return () => clearInterval(timer)
+  }, [at, refreshList])
+
+  return { refreshing, refreshList: () => void refreshList(), since: sinceWords(at, now) }
+}
+
+function RefreshButton({
+  since,
+  refreshing,
+  onClick,
+}: {
+  since: string
+  refreshing: boolean
+  onClick: () => void
+}) {
+  return (
+    <span className="ml-auto flex items-center gap-1.5 whitespace-nowrap text-xs text-text-tertiary">
+      {since && <span data-testid="prs-since">{since}</span>}
+      <button
+        onClick={onClick}
+        disabled={refreshing}
+        className="p-1 rounded text-text-tertiary hover:text-text-primary hover:bg-control-bg-hover"
+        title="Refresh from GitHub"
+        aria-label="Refresh pull requests"
+        data-testid="prs-refresh"
+      >
+        <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />
+      </button>
+    </span>
+  )
+}
+
 /** The session's repo's pull requests, grouped by what each needs from you (Needs you first). Review starts the same
  * first-pass review as before (a throwaway copy, read-only on GitHub); its result opens
  * from the button at the top, and goes back to this session for its opinion. */
@@ -358,7 +452,7 @@ export default function PrsTab({
     },
     [onWaiting]
   )
-  const refreshList = () => void fetchInbox(sessionName, true).then(apply)
+  const { refreshing, refreshList, since } = useRefresh(sessionName, inbox, apply, setProblem)
   const loadJob = () => fetchJob(sessionName).then(setJob)
 
   useEffect(() => track('pr.list'), [])
@@ -372,13 +466,17 @@ export default function PrsTab({
     }
   }, [sessionName, apply])
 
-  // A PR that leaves the queue gets its "reviewed" label: read the list again (kept a minute by
-  // the server, so this asks GitHub nothing new).
+  // A PR that leaves the queue gets its "reviewed" label: read the list again (kept by the
+  // server, so this asks GitHub nothing).
   const queued = queue.items.size
   const before = useRef(0)
   useEffect(() => {
-    if (queued < before.current) void fetchInbox(sessionName).then(apply)
+    let gone = false
+    if (queued < before.current) void fetchInbox(sessionName).then((box) => !gone && apply(box))
     before.current = queued
+    return () => {
+      gone = true
+    }
   }, [queued, sessionName, apply])
 
   const review = async (p: PrRow) => {
@@ -428,15 +526,7 @@ export default function PrsTab({
             Queue {ticked.length}
           </button>
         )}
-        <button
-          onClick={refreshList}
-          className="ml-auto p-1 rounded text-text-tertiary hover:text-text-primary hover:bg-control-bg-hover"
-          title="Refresh from GitHub"
-          aria-label="Refresh pull requests"
-          data-testid="prs-refresh"
-        >
-          <RefreshCw size={14} />
-        </button>
+        <RefreshButton since={since} refreshing={refreshing} onClick={refreshList} />
       </div>
       {(problem ?? queue.problem) && (
         <p className="px-3 py-2 text-xs text-danger">{problem ?? queue.problem}</p>

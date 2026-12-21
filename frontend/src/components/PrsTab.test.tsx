@@ -188,6 +188,51 @@ describe('The PRs tab', () => {
     await waitFor(() => expect(calls.some((c) => c.url.endsWith('/prs?refresh=1'))).toBe(true))
   })
 
+  const ago = (min: number) => new Date(Date.now() - min * 60_000 - 500).toISOString()
+
+  it('says how old the list is, and asks GitHub by itself only after an hour', async () => {
+    const calls = stub({ ...INBOX, fetched_at: ago(12) })
+    render(<PrsTab sessionName="demo" />)
+    expect((await screen.findByTestId('prs-since')).textContent).toBe('updated 12m ago')
+    expect(calls.some((c) => c.url.includes('refresh=1'))).toBe(false)
+    cleanup()
+    const later = stub({ ...INBOX, fetched_at: ago(61) })
+    render(<PrsTab sessionName="demo" />)
+    // Shown at once, and refreshed meanwhile: nobody waits for it.
+    expect((await screen.findByTestId('prs-since')).textContent).toBe('updated 1h ago')
+    await waitFor(() => expect(later.filter((c) => c.url.includes('refresh=1'))).toHaveLength(1))
+  })
+
+  it('a refresh that ends after leaving the tab says nothing to the next session', async () => {
+    stub({ ...INBOX, fetched_at: ago(5) })
+    const waiting = vi.fn()
+    const { unmount } = render(<PrsTab sessionName="demo" onWaiting={waiting} />)
+    await screen.findByTestId('pr-row-7')
+    let answer = () => {}
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        await new Promise<void>((r) => (answer = r))
+        return { ok: true, json: async () => ({ ...INBOX, needs: 9 }) }
+      })
+    )
+    fireEvent.click(screen.getByTestId('prs-refresh'))
+    unmount()
+    answer()
+    await new Promise((r) => setTimeout(r, 30))
+    expect(waiting).not.toHaveBeenCalledWith(9)
+  })
+
+  it('keeps the list when a refresh does not work, and says so', async () => {
+    stub({ ...INBOX, fetched_at: ago(5) })
+    render(<PrsTab sessionName="demo" />)
+    await screen.findByTestId('pr-row-7')
+    stub({ ...box({}), available: false, reason: 'no internet' })
+    fireEvent.click(screen.getByTestId('prs-refresh'))
+    expect(await screen.findByText('Could not refresh: no internet')).toBeTruthy()
+    expect(screen.getByTestId('pr-row-7')).toBeTruthy()
+  })
+
   it('is quiet when there is nothing or gh cannot list', async () => {
     stub({ ...box({}), available: false, reason: 'gh is not installed' })
     render(<PrsTab sessionName="demo" />)
