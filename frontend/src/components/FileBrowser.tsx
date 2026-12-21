@@ -507,9 +507,24 @@ function CopyFileButton({ content }: { content: string }) {
 interface Props {
   sessionName?: string
   onFocusTerminal?: () => void
+  /** A file to open now, e.g. a path clicked in the terminal; `n` makes each click count.
+   * Only for the session it names, and only once: `onOpened` is told when it is done. */
+  openRequest?: OpenRequest | null
+  onOpened?: () => void
 }
 
-export default function FileBrowser({ sessionName, onFocusTerminal }: Props) {
+export interface OpenRequest {
+  session: string
+  path: string
+  n: number
+}
+
+export default function FileBrowser({
+  sessionName,
+  onFocusTerminal,
+  openRequest,
+  onOpened,
+}: Props) {
   const { theme } = useTheme()
   const isDesktop = useIsDesktop()
   const [files, setFiles] = useState<FileEntry[]>([])
@@ -800,6 +815,25 @@ export default function FileBrowser({ sessionName, onFocusTerminal }: Props) {
       setLoadingFile(false)
     }
   }
+  const fetchFileContentRef = useRef(fetchFileContent)
+  fetchFileContentRef.current = fetchFileContent
+
+  // A path clicked in the terminal: show it as if picked in the tree. One that is gone by now
+  // says so in the preview, like any file that fails to load.
+  const handled = useRef(0)
+  const onOpenedRef = useRef(onOpened)
+  onOpenedRef.current = onOpened
+  useEffect(() => {
+    if (!openRequest || openRequest.n === handled.current) return
+    if (openRequest.session !== sessionName) return
+    // Wait for the tree, as a restore does: its sizes keep a huge file from loading unasked.
+    if (files.length === 0 && loading) return
+    handled.current = openRequest.n
+    onOpenedRef.current?.()
+    pendingRestoreRef.current = null
+    setExpandedDirs((old) => new Set([...old, ...ancestorDirs(openRequest.path)]))
+    void fetchFileContentRef.current(openRequest.path)
+  }, [openRequest, sessionName, files, loading])
 
   // Runs after the reset effect above (declaration order), once fetchFileContent
   // exists, and only does anything when a restore is pending.

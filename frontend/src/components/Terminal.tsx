@@ -11,6 +11,7 @@ import { createWheelPager } from '../utils/wheelScroll'
 import { reflowCopy } from '../utils/reflowCopy'
 import { exitsScrollMode, isPasteChord, isSessionCycleChord } from '../utils/terminalChords'
 import { getApiBase } from '../config'
+import { fileLinks } from '../utils/fileLinks'
 import { useTheme } from '../hooks/useTheme'
 import TerminalHeader from './TerminalHeader'
 import ConversationView from './conversation/ConversationView'
@@ -65,6 +66,8 @@ interface TerminalProps {
   onToggleView?: () => void
   scale?: number
   onScaleChange?: (scale: number) => void
+  /** Open a file of the session's folder in the Files tab; paths in the output become links. */
+  onOpenFile?: (path: string, line?: number) => void
 }
 
 // eslint-disable-next-line complexity
@@ -88,7 +91,14 @@ export default memo(function Terminal({
   onToggleView = () => {},
   scale = 1,
   onScaleChange = () => {},
+  onOpenFile,
 }: TerminalProps) {
+  const openFileRef = useRef(onOpenFile)
+  openFileRef.current = onOpenFile
+  const sessionNameRef = useRef(sessionName)
+  sessionNameRef.current = sessionName
+  // The pointer is on one of Lumbergh's file links: a click there is Lumbergh's alone.
+  const onFileLinkRef = useRef(false)
   const { theme } = useTheme()
   const containerRef = useRef<HTMLDivElement>(null)
   const termRef = useRef<XTerm | null>(null)
@@ -538,6 +548,14 @@ export default memo(function Terminal({
 
     term.loadAddon(fitAddon)
     term.loadAddon(webLinksAddon)
+    term.registerLinkProvider(
+      fileLinks(
+        term,
+        () => sessionNameRef.current,
+        () => openFileRef.current,
+        (over) => (onFileLinkRef.current = over)
+      )
+    )
     term.loadAddon(unicode11Addon)
     // Switch xterm's character-width tables from the default Unicode v6 to v11
     // so it agrees with tmux (and any modern terminal) about how wide emoji,
@@ -771,6 +789,13 @@ export default memo(function Terminal({
             isClick = false
             beginFreeze()
           }
+        } else if (isUp(e.type) && isClick && onFileLinkRef.current) {
+          // A click on a file path Lumbergh linked opens it in the Files tab, and nothing
+          // else: not replayed, so the program in the terminal (Claude opening the file in
+          // its own view) never sees the press or the release.
+          isClick = false
+          fakeShift(e)
+          return
         } else if (isUp(e.type) && isClick) {
           // Plain click (no drag): replay it unmodified so tmux sees it (e.g.
           // tab switching). No freeze was started, so there is nothing to thaw.
@@ -945,6 +970,9 @@ export default memo(function Terminal({
         window.removeEventListener('mouseup', onWindowPointerUp)
       }
       term.dispose()
+      // xterm never says "leave" on dispose: a pointer resting on a link must not
+      // make the next session's terminal keep its clicks.
+      onFileLinkRef.current = false
       termRef.current = null
       fitAddonRef.current = null
     }

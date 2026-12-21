@@ -16,7 +16,7 @@ import {
 import type { LucideIcon } from 'lucide-react'
 import { getApiBase } from '../config'
 import Terminal from '../components/Terminal'
-import FileBrowser from '../components/FileBrowser'
+import FileBrowser, { type OpenRequest } from '../components/FileBrowser'
 import ResizablePanes from '../components/ResizablePanes'
 import VerticalResizablePanes from '../components/VerticalResizablePanes'
 import TodoList from '../components/TodoList'
@@ -286,6 +286,26 @@ export default function SessionDetail() {
       collapse,
       terminalMaximized,
     })
+
+  // A file path clicked in the terminal: the Files tab shows that file. Only offered while
+  // the Files tab is on (hidden, nothing in the terminal is a link).
+  // Tied to the session it came from, and dropped once the Files tab has opened it, so
+  // another session or a later return to Files never opens it again.
+  const [openRequest, setOpenRequest] = useState<OpenRequest | null>(null)
+  const openCount = useRef(0)
+  const handleOpened = useCallback(() => setOpenRequest(null), [])
+  const filesShown = effectiveTabVisibility.files !== false
+  const handleOpenFile = useCallback(
+    (path: string) => {
+      if (!name) return
+      setOpenRequest({ session: name, path, n: ++openCount.current })
+      if (!isDesktop) return setMobileTab('files')
+      setRightPanel('files')
+      if (terminalMaximized) setFocus('none') // the terminal filled the screen: show both
+      setFullPane('panel')
+    },
+    [name, isDesktop, terminalMaximized, setFocus]
+  )
 
   const handleTogglePanel = useCallback(() => {
     setFullPane('panel')
@@ -620,6 +640,7 @@ export default function SessionDetail() {
           onToggleView={toggleView}
           scale={scale}
           onScaleChange={setScale}
+          onOpenFile={filesShown ? handleOpenFile : undefined}
         />
       ) : (
         <div className="flex items-center justify-center h-full text-text-muted">
@@ -660,7 +681,12 @@ export default function SessionDetail() {
         />
       )}
       {mobileTab === 'files' && (
-        <FileBrowser sessionName={name} onFocusTerminal={handleFocusTerminal} />
+        <FileBrowser
+          sessionName={name}
+          onFocusTerminal={handleFocusTerminal}
+          openRequest={openRequest}
+          onOpened={handleOpened}
+        />
       )}
       {mobileTab === 'prs' && name && (
         <PrsTab
@@ -852,7 +878,12 @@ export default function SessionDetail() {
             />
           )}
           {rightPanel === 'files' && (
-            <FileBrowser sessionName={name} onFocusTerminal={handleFocusTerminal} />
+            <FileBrowser
+              sessionName={name}
+              onFocusTerminal={handleFocusTerminal}
+              openRequest={openRequest}
+              onOpened={handleOpened}
+            />
           )}
           {rightPanel === 'prs' && name && (
             <PrsTab

@@ -2497,7 +2497,29 @@ async def copy_global_prompt_to_session(name: str, template_id: str):
 
 
 _files_cache: dict[str, tuple[float, list, str]] = {}  # name -> (timestamp, files, root)
+
+
+def _spellings(workdir: Path) -> list[str]:
+    """The folder as recorded and as it really is (a symlinked /home, say): a path a program
+    prints may use either. Plus where ~ points, for paths written that way."""
+    roots = [str(workdir)]
+    try:
+        real = str(workdir.resolve())
+    except OSError:
+        real = roots[0]
+    return roots if real == roots[0] else [*roots, real]
+
+
 _FILES_CACHE_TTL = 10.0  # seconds
+
+
+def _files_answer(files: list, root: str) -> dict:
+    return {
+        "files": files,
+        "root": root,
+        "roots": _spellings(Path(root)),
+        "homes": _spellings(Path.home()),
+    }
 
 
 @router.get("/{name}/files")
@@ -2509,14 +2531,14 @@ async def session_list_files(name: str):
     now = time.monotonic()
     cached = _files_cache.get(name)
     if cached and (now - cached[0]) < _FILES_CACHE_TTL:
-        return {"files": cached[1], "root": cached[2]}
+        return _files_answer(cached[1], cached[2])
 
     workdir = get_session_workdir(name)
 
     try:
         files = await asyncio.to_thread(list_project_files, workdir, IGNORE_DIRS)
         _files_cache[name] = (now, files, str(workdir))
-        return {"files": files, "root": str(workdir)}
+        return _files_answer(files, str(workdir))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
