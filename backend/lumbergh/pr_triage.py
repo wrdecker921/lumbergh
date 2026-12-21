@@ -7,12 +7,16 @@ Groups, top to bottom; a PR appears once, in the first group it qualifies for:
 
 0. stale   - open STALE_DAYS+ since it was opened (drafts exempt), oldest first, tagged
              with what it really is: your move (requested / mentioned / back to you) or
-             not (you approved / waiting on author / approved / no review yet).
+             not (you approved / waiting on author / approved / no review yet; for your
+             own, what the others said).
 1. needs   - your move: back to you after your review, an unanswered @mention, or a
              review asked of you or your team. Drafts only when they are your move.
+   mine    - you opened it and it is not approved yet, tagged with what the others said.
+             You can't review your own PR, so a request of your team, your replies and your
+             new commits don't make it your move; an @mention does.
 2. author  - you reviewed and nothing has happened since: the author (after your comments)
              or other reviewers (after your approval) are next.
-3. approved - approved by GitHub's review rules, not merged yet.
+3. approved - approved by GitHub's review rules, not merged yet; your own say "yours".
 4. merged  - everything merged in the last MERGED_HOURS; the ones you were involved in
              are tagged "you" and listed first.
 5. other   - everything else open that is not a draft (drafts are counted, not listed).
@@ -63,6 +67,7 @@ QUERY = (
 GROUPS = [
     ("stale", f"Stale ({STALE_DAYS}d+)"),
     ("needs", "Needs you"),
+    ("mine", "Yours, awaiting review"),
     ("author", "Waiting on others"),
     ("approved", "Approved, not merged"),
     ("other", "Other open"),
@@ -71,6 +76,8 @@ GROUPS = [
 ]
 # Inside "Needs you": what pinned it there, most urgent first.
 _NEEDS_ORDER = ["back to you", "mentioned", "requested"]
+
+_VERDICTS = ("APPROVED", "CHANGES_REQUESTED")
 
 _CI = {
     "SUCCESS": "passing",
@@ -262,6 +269,29 @@ def _involved(pr: dict, me: str, teams: set[str]) -> bool:
     return any(pattern.search(text) for _, _, text in _texts(pr))
 
 
+def _is_mine(pr: dict, me: str) -> bool:
+    return bool(me) and _login(pr) == me
+
+
+def _said(pr: dict, me: str) -> str:
+    """What the others have said on a PR of yours: each reviewer's latest word counts."""
+    latest: dict[str, str] = {}
+    for r in sorted(_nodes(pr, "reviews"), key=lambda r: r.get("submittedAt") or ""):
+        who, state = _login(r), str(r.get("state") or "")
+        # A comment after a verdict does not take the verdict back.
+        if who == me or (state == "COMMENTED" and latest.get(who) in _VERDICTS):
+            continue
+        latest[who] = state
+    states = list(latest.values())
+    if "CHANGES_REQUESTED" in states or pr.get("reviewDecision") == "CHANGES_REQUESTED":
+        return "changes requested"
+    if pr.get("reviewDecision") == "APPROVED":
+        return "approved"
+    if n := states.count("APPROVED"):  # not enough of them yet, or no rule that asks for any
+        return f"{n} approval{'s' if n > 1 else ''}"
+    return "commented" if "COMMENTED" in states else "no review yet"
+
+
 def _moves(pr: dict, me: str, teams: set[str], created: datetime) -> tuple[list, str, list]:
     """What makes this PR your move right now: (tags, detail, wait times).
 
@@ -273,6 +303,8 @@ def _moves(pr: dict, me: str, teams: set[str], created: datetime) -> tuple[list,
     """
     asked, asked_at = _requested(pr, me, teams)
     mention_at = _mentioned(pr, me, teams)
+    if _is_mine(pr, me):
+        return (["mentioned"], "", [mention_at]) if mention_at else ([], "", [])
     review = _my_review(pr, me)
     state = review.get("state") if review else None
     reviewed_at = (_t(review.get("submittedAt")) if review else None) or created
@@ -301,6 +333,8 @@ def _moves(pr: dict, me: str, teams: set[str], created: datetime) -> tuple[list,
 
 def _status(pr: dict, me: str) -> str:
     """Where a PR stands when it is not your move, in a word or two."""
+    if _is_mine(pr, me):
+        return _said(pr, me)
     review = _my_review(pr, me)
     state = review.get("state") if review else None
     if state == "APPROVED":
@@ -331,13 +365,16 @@ def _place(pr: dict, me: str, teams: set[str], now: datetime, branch: str | None
     if tags:
         row["tags"] = tags
         return "needs", (min(_NEEDS_ORDER.index(x) for x in tags), min(waits)), row
+    if row["mine"] and not row["approved"]:
+        row["tags"] = [_said(pr, me)]
+        return "mine", (created,), row
     review = _my_review(pr, me)
     if review and review.get("state") != "DISMISSED" and not row["approved"]:
         said = {"COMMENTED": "commented", "CHANGES_REQUESTED": "asked for changes"}
         row["tags"] = [f"you {said.get(review['state'], 'approved')}"]
         return "author", (created,), row
     if row["approved"]:
-        row["tags"] = ["approved"]
+        row["tags"] = ["approved", "yours"] if row["mine"] else ["approved"]
         return "approved", (created,), row
     return "other", (created,), row
 

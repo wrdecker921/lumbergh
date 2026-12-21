@@ -57,6 +57,7 @@ const box = (groups: Record<string, object[]>, extra: object = {}) => ({
   available: true,
   groups: [
     ['needs', 'Needs you'],
+    ['mine', 'Yours, awaiting review'],
     ['author', 'Waiting on others'],
     ['approved', 'Approved, not merged'],
     ['merged', 'Merged (last 12 hours)'],

@@ -40,7 +40,7 @@ export interface PrRow {
 }
 
 export interface PrGroup {
-  key: 'stale' | 'needs' | 'author' | 'approved' | 'merged' | 'other'
+  key: 'stale' | 'needs' | 'mine' | 'author' | 'approved' | 'merged' | 'other'
   title: string
   rows: PrRow[]
 }

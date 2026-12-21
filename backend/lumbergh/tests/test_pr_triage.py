@@ -315,3 +315,46 @@ def test_commented_then_silent_and_untouched_old_prs_are_stale_not_my_move():
 def test_a_recent_draft_that_asks_for_me_is_in_needs_you():
     res = run([pr(88, draft=True, requests=[USER_ME])])
     assert where(res, 88)[0] == "needs"
+
+
+def test_my_own_pr_waits_for_others_and_is_not_my_move():
+    res = run(
+        [
+            pr(200, author=ME, requests=[MY_TEAM], request_events=[(MY_TEAM, 1)]),
+            # I answered a thread on it (GitHub calls that a review of mine) and pushed.
+            pr(
+                201,
+                author=ME,
+                age_h=20,
+                reviews=[("sam", "COMMENTED", 9, ""), (ME, "COMMENTED", 8, "")],
+                threads=[(True, [("sam", 9), (ME, 8)])],
+                commits=[20, 2],
+            ),
+            pr(202, author=ME, age_h=10, reviews=[("sam", "CHANGES_REQUESTED", 5, "")]),
+            pr(203, author=ME, age_h=9, reviews=[("sam", "APPROVED", 5, "")]),
+            pr(204, author=ME, comments=[("sam", 1, f"@{ME} which one?")]),
+            pr(205, author=ME, decision="APPROVED", reviews=[("sam", "APPROVED", 1, "")]),
+            pr(206, author=ME, age_h=24 * 9, requests=[MY_TEAM]),
+            pr(207, author=ME, draft=True, requests=[MY_TEAM]),
+        ]
+    )
+    assert [(r["number"], r["tags"]) for r in group(res, "mine")] == [
+        (201, ["commented"]),
+        (202, ["changes requested"]),
+        (203, ["1 approval"]),
+        (200, ["no review yet"]),
+    ]
+    assert where(res, 204)[0] == "needs"  # somebody asked me something
+    assert where(res, 204)[1]["tags"] == ["mentioned"]
+    assert (where(res, 205)[0], where(res, 205)[1]["tags"]) == ("approved", ["approved", "yours"])
+    key, old = where(res, 206)
+    assert (key, old["tags"], old["move"]) == ("stale", ["no review yet"], False)
+    assert res["needs"] == 1
+    assert res["drafts_hidden"] == 1
+
+
+def test_a_later_comment_does_not_take_back_a_reviewers_verdict():
+    said = [("sam", "CHANGES_REQUESTED", 5, ""), ("sam", "COMMENTED", 4, "")]
+    assert where(run([pr(210, author=ME, reviews=said)]), 210)[1]["tags"] == ["changes requested"]
+    said.append(("sam", "APPROVED", 1, ""))
+    assert where(run([pr(210, author=ME, reviews=said)]), 210)[1]["tags"] == ["1 approval"]

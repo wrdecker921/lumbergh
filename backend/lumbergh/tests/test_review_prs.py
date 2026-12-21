@@ -291,10 +291,11 @@ def test_the_inbox_sorts_prs_by_what_they_need_from_me(client):
     assert _groups(prs) == {
         "stale": [],
         "needs": [(7, ["requested"])],
+        "mine": [(13, ["no review yet"])],
         "author": [(11, ["you commented"]), (12, ["you asked for changes"]), (9, ["you approved"])],
         "approved": [(10, ["approved"])],
         "merged": [],
-        "other": [(13, [])],
+        "other": [],
     }
     assert prs["needs"] == 1
     assert prs["drafts_hidden"] == 1  # 8, a draft nobody asked me about
