@@ -177,7 +177,7 @@ def _deliver_and_confirm(
     neither is a pane that merely changed, which was the bug: text typed into the
     input box and never submitted changes the pane, so spawn reported a worker whose
     brief was sitting there unsent and whose agent never ran. Success now means
-    positive evidence of a turn (see :func:`_started`). Failing that, the pending
+    positive evidence of a turn (see :func:`_confirm_started`). Failing that, the pending
     brief is nudged with an Enter before the whole text is retyped, because the
     manual recovery for this is a single keystroke, not a second copy of the brief.
     """
@@ -222,28 +222,51 @@ def _confirm_started(
     confirm_timeout: float,
     poll: float,
 ) -> bool:
+    """Whether the agent took the brief, watched for up to ``confirm_timeout``.
+
+    A context readout above zero settles it at once. The weaker signals must hold on two
+    looks in a row: a notice drawn just before a late paste looks like a start for one.
+    """
     deadline = clock() + confirm_timeout
     prev: str | None = None
+    looked_started = False
     while clock() < deadline:
         sleep(poll)
         content = capture(ref) or ""
-        if _started(content, ready_snapshot, prev):
+        if (context_used_k(content) or 0) > 0:
             return True
+        looks_started = _looks_started(content, ready_snapshot, prev)
+        if looks_started and looked_started:
+            return True
+        looked_started = looks_started
         prev = content
     return False
 
 
-def _started(content: str, ready_snapshot: str, prev: str | None) -> bool:
-    """Whether the pane shows an agent that took the brief, rather than one holding it.
+def _holds_unsent_text(content: str, ready_snapshot: str) -> bool:
+    """Whether the input box holds text that was not there when the agent was ready.
 
-    Any of three positive signals settles it: the context readout moved off zero, the
-    pane is animating (a working agent's spinner and timer never hold still), or the
-    input box is empty again, which only happens once the text in it was submitted.
+    Comparing with the snapshot keeps the agent's own placeholder from counting. A
+    dialog's selected option reads like a box too, but is not text waiting to be sent.
     """
-    used = context_used_k(content)
-    if used is not None and used > 0:
-        return True
-    if content == ready_snapshot:
+    before = _input_box_text(ready_snapshot)
+    now = _input_box_text(content)
+    return (
+        before is not None
+        and bool(now)
+        and now != before
+        and classify_overrides(content) != SessionState.BLOCKED
+    )
+
+
+def _looks_started(content: str, ready_snapshot: str, prev: str | None) -> bool:
+    """Whether one look at the pane suggests the agent took the brief.
+
+    Either the pane is animating (a working agent's spinner and timer never hold still)
+    or the input box is empty again. Neither counts while the box still holds the brief:
+    a notice can move the pane with the text sitting there unsent.
+    """
+    if content == ready_snapshot or _holds_unsent_text(content, ready_snapshot):
         return False
     if prev is not None and content != prev:
         return True

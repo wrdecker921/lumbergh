@@ -220,6 +220,60 @@ def test_a_real_pane_that_took_the_brief_is_delivered():
     assert fake.keys == []
 
 
+# A pane whose status line has no context readout, so only the weaker signals are left.
+def _bare_pane(typed: str = "", above: str = "") -> str:
+    rule = "─" * 60
+    return (
+        f"{above}\n{rule}\n❯ {typed}\n{rule}\n  ⏵⏵ auto mode on (shift+tab to cycle) · ← 3 agents\n"
+    )
+
+
+PASTE = "[Pasted text #1 +1 line]"
+NOTICE = "  Update installed · Restart to update"
+BARE_WORKING = [_bare_pane(above=f"✻ Working… ({s}s)") for s in (1, 2, 3)]
+
+
+def test_a_notice_appearing_over_a_waiting_paste_is_not_a_start():
+    # The pane moves, but the brief is still in the box: the Enter was swallowed.
+    ready = _bare_pane()
+    panes = [ready, ready, _bare_pane(PASTE), _bare_pane(PASTE, above=NOTICE)]
+    fake = Fake(panes, on_enter=BARE_WORKING)
+    result = fake.run(confirm_timeout=3.0, poll=0.5)
+    assert result.delivered is True
+    assert fake.keys == ["Enter"]
+    assert fake.sent == ["BRIEF"]
+
+
+def test_a_notice_appearing_just_before_the_paste_is_not_a_start():
+    # For one look the pane has changed and the box is empty, because the paste is late.
+    ready = _bare_pane()
+    panes = [ready, ready, _bare_pane(above=NOTICE), _bare_pane(PASTE, above=NOTICE)]
+    fake = Fake(panes, on_enter=BARE_WORKING)
+    result = fake.run(confirm_timeout=3.0, poll=0.5)
+    assert result.delivered is True
+    assert fake.keys == ["Enter"]
+    assert fake.sent == ["BRIEF"]
+
+
+def test_placeholder_text_in_the_box_is_not_a_waiting_brief():
+    hint = 'Try "fix lint errors"'
+    ready = _bare_pane(hint)
+    fake = Fake([ready, ready, *(_bare_pane(hint, above=f"✻ Working… ({s}s)") for s in range(4))])
+    result = fake.run(confirm_timeout=3.0, poll=0.5)
+    assert result.delivered is True
+    assert fake.keys == []
+
+
+def test_a_started_worker_that_hits_a_dialog_does_not_get_it_answered():
+    # The selected option reads like text in the input box; an Enter would approve it.
+    dialog = "Do you want to proceed?\n❯ 1. Yes\n  2. No\n"
+    ready = _bare_pane()
+    fake = Fake([ready, ready, BARE_WORKING[0], dialog])
+    result = fake.run(confirm_timeout=3.0, poll=0.5)
+    assert result.delivered is True
+    assert fake.keys == []
+
+
 def test_delivery_addresses_the_agent_window_not_the_selected_one():
     """A brief is typed with `send-keys`, and a bare session ref types into whichever
     window the user has selected — so a worker sharing a session with anything else
