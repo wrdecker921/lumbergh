@@ -26,6 +26,7 @@ works from this ticket.
 
 Aim for the smallest change that removes the annoyance. If the honest answer is a new
 feature or a redesign, size it L, write "needs a conversation", and stop there with no plan.
+Every L goes to Billy's Features list, fix or not.
 Keep the ticket to about one screen.
 
 ## Ticket format

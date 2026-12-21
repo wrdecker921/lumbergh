@@ -2245,6 +2245,19 @@ def test_undo_takes_the_first_out_and_the_choice_with_it(world):
     assert (world["dev"] / "backend" / "lumbergh" / "app.py").read_text() == "x = 1\n"
 
 
+@pytest.mark.parametrize("laptop", [False, True])
+def test_a_size_l_fix_is_a_feature_and_never_starts_by_itself(world, laptop):
+    starts(world)
+    ticket(world, A, size="L")
+    mark(world, A, size="L", good_to_go=False, reason="a redesign of the review paths")
+    if laptop:
+        _from_laptop(world, A)
+    land(world)
+    assert world["todos"].launched == []
+    assert record(world, A).get("feature") is True
+    assert "redesign" in why(world, A)
+
+
 def _from_laptop(world, gid):
     doc = world["inbox"] / "gripes" / gid / "gripe.json"
     doc.write_text(json.dumps({**json.loads(doc.read_text() or "{}"), "host": "laptop-wsl"}))

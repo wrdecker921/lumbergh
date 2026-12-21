@@ -1048,7 +1048,9 @@ def line_up(gid: str, st: dict, records: dict, open_work: dict[str, set[str]], g
         return 0
     mark = read_mark(gid)
     held = why_held(st, mark)
-    if mark and mark.get("kind") == "feature":
+    # Size L "needs a conversation": a feature as far as he is concerned, with Send to Linear,
+    # whether it adds something or redesigns what is there.
+    if mark and (mark.get("kind") == "feature" or st.get("size") == "L"):
         st["feature"] = True
     if not held and AUTO_OFF.exists():
         held = "starting by itself is switched off"
