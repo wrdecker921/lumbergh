@@ -40,7 +40,7 @@ Models are auto-discovered from your Ollama installation -- any model you've pul
 | Setting | Notes |
 |---------|-------|
 | API Key | Required |
-| Models | `claude-sonnet-4-20250514` (default). The model field is freeform — paste any current Anthropic model ID (e.g. Sonnet 4.6 / Opus 4.7) once Anthropic publishes it. |
+| Models | `claude-sonnet-5-6` (default), `claude-opus-5-6`, `claude-haiku-5-5`. Pick one in the dropdown. A retired ID the page once offered runs as its successor. |
 
 ### Google AI
 

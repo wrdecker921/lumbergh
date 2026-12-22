@@ -106,31 +106,77 @@ class OpenAIProvider(AIProvider):
             return False
 
 
-class AnthropicProvider(AIProvider):
-    """Anthropic Claude API provider."""
+ANTHROPIC_DEFAULT_MODEL = "claude-sonnet-5-6"
+# Models the settings page once offered that Anthropic has retired (a saved choice of one
+# would fail): each runs as its current successor.
+ANTHROPIC_RETIRED = {
+    "claude-sonnet-4-20250514": "claude-sonnet-5-6",
+    "claude-opus-4-20250514": "claude-opus-5-6",
+    "claude-3-5-sonnet-20241022": "claude-sonnet-5-6",
+    "claude-3-5-haiku-20241022": "claude-haiku-5-5",
+}
 
-    def __init__(self, api_key: str, model: str = "claude-sonnet-4-20250514"):
-        self.api_key = api_key
-        self.model = model
+
+def _api_error(response: httpx.Response) -> str:
+    """The API's own words for a failed request (its error type and message), short."""
+    try:
+        error = response.json().get("error") or {}
+        said = f"{error.get('type', 'error')}: {error.get('message', '')}".strip(": ")
+    except ValueError:
+        said = response.text
+    return said[:300] or "no details"
+
+
+class AnthropicProvider(AIProvider):
+    """Anthropic Claude API provider.
+
+    Current models think before answering: thinking counts toward max_tokens and a reply
+    can start with a thinking block (or a fallback block), so the text is read by block
+    type. These prompts are short summaries, names and commit messages, so effort is low.
+    A refused request is retried on another model by the server (default fallback)."""
+
+    def __init__(self, api_key: str, model: str = ANTHROPIC_DEFAULT_MODEL):
+        self.api_key = api_key.strip()  # a stray space would put the key in an error
+        self.model = ANTHROPIC_RETIRED.get(model, model)
         self.base_url = "https://api.anthropic.com/v1"
 
     async def complete(self, prompt: str) -> str:
-        async with httpx.AsyncClient(timeout=60.0) as client:
+        async with httpx.AsyncClient(timeout=120.0) as client:
             response = await client.post(
                 f"{self.base_url}/messages",
                 headers={
                     "x-api-key": self.api_key,
                     "anthropic-version": "2023-06-01",
+                    "anthropic-beta": "server-side-fallback-2026-07-01",
                     "Content-Type": "application/json",
                 },
                 json={
                     "model": self.model,
-                    "max_tokens": 1024,
+                    "max_tokens": 4096,
                     "messages": [{"role": "user", "content": prompt}],
+                    "output_config": {"effort": "low"},
+                    "fallbacks": "default",
                 },
             )
-            response.raise_for_status()
-            return response.json()["content"][0]["text"]
+            if response.is_error:
+                raise RuntimeError(f"Anthropic API {response.status_code}: {_api_error(response)}")
+            data = response.json()
+        stop = data.get("stop_reason")
+        if stop == "refusal":
+            category = (data.get("stop_details") or {}).get("category")
+            raise RuntimeError(
+                f"Claude declined this request (refusal{f': {category}' if category else ''})"
+            )
+        text = "".join(
+            block.get("text", "")
+            for block in data.get("content") or []
+            if block.get("type") == "text"
+        )
+        if stop == "max_tokens":
+            raise RuntimeError("Claude ran out of tokens before finishing its answer")
+        if not text.strip():
+            raise RuntimeError(f"Claude gave no answer (stop reason: {stop or 'unknown'})")
+        return text
 
     async def health_check(self) -> bool:
         # Anthropic doesn't have a simple health endpoint, so just check if key exists
@@ -343,7 +389,7 @@ def get_provider(ai_settings: dict, settings: dict | None = None) -> AIProvider:
     if provider_name == "anthropic":
         return AnthropicProvider(
             api_key=config.get("apiKey", ""),
-            model=config.get("model", "claude-sonnet-4-20250514"),
+            model=config.get("model") or ANTHROPIC_DEFAULT_MODEL,
         )
     if provider_name == "google":
         return GoogleAIProvider(

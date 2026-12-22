@@ -111,7 +111,7 @@ Data is stored across multiple files in `~/.config/lumbergh/`:
     "provider": "ollama",
     "providers": {
       "ollama": {"baseUrl": "http://localhost:11434", "model": "llama3"},
-      "anthropic": {"apiKey": "...", "model": "claude-sonnet-4-20250514"}
+      "anthropic": {"apiKey": "...", "model": "claude-sonnet-5-6"}
     }
   }
 }

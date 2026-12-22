@@ -74,7 +74,7 @@ def _get_defaults() -> dict:
                 },
                 "anthropic": {
                     "apiKey": "",
-                    "model": "claude-sonnet-4-20250514",
+                    "model": "claude-sonnet-5-6",
                 },
                 "google": {
                     "apiKey": "",
@@ -183,7 +183,14 @@ def get_settings() -> dict:
     _ensure_installation_id()
     all_settings = settings_table.all()
     stored = all_settings[0] if all_settings else {}
-    return deep_merge(_get_defaults(), stored)
+    merged = deep_merge(_get_defaults(), stored)
+    # A retired Anthropic model saved by an older page shows (and runs) as its successor.
+    from lumbergh.ai.providers import ANTHROPIC_RETIRED
+
+    anthropic = merged.get("ai", {}).get("providers", {}).get("anthropic")
+    if isinstance(anthropic, dict) and anthropic.get("model") in ANTHROPIC_RETIRED:
+        anthropic["model"] = ANTHROPIC_RETIRED[anthropic["model"]]
+    return merged
 
 
 def _is_ai_configured(settings: dict) -> bool:

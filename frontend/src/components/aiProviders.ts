@@ -68,7 +68,7 @@ export const PROVIDERS: ProviderDef[] = [
   {
     id: 'anthropic',
     label: 'Anthropic',
-    defaultModel: 'claude-sonnet-4-20250514',
+    defaultModel: 'claude-sonnet-5-6',
     fields: [
       { key: 'apiKey', label: 'API Key', type: 'password', placeholder: 'sk-ant-...' },
       {
@@ -76,10 +76,9 @@ export const PROVIDERS: ProviderDef[] = [
         label: 'Model',
         type: 'select',
         options: [
-          { value: 'claude-sonnet-4-20250514', label: 'claude-sonnet-4-20250514' },
-          { value: 'claude-opus-4-20250514', label: 'claude-opus-4-20250514' },
-          { value: 'claude-3-5-sonnet-20241022', label: 'claude-3-5-sonnet-20241022' },
-          { value: 'claude-3-5-haiku-20241022', label: 'claude-3-5-haiku-20241022' },
+          { value: 'claude-sonnet-5-6', label: 'claude-sonnet-5-6' },
+          { value: 'claude-opus-5-6', label: 'claude-opus-5-6' },
+          { value: 'claude-haiku-5-5', label: 'claude-haiku-5-5' },
         ],
       },
     ],
