@@ -415,6 +415,23 @@ describe('The PRs tab', () => {
     expect(screen.getByTestId('prs-queue').textContent).toBe('Review 1') // still ticked
   })
 
+  it('counts on its button only ticked PRs the queue has not taken yet', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const q = stubQueue([item(12, 'first_pass')]) // moving, so the tab asks again
+      render(<PrsTab sessionName="demo" />)
+      fireEvent.click(await screen.findByTestId('pr-tick-7'))
+      fireEvent.click(screen.getByTestId('pr-tick-9'))
+      expect(screen.getByTestId('prs-queue').textContent).toBe('Review 2')
+      q.items = [item(12, 'first_pass'), item(7, 'queued')] // taken meanwhile, elsewhere
+      await vi.advanceTimersByTimeAsync(5100)
+      await waitFor(() => expect(screen.getByTestId('pr-queue-state-7')).toBeTruthy())
+      expect(screen.getByTestId('prs-queue').textContent).toBe('Review 1')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('polls only while something is moving, and only the queue', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {

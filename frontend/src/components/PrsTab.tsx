@@ -414,7 +414,10 @@ export default function PrsTab({
   }, [queued, sessionName, apply])
 
   const rows = (inbox?.groups ?? []).flatMap((g) => g.rows)
-  const ticked = rows.filter((p) => canReview(p) && queue.ticked.has(p.number))
+  // A tick left on a PR the queue has since taken is not counted again.
+  const ticked = rows.filter(
+    (p) => canReview(p) && queue.ticked.has(p.number) && !queue.items.has(p.number)
+  )
   return (
     <div className="h-full flex flex-col text-sm" data-testid="prs-tab">
       <div className="flex items-center gap-2 px-3 py-2 border-b border-border-default">
