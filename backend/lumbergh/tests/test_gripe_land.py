@@ -2301,3 +2301,28 @@ def test_one_whose_sender_cannot_be_told_is_not_taken_for_his_own(world, text):
     land(world)
     assert world["todos"].launched == []
     assert "who sent it" in why(world, A)
+
+
+def test_the_new_part_of_a_split_note_waits_as_a_feature_and_says_where_it_came_from(world):
+    starts(world)
+    ticket(world, A)
+    mark(world, A, kind="feature", reason="the new part of a gripe")
+    doc = world["inbox"] / "gripes" / A / "gripe.json"
+    doc.write_text(json.dumps({"host": "laptop-wsl", "split_from": "20261218-110000-cccc"}))
+    land(world)
+    assert world["todos"].launched == []
+    r = record(world, A)
+    assert (r["feature"], r["from"], r["split_from"]) == (
+        True,
+        "laptop-wsl",
+        "20261218-110000-cccc",
+    )
+
+
+def test_a_split_from_that_is_not_a_gripe_id_is_not_kept(world):
+    ticket(world, A)
+    mark(world, A)
+    doc = world["inbox"] / "gripes" / A / "gripe.json"
+    doc.write_text(json.dumps({"split_from": "../../etc"}))
+    land(world)
+    assert record(world, A)["split_from"] is None

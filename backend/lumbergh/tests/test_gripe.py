@@ -670,6 +670,16 @@ def test_a_row_says_when_it_came_from_the_laptop(client, local):
         assert client.get("/api/gripe/list").json()["gripes"][0]["sender"] == shown
 
 
+def test_a_row_names_the_gripe_its_new_part_was_split_from(client, local):
+    inbox = _gripe(local)
+    (inbox / ".state").mkdir(exist_ok=True)
+    for said, shown in (("20261218-110000-cccc", "20261218-110000-cccc"), ("x/../y", None)):
+        (inbox / ".state" / f"{GID}.json").write_text(
+            json.dumps({"id": GID, "status": "new", "split_from": said})
+        )
+        assert client.get("/api/gripe/list").json()["gripes"][0]["split_from"] == shown
+
+
 def test_a_second_version_he_left_out_is_named_by_its_branch(client, local):
     inbox = _gripe(local)
     (inbox / ".state").mkdir(exist_ok=True)

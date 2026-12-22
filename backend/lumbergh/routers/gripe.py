@@ -162,6 +162,8 @@ def _rows(inbox: Path) -> list[dict]:
             row["in_dev"] = bool(record.get("merges"))
             sender = str(record.get("from") or "")
             row["sender"] = sender if _SENDER.fullmatch(sender) else None
+            parent = str(record.get("split_from") or "")
+            row["split_from"] = parent if _ID.fullmatch(parent) else None
             row["second"] = _second(record.get("second"))
             row["version"] = record.get("landed_head")  # what is in dev, for his Keep
             row["merging"] = (inbox / "requests" / f"{path.stem}.merge").exists()

@@ -717,6 +717,14 @@ friction checkout so merged gripe code never changes it). Each gripe has a recor
    code under `backend/` and `frontend/`. Text in the gripe or the ticket counts for nothing,
    and lb-gripe-arrived keeps its own copy of the mark (`.state/<id>.mark`), out of the
    friction session's reach.
+   **A fix and something new in one note** (Billy, 2026-12-22): if the fix stands on its own,
+   the friction session writes two tickets, the new part as `<id>.wish.json`/`.wish.md`.
+   lb-gripe-arrived makes that part a gripe of its own (an id of the same moment, the same
+   note, pictures and sender, `split_from` in its gripe.json), sealed as a feature whatever its
+   mark says. The fix goes on under the gripe's own id by the rules above; the new part waits
+   under Features, its row saying "the new part of gripe <last 4>". Tangled ones stay one
+   ticket, a feature, and its reason says why. Orders anywhere in the note hold the fix too,
+   and a split that fails holds the fix and keeps the wish files, with the reason.
    At most two of these run at once, and one waits while an unlanded gripe changes the same
    file ("Waiting to start" says which). Billy's own Launch skips the line.
    **Switch it off:** `touch ~/lb-inbox/no-auto-start` (remove the file to switch it on).

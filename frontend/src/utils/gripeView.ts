@@ -21,6 +21,8 @@ export interface GripeRecord {
   version?: string | null
   /** "laptop" or "laptop-<name>" when another machine sent it. */
   sender?: string | null
+  /** The new part of a note that also held a fix: the gripe it was split from. */
+  split_from?: string | null
   /** His Merge is being tested. */
   merging?: boolean
   /** He kept the first version over a second one: the branch that one is still on. */

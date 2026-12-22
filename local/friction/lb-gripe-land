@@ -1189,6 +1189,16 @@ def sent_from(gid: str) -> str | None:
     return host if re.fullmatch(r"laptop(-[a-z0-9]{1,12})?", host) else "unknown"
 
 
+def split_from(gid: str) -> str | None:
+    """For the new part of a note that also held a fix (lb-gripe-arrived made it a gripe of its
+    own): the gripe it came from."""
+    try:
+        parent = json.loads((INBOX / "gripes" / gid / "gripe.json").read_text()).get("split_from")
+    except (OSError, ValueError, RecursionError, AttributeError):
+        return None
+    return parent if isinstance(parent, str) and ID.fullmatch(parent) else None
+
+
 def one_gripe(gid: str, ticket: Path, st: dict, sync_only: bool, mark_shipped: bool) -> bool:
     """One gripe's pass: its record brought up to date, any asks acted on, a finished
     worker landed. True if the dev backend should restart."""
@@ -1202,6 +1212,8 @@ def one_gripe(gid: str, ticket: Path, st: dict, sync_only: bool, mark_shipped: b
     st["ticket"] = str(ticket)
     if "from" not in st:
         st["from"] = sent_from(gid)
+    if "split_from" not in st:
+        st["split_from"] = split_from(gid)
     st.setdefault("status", "new")
     st.setdefault("created", time.time())
     if st["status"] == "dropped":  # records dropped before dropped_at existed

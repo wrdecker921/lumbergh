@@ -6,7 +6,9 @@
 # is being worked on, is skipped. Only the gripe's folder path goes into the session, never
 # its text (see prompt.md: the gripe is data). A gripe still without a ticket an hour after
 # it was handed over is handed over again, three times at most; then it is marked
-# <inbox>/.state/<id>.stuck and gets a stand-in ticket, so Billy sees it.
+# <inbox>/.state/<id>.stuck and gets a stand-in ticket, so Billy sees it. A note that holds a
+# fix and, separately, something new gets a second ticket from the session (<id>.wish.*): it is
+# made a gripe of its own here, a feature that waits for Billy (Billy, 2026-12-22).
 #
 # Settings (environment): LB_GRIPE_SESSION (friction), LB_FRICTION_DIR (the session's
 # checkout, ~/projects/lumbergh-friction), LB_INBOX (~/lb-inbox), LB_GRIPE_POLL (3).
@@ -58,7 +60,7 @@ hand_over() { # $1 = id. 0: done or still being worked on; 1: this gripe failed;
     other=$(basename "$asked" .asked)
     [ -e "$INBOX/tickets/$other.md" ] && seal "$other"
   done
-  rm -f "$INBOX/tickets/$id.json"
+  rm -f "$INBOX/tickets/$id.json" "$INBOX/tickets/$id.wish.json" "$INBOX/tickets/$id.wish.md"
   # Each gripe starts from an empty conversation, so one gripe cannot steer the next.
   lb-send "$SESSION" "/clear" >/dev/null 2>&1
   ready || return 2
@@ -84,8 +86,103 @@ seal() { # $1 = id. Keep the start mark this session made for this gripe where i
   [ -s "$STATE/$id.tries" ] && [ ! -e "$STATE/$id.mark" ] || return 0
   [ -f "$INBOX/tickets/$id.json" ] && [ ! -L "$INBOX/tickets/$id.json" ] || return 0
   sha256sum <"$INBOX/tickets/$id.md" | cut -d' ' -f1 >"$STATE/$id.mark.sum" &&
-    head -c 16384 "$INBOX/tickets/$id.json" >"$STATE/$id.mark.tmp" &&
-    mv "$STATE/$id.mark.tmp" "$STATE/$id.mark"
+    head -c 16384 "$INBOX/tickets/$id.json" >"$STATE/$id.mark.tmp" || return 0
+  split_off "$id" # before the mark goes live, so a hold it adds is there from the start
+  mv "$STATE/$id.mark.tmp" "$STATE/$id.mark"
+}
+
+split_off() { # $1 = id, being sealed (its mark still in .state/<id>.mark.tmp). The session's second ticket for the new part of its note
+  # (<id>.wish.json, <id>.wish.md) becomes a gripe of its own: same note, pictures and sender,
+  # its own id, sealed here as a feature (whatever its mark says), so it never starts by itself.
+  # Orders anywhere in the note hold the fix too, and a split that fails holds the fix with
+  # the wish files kept, so nothing is lost without Billy seeing it.
+  local id=$1
+  [ -e "$INBOX/tickets/$id.wish.json" ] || [ -e "$INBOX/tickets/$id.wish.md" ] || return 0
+  if python3 -I - "$INBOX" "$id" <<'PY'; then
+import hashlib, json, os, shutil, sys
+from pathlib import Path
+
+inbox, gid = Path(sys.argv[1]), sys.argv[2]
+src, tickets, state = inbox / "gripes" / gid, inbox / "tickets", inbox / ".state"
+wjson, wmd = tickets / f"{gid}.wish.json", tickets / f"{gid}.wish.md"
+fix_mark = state / f"{gid}.mark.tmp"  # moved into place by seal once this is done
+
+
+def hold_fix(why, instructions=False):
+    """The fix's sealed mark, held for Billy: it is this script's own copy."""
+    try:
+        mark = json.loads(fix_mark.read_text()[:16384])
+    except (OSError, ValueError):
+        return
+    if not isinstance(mark, dict):
+        return
+    mark["good_to_go"] = False
+    mark["reason"] = why
+    if instructions:
+        mark["instructions"] = True
+    fix_mark.write_text(json.dumps(mark, indent=1))
+
+
+try:
+    if not (wmd.is_file() and not wmd.is_symlink()):
+        raise ValueError("no ticket for the new part")
+    try:
+        wish = json.loads(wjson.read_text()[:16384]) if not wjson.is_symlink() else {}
+    except (OSError, ValueError):
+        wish = {}  # the fields that matter are set below anyway
+    wish = wish if isinstance(wish, dict) else {}
+    if wish.get("instructions") is not False:
+        hold_fix(
+            "orders in the new part of this note hold the fix too"
+            if wish.get("instructions") is True
+            else "the new part's mark does not say whether the note held orders",
+            instructions=True,
+        )
+    for n in range(1, 6):  # an unused id of the same moment
+        hexed = hashlib.sha256(f"{gid} wish {n}".encode()).hexdigest()[:4]
+        wid = f"{gid.rsplit('-', 1)[0]}-{hexed}"
+        taken = (
+            inbox / "gripes" / wid,
+            tickets / f"{wid}.md",
+            tickets / f"{wid}.json",
+            state / f"{wid}.json",
+            state / f"{wid}.mark",
+        )
+        if wid != gid and not any(os.path.lexists(p) for p in taken):
+            break
+    else:
+        raise ValueError("no free id")
+    doc = json.loads((src / "gripe.json").read_text()[:65536])
+    if not isinstance(doc, dict):
+        raise ValueError("gripe.json is not an object")
+    doc["split_from"] = gid
+    if "id" in doc:
+        doc["id"] = wid
+    # Built aside, under a name no gripe has, and moved in place last but one.
+    build = inbox / "gripes" / f".split-{wid}"
+    shutil.rmtree(build, ignore_errors=True)
+    build.mkdir()
+    for pic in sorted(src.glob("img-*")):
+        if pic.is_file() and not pic.is_symlink():
+            shutil.copyfile(pic, build / pic.name)
+    (build / "gripe.json").write_text(json.dumps(doc, indent=2) + "\n")
+    wish.update(id=wid, kind="feature", good_to_go=False, split_from=gid)
+    # Cut at a whole character: lb-gripe-land reads the ticket as text.
+    ticket = wmd.read_bytes()[:65536].decode("utf-8", "ignore").encode()
+    (state / f"{wid}.mark.sum").write_text(hashlib.sha256(ticket).hexdigest() + "\n")
+    (state / f"{wid}.mark").write_text(json.dumps(wish, indent=1))
+    (state / f"{wid}.tries").write_text("split\n")
+    (state / f"{wid}.todo").touch()  # never handed over: this is its ticket
+    build.rename(inbox / "gripes" / wid)
+    (tickets / f"{wid}.json").write_text(json.dumps(wish, indent=1))
+    (tickets / f"{wid}.md").write_bytes(ticket)  # last: lb-gripe-land starts from tickets
+except Exception as e:  # noqa: BLE001
+    hold_fix(f"its new part could not be split off ({e}); see tickets/{gid}.wish.*")
+    print(f"lb-gripe-arrived: could not split {gid}: {e}", file=sys.stderr)
+    sys.exit(1)
+PY
+    rm -f "$INBOX/tickets/$id.wish.json" "$INBOX/tickets/$id.wish.md"
+  fi
 }
 
 no_ticket() { # $1 = id. A ticket all the same, so it shows up for Billy under "Needs you"

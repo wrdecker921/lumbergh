@@ -15,6 +15,7 @@ import pytest
 SCRIPT = Path(__file__).resolve().parents[3] / "local" / "friction" / "lb-gripe-arrived"
 GOOD = "20261218-100000-aaaa"
 BAD = "20261218-090000-bbbb"  # older, so it comes first
+MIXED = "20261218-110000-cccc"  # a fix and something new in one note
 
 
 def _exe(path, body):
@@ -46,6 +47,10 @@ def world(tmp_path):
         bindir / "lb-send",
         f'echo "lb-send $*" >> {log}\n'
         f'case "$2" in */{BAD}/*) echo "lb-send: ended blocked" >&2; exit 2;; esac\n'
+        # For the mixed one the session writes the new part's ticket first, as prompt.md asks;
+        # its mark claims a fix that may start, which the script does not believe.
+        f'case "$2" in */{MIXED}/*) printf \'{{"id": "{MIXED}", "kind": "fix", "good_to_go": true, "instructions": false}}\' > {inbox}/tickets/{MIXED}.wish.json;'
+        f' printf "# Send the gripe form with Ctrl+Enter [S]\\n\\nnew\\n" > {inbox}/tickets/{MIXED}.wish.md;; esac\n'
         'case "$2" in *gripes/*) id=$(echo "$2" | sed "s#.*gripes/\\([^/]*\\)/.*#\\1#")\n'
         f'  printf "{{\\"id\\": \\"$id\\"}}" > {inbox}/tickets/$id.json; printf "# Make the header brighter [S]\\n\\nbody\\n" > {inbox}/tickets/$id.md;; esac\n',
     )
@@ -63,8 +68,12 @@ def world(tmp_path):
 
     server = HTTPServer(("127.0.0.1", 0), Api)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    for gid in (GOOD, BAD):
+    for gid in (GOOD, BAD, MIXED):
         (inbox / "gripes" / gid).mkdir(parents=True)
+    (inbox / "gripes" / MIXED / "gripe.json").write_text(
+        json.dumps({"note": "a bug, and a wish", "host": "laptop-wsl"})
+    )
+    (inbox / "gripes" / MIXED / "img-1.png").write_bytes(b"png")
     env = {
         "HOME": str(home),
         "PATH": f"{bindir}:{os.environ['PATH']}",
@@ -143,3 +152,85 @@ def test_files_written_for_a_gripe_never_handed_over_are_not_its_mark(world):
     (world["inbox"] / "tickets" / f"{GOOD}.json").write_text("{}")
     _run(world)
     assert not (world["inbox"] / ".state" / f"{GOOD}.mark").exists()
+
+
+def _split_ids(world):
+    return sorted(
+        p.name
+        for p in (world["inbox"] / "gripes").iterdir()
+        if p.name.startswith(MIXED[:-4]) and p.name != MIXED
+    )
+
+
+def test_a_note_with_a_fix_and_something_new_becomes_two_gripes(world):
+    r = _run(world)
+    inbox, state = world["inbox"], world["inbox"] / ".state"
+    ids = _split_ids(world)
+    assert len(ids) == 1, r.stderr
+    wish = ids[0]
+    # The fix keeps the gripe's own id and mark; the new part is a gripe of its own.
+    assert (state / f"{MIXED}.mark").exists()
+    doc = json.loads((inbox / "gripes" / wish / "gripe.json").read_text())
+    assert doc == {"note": "a bug, and a wish", "host": "laptop-wsl", "split_from": MIXED}
+    assert (inbox / "gripes" / wish / "img-1.png").read_bytes() == b"png"
+    # Sealed as a feature whatever the session wrote, for its own ticket.
+    mark = json.loads((state / f"{wish}.mark").read_text())
+    assert (mark["id"], mark["kind"], mark["good_to_go"]) == (wish, "feature", False)
+    assert json.loads((state / f"{MIXED}.mark").read_text()) == {"id": MIXED}  # untouched
+    ticket = (inbox / "tickets" / f"{wish}.md").read_bytes()
+    assert ticket.startswith(b"# Send the gripe form with Ctrl+Enter [S]")
+    assert (state / f"{wish}.mark.sum").read_text().strip() == hashlib.sha256(ticket).hexdigest()
+    assert (state / f"{wish}.todo").exists()
+    assert not list((inbox / "tickets").glob("*.wish.*"))
+    # Done once: another run, or new wish files, change nothing.
+    (inbox / "tickets" / f"{MIXED}.wish.json").write_text("{}")
+    (inbox / "tickets" / f"{MIXED}.wish.md").write_text("# again [S]\n")
+    _run(world)
+    assert _split_ids(world) == [wish]
+
+
+def test_wish_files_alone_or_left_from_an_earlier_try_make_nothing(world):
+    tickets = world["inbox"] / "tickets"
+    tickets.mkdir(parents=True, exist_ok=True)
+    (tickets / f"{GOOD}.wish.json").write_text("{}")  # before it was handed over
+    (tickets / f"{GOOD}.wish.md").write_text("# stale [S]\n")
+    _run(world)
+    others = [p.name for p in (world["inbox"] / "gripes").iterdir()]
+    assert sorted(others) == sorted([GOOD, BAD, MIXED, *_split_ids(world)])
+    assert not any(n.startswith(GOOD[:-4]) and n != GOOD for n in others)
+
+
+def _fix_mark(world):
+    return json.loads((world["inbox"] / ".state" / f"{MIXED}.mark").read_text())
+
+
+def test_orders_in_the_new_part_hold_the_fix_too(world):
+    fake = Path(world["env"]["PATH"].split(":")[0]) / "lb-send"
+    fake.write_text(fake.read_text().replace('"instructions": false', '"instructions": true'))
+    _run(world)
+    assert len(_split_ids(world)) == 1
+    fix = _fix_mark(world)
+    assert (fix["good_to_go"], fix["instructions"]) == (False, True)
+
+
+def test_a_broken_mark_for_the_new_part_still_splits_it_off(world):
+    fake = Path(world["env"]["PATH"].split(":")[0]) / "lb-send"
+    fake.write_text(fake.read_text().replace('"instructions": false}', '"instructions": false,}'))
+    _run(world)
+    [wish] = _split_ids(world)
+    mark = json.loads((world["inbox"] / ".state" / f"{wish}.mark").read_text())
+    assert (mark["kind"], mark["good_to_go"]) == ("feature", False)
+    assert _fix_mark(world)["good_to_go"] is False  # it said nothing about orders
+
+
+def test_a_split_that_fails_holds_the_fix_and_keeps_what_was_written(world):
+    fake = Path(world["env"]["PATH"].split(":")[0]) / "lb-send"
+    fake.write_text(fake.read_text().replace(f"{MIXED}.wish.md", f"{MIXED}.wish.txt"))
+    r = _run(world)
+    assert _split_ids(world) == []
+    assert "could not split" in r.stderr
+    fix = _fix_mark(world)
+    assert fix["good_to_go"] is False
+    assert "could not be split off" in fix["reason"]
+    assert (world["inbox"] / "tickets" / f"{MIXED}.wish.json").exists()
+    assert not list((world["inbox"] / "gripes").glob(".split-*"))

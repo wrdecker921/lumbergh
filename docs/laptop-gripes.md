@@ -3,7 +3,9 @@
 The laptop gets the megaphone and nothing else: no list, no buttons, no workers. A gripe, words
 and pictures, goes over SSH to the desktop, where it joins the others. Its row says "from
 laptop-fedora" and is handled as one from the desktop: a small, clear fix starts by itself and
-lands on dev for your Keep or Undo; anything else waits for Launch.
+lands on dev for your Keep or Undo; anything else waits for Launch. A note that holds a fix and,
+apart from it, something new is split in two: the fix goes on like any other, the new part
+waits under Features (LOCAL-SETUP.md, "From ticket to dev").
 
 - The laptop always calls the desktop, never the other way round.
 - It goes over Tailscale only. The desktop's SSH server does not listen on the home wifi, and takes

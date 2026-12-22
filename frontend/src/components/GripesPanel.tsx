@@ -252,6 +252,11 @@ function GripeItem({
           {kept ? `in dev ${waited(since(g), now)}` : waited(since(g), now)}
         </span>
         {g.sender && <span data-testid={`gripe-from-${g.id}`}>from {g.sender}</span>}
+        {g.split_from && (
+          <span data-testid={`gripe-split-${g.id}`} title={g.split_from}>
+            the new part of gripe {g.split_from.slice(-4)}
+          </span>
+        )}
         {g.status === 'ready_to_try' && g.how_to_check && (
           <span className="min-w-0 flex-1 truncate text-text-secondary" title={g.how_to_check}>
             {g.how_to_check}

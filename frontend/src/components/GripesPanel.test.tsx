@@ -93,6 +93,15 @@ describe('GripesPanel', () => {
     expect(screen.getByTestId('gripe-unkeep-c')).toBeTruthy()
   })
 
+  it('names the gripe a split-off new part came from', async () => {
+    stub([rec('w', 'feature', { split_from: '20261218-110000-cccc' }), rec('n', 'new')])
+    show()
+    expect((await screen.findByTestId('gripe-split-w')).textContent).toBe(
+      'the new part of gripe cccc'
+    )
+    expect(screen.queryByTestId('gripe-split-n')).toBeNull()
+  })
+
   it('launches, and keeps by asking the flow', async () => {
     const calls = stub([rec('a', 'new'), rec('b', 'ready_to_try', { in_dev: true })])
     show()
