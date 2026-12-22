@@ -73,31 +73,10 @@ const stopLoop = (t: Target) =>
   isFolder(t)
     ? call(`${getApiBase()}/review/folder/loop/stop`, { path: t.folder })
     : call(`${base(t.session)}/loop/stop`, {})
-const actOn = (t: Target, what: 'send' | 'dismiss', session?: string, fresh?: boolean) =>
+const actOn = (t: Target, what: 'send' | 'dismiss', session?: string) =>
   isFolder(t)
-    ? call(`${getApiBase()}/review/folder/${what}`, {
-        path: t.folder,
-        session,
-        ...(fresh ? { fresh: true } : {}),
-      })
+    ? call(`${getApiBase()}/review/folder/${what}`, { path: t.folder, session })
     : call(`${base(t.session)}/${what}`, {})
-
-// "Start fresh" for a pull request send: the last choice, remembered in this browser.
-const FRESH_KEY = 'lumbergh.review.prStartFresh'
-function readFresh(): boolean {
-  try {
-    return localStorage.getItem(FRESH_KEY) === '1'
-  } catch {
-    return false
-  }
-}
-function writeFresh(on: boolean) {
-  try {
-    localStorage.setItem(FRESH_KEY, on ? '1' : '0')
-  } catch {
-    // storage unavailable: the box still works for this send
-  }
-}
 
 async function call(
   url: string,
@@ -712,21 +691,9 @@ function ReviewPanel({
   const [problem, setProblem] = useState<string | null>(null)
   // After a loop the session that was fixing is the natural one to send to.
   const [sendTo, setSendTo] = useState(loop?.session ?? job.owner ?? '')
-  // Only a pull request review offers Start fresh; never a loop's or the session's own.
-  const canFresh = Boolean(job.pr && job.pr_url && !loop)
-  const [fresh, setFreshState] = useState(readFresh)
-  const setFresh = (on: boolean) => {
-    setFreshState(on)
-    writeFresh(on)
-  }
   const act = async (what: 'send' | 'dismiss') => {
     setProblem(null)
-    const d = await actOn(
-      target,
-      what,
-      what === 'send' ? sendTo : undefined,
-      what === 'send' && canFresh && fresh
-    )
+    const d = await actOn(target, what, what === 'send' ? sendTo : undefined)
     if (d.detail) setProblem(d.detail)
     else onDone()
   }
@@ -782,8 +749,6 @@ function ReviewPanel({
         setSendTo={setSendTo}
         act={act}
         onAnother={onAnother}
-        fresh={canFresh ? fresh : null}
-        setFresh={setFresh}
       />
     </Modal>
   )
@@ -1175,8 +1140,6 @@ function ReviewFooter({
   setSendTo,
   act,
   onAnother,
-  fresh,
-  setFresh,
 }: {
   target: Target
   job: ReviewJob
@@ -1184,9 +1147,6 @@ function ReviewFooter({
   setSendTo: (v: string) => void
   act: (what: 'send' | 'dismiss') => Promise<void>
   onAnother?: () => void
-  /** null: not a pull request, so no Start fresh box. */
-  fresh: boolean | null
-  setFresh: (on: boolean) => void
 }) {
   return (
     <div className="flex justify-end gap-2 px-4 py-3 border-t border-border-default text-sm">
@@ -1207,20 +1167,6 @@ function ReviewFooter({
       </button>
       {job.state === 'ready' && isFolder(target) && (
         <SessionPicker value={sendTo} onChange={setSendTo} path={job.path} />
-      )}
-      {job.state === 'ready' && fresh !== null && (
-        <label
-          className="flex items-center gap-1.5 text-xs text-text-secondary"
-          title={`Types /clear (the session's conversation is wiped), then /rename ${job.pr_url ?? ''}, then the review line`}
-        >
-          <input
-            type="checkbox"
-            data-testid="review-fresh"
-            checked={fresh}
-            onChange={(e) => setFresh(e.target.checked)}
-          />
-          Start fresh: /clear and name it after the PR
-        </label>
       )}
       {job.state === 'ready' && (
         <button

@@ -230,25 +230,6 @@ def test_two_prs_of_one_repo_never_share_a_copy_a_review_file_or_a_session(q, cl
     assert Path(jb.folder).is_dir()
 
 
-def test_the_review_button_works_as_before_while_the_queue_is_busy(q, client):  # noqa: F811
-    q.go.clear()
-    _add(client, 7, 9)
-    _until(lambda: q.now == 2)
-    assert review.busy() is False
-    r = client.post("/api/sessions/s/prs/7/review", json={})
-    assert r.status_code == 200, r.text  # even for a PR that is queued too
-    mine = r.json()["job"]
-    assert mine["folder"] not in [i.folder for i in review_queue._items]
-    q.go.set()
-    _until(lambda: not review.busy())
-    _until(lambda: len(q.typed) == 2)
-    # The session's row shows its own review, not the queue's; and the next one's clean-up
-    # leaves the queued copies alone.
-    assert client.get("/api/sessions/s/review").json()["job"]["folder"] == mine["folder"]
-    review_prs.prune("s")
-    assert all(Path(i.folder).is_dir() for i in review_queue._items)
-
-
 def test_a_copy_held_by_a_row_outlives_the_daily_clean_up(q, client):  # noqa: F811
     import os
 

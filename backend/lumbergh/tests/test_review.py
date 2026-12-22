@@ -1202,23 +1202,6 @@ def test_the_hand_back_for_own_changes_opens_with_a_short_lead(tmp_path):
     assert line.index("Answer to review") < line.index("What changed") < line.index('"R1: ')
 
 
-def test_start_fresh_is_only_for_a_pull_request_review(client, monkeypatch):
-    # A review of the session's own work never offers /clear: refused, nothing typed.
-    from lumbergh.routers import review as review_router
-
-    typed = []
-    monkeypatch.setattr(review_router, "send_text", lambda _r, t: typed.append(t) or True)
-    review._jobs["folder-x"] = review.Job(
-        state="ready", reviewer="claude", started_at="t", path="/r.md", folder="/f"
-    )
-    monkeypatch.setattr(review_router, "_folder", lambda p: p)
-    monkeypatch.setattr(review, "folder_key", lambda _p: "folder-x")
-    r = client.post("/api/review/folder/send", json={"path": "/f", "session": "s", "fresh": True})
-    assert r.status_code == 409
-    assert "pull request" in r.json()["detail"]
-    assert typed == []
-
-
 def test_a_deleted_file_is_one_line_not_its_whole_content(repo):
     # A PR that mostly deletes: the removed content must not eat the budget.
     _git(repo, "checkout", "-q", "main")

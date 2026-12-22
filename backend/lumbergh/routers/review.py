@@ -117,18 +117,13 @@ def start_review(name: str, body: StartBody | None = None):
     return {"job": review.as_dict(job)}
 
 
-def _hand_back(key: str, session: str, prompt: str | None = None, fresh: bool = False):
+def _hand_back(key: str, session: str, prompt: str | None = None):
     """Type the hand-back line for review ``key`` into ``session`` (one with Claude
     running, idle). The line points at the saved review; nothing else is typed. A review
-    loop passes its own line (fix what you confirm) as ``prompt``.
-
-    ``fresh`` (a pull request's "Start fresh" box) first types ``/clear`` and ``/rename
-    <PR url>``, each confirmed before the next (lumbergh.fresh_start)."""
+    loop passes its own line (fix what you confirm) as ``prompt``."""
     job = review.get(key)
     if not job or job.state != "ready" or not job.path:
         raise HTTPException(status_code=409, detail="no finished review to send")
-    if fresh and not (job.pr and job.pr_url and prompt is None):
-        raise HTTPException(status_code=409, detail="Start fresh is only for a pull request review")
     if session not in idle_monitor.live_targets():
         raise HTTPException(status_code=404, detail=f"no live session named {session}")
     blocker = agent_restart.restart_blocker(tmux_ref(session))
@@ -139,8 +134,6 @@ def _hand_back(key: str, session: str, prompt: str | None = None, fresh: bool = 
     state = idle_monitor.get_state(session)
     if state is not SessionState.IDLE:
         raise _NotIdle(session, state)
-    if fresh:
-        _start_fresh(session, job.pr_url or "")
     line = prompt or review.handback_prompt(job.path, pr=job.pr, folder=job.folder)
     if not send_text(tmux_ref(session), line):
         raise HTTPException(status_code=500, detail=f"could not type into {session}")
@@ -167,22 +160,6 @@ class _NotIdle(HTTPException):
         else:
             why = f"{session} is not idle ({state.value}). Check its terminal, then send again."
         super().__init__(status_code=409, detail=why)
-
-
-def _start_fresh(session: str, url: str) -> None:
-    """/clear and /rename <url> in ``session``, refused while a check-in is scheduled."""
-    from lumbergh import fresh_start, schedules
-
-    if schedules.active(session):
-        raise HTTPException(
-            status_code=409,
-            detail=f"{session} has a scheduled check-in pending; /clear would lose it. "
-            "Send without Start fresh, or wait for it.",
-        )
-    try:
-        fresh_start.run(session, tmux_ref(session), url)
-    except fresh_start.FreshStartError as e:
-        raise HTTPException(status_code=409, detail=str(e)) from e
 
 
 def _loop_hand_back(key: str, session: str, prompt: str) -> None:
@@ -306,8 +283,6 @@ def start_folder_review(body: FolderStartBody):
 class FolderSendBody(BaseModel):
     path: str
     session: str
-    # A pull request's "Start fresh" box: /clear and /rename <PR url> first.
-    fresh: bool = False
 
 
 @router.post("/review/folder/send")
@@ -315,7 +290,7 @@ def send_folder_review(body: FolderSendBody):
     """Hand a folder review to the session the user chose."""
     key = review.folder_key(_folder(body.path))
     _no_loop(key)
-    return _hand_back(key, body.session, fresh=body.fresh)
+    return _hand_back(key, body.session)
 
 
 class FolderBody(BaseModel):
@@ -416,33 +391,6 @@ def saved_pr_review(name: str, number: int):
     if not found:
         raise HTTPException(status_code=404, detail=f"no saved review of #{number}")
     return found
-
-
-class PrReviewBody(BaseModel):
-    note: str | None = Field(default=None, max_length=2000)
-    reviewer: str | None = None
-    # Someone else's unmerged code: not run unless asked for.
-    run_checks: bool = False
-
-
-@router.post("/sessions/{name}/prs/{number}/review")
-def review_pull_request(name: str, number: int, body: PrReviewBody | None = None):
-    body = body or PrReviewBody()
-    workdir = str(get_session_workdir(name))
-    if review.busy():
-        raise HTTPException(status_code=409, detail="another review is running; one at a time")
-    try:
-        _, job = review_prs.start_review(
-            workdir,
-            number,
-            name,
-            note=body.note,
-            reviewer=body.reviewer,
-            run_checks=body.run_checks,
-        )
-    except review.ReviewError as e:
-        raise HTTPException(status_code=409, detail=str(e)) from e
-    return {"job": review.as_dict(job)}
 
 
 # The PR queue (lumbergh.review_queue): both steps for several PRs, ahead of the user.

@@ -274,6 +274,13 @@ def client(repo, monkeypatch, tmp_path):
     return TestClient(app)
 
 
+def _review_pr(number=7, run_checks=False, owner="s"):
+    """A PR's first pass, as the queue starts it (the per-row Review button is gone)."""
+    workdir = str(review_router.get_session_workdir(owner))  # as the tests' client sees it
+    _, job = review_prs.start_review(workdir, number, owner, run_checks=run_checks)
+    return review.as_dict(job)
+
+
 def _wait(name):
     import time
 
@@ -384,9 +391,7 @@ def test_reviewing_a_pr_uses_a_throwaway_checkout_and_the_pr_as_goal(
         lambda _r, _w, prompt: seen.append(prompt) or ("## Verdict\n**ship**", 0.1, ["x"]),
     )
     before = _git(repo, "status", "--porcelain=v1", "--branch")
-    r = client.post("/api/sessions/s/prs/7/review", json={})
-    assert r.status_code == 200, r.text
-    job = r.json()["job"]
+    job = _review_pr()
     key = review.folder_key(job["folder"])
     job = _wait(key)
     # The session's own checkout is untouched: same branch, nothing changed, no worktree.
@@ -414,7 +419,7 @@ def test_the_hand_back_for_someone_elses_pr_asks_for_an_opinion_not_a_fix(client
     from lumbergh.idle_detector import SessionState
 
     monkeypatch.setattr(review_router.idle_monitor, "get_state", lambda _n: SessionState.IDLE)
-    job = client.post("/api/sessions/s/prs/7/review", json={}).json()["job"]
+    job = _review_pr()
     _wait(review.folder_key(job["folder"]))
     r = client.post("/api/review/folder/send", json={"path": job["folder"], "session": "s"})
     assert r.status_code == 200, r.text
@@ -430,7 +435,7 @@ def test_the_hand_back_for_someone_elses_pr_asks_for_an_opinion_not_a_fix(client
 @pytest.mark.usefixtures("gh")
 def test_the_throwaway_checkout_is_removed_when_the_review_is_dismissed(client, monkeypatch):
     monkeypatch.setattr(review, "run_reviewer", lambda *_a: ("## Verdict\n**ship**", 0.1, ["x"]))
-    job = client.post("/api/sessions/s/prs/7/review", json={}).json()["job"]
+    job = _review_pr()
     folder = job["folder"]
     _wait(review.folder_key(folder))
     from pathlib import Path
@@ -441,13 +446,13 @@ def test_the_throwaway_checkout_is_removed_when_the_review_is_dismissed(client, 
 
 
 @pytest.mark.usefixtures("gh")
-def test_a_new_pr_review_from_the_row_removes_the_previous_checkout(client, monkeypatch):
+def test_a_new_pr_review_from_the_row_removes_the_previous_checkout(client, monkeypatch):  # noqa: ARG001
     from pathlib import Path
 
     monkeypatch.setattr(review, "run_reviewer", lambda *_a: ("## Verdict\n**ship**", 0.1, ["x"]))
-    first = client.post("/api/sessions/s/prs/7/review", json={}).json()["job"]["folder"]
+    first = _review_pr()["folder"]
     _wait(review.folder_key(first))
-    second = client.post("/api/sessions/s/prs/7/review", json={}).json()["job"]["folder"]
+    second = _review_pr()["folder"]
     _wait(review.folder_key(second))
     assert Path(second).is_dir()
     assert not Path(first).exists() or first == second
@@ -485,7 +490,7 @@ def test_a_pr_reviews_checks_run_in_its_copy_with_the_checkouts_environment(
     log = tmp_path / "ran.log"
     _fake_venv(repo, log)
     monkeypatch.setattr(review, "run_reviewer", lambda *_a: ("## Verdict\n**ship**", 0.1, ["x"]))
-    job = client.post("/api/sessions/s/prs/7/review", json={"run_checks": True}).json()["job"]
+    job = _review_pr(run_checks=True)
     job = _wait(review.folder_key(job["folder"]))
     assert [c["result"] for c in job.checks] == ["passed"]
     ran = log.read_text()
@@ -500,13 +505,13 @@ def test_a_pr_reviews_checks_run_in_its_copy_with_the_checkouts_environment(
 
 
 @pytest.mark.usefixtures("gh")
-def test_with_no_environment_to_borrow_the_review_says_checks_could_not_run(client, monkeypatch):
+def test_with_no_environment_to_borrow_the_review_says_checks_could_not_run(client, monkeypatch):  # noqa: ARG001
     monkeypatch.setattr(review.review_checks, "run", _REAL_RUN)
     seen = []
     monkeypatch.setattr(
         review, "run_reviewer", lambda _r, _w, prompt: seen.append(prompt) or ("ok", 0.1, ["x"])
     )
-    job = client.post("/api/sessions/s/prs/7/review", json={"run_checks": True}).json()["job"]
+    job = _review_pr(run_checks=True)
     _wait(review.folder_key(job["folder"]))
     assert "Checks could not run in the pull request's copy" in seen[0]
 
@@ -524,7 +529,7 @@ def test_an_answered_pr_review_can_still_be_dismissed_after_its_copy_is_gone(cli
     # The answer removes the throwaway copy; Dismiss then said 400 "not a git folder"
     # and the result window would not close (Billy, PR #37, 2026-12-10).
     monkeypatch.setattr(review, "run_reviewer", lambda *_a: ("## Verdict\n**ship**", 0.1, ["x"]))
-    job = client.post("/api/sessions/s/prs/7/review", json={}).json()["job"]
+    job = _review_pr()
     key = review.folder_key(job["folder"])
     _wait(key)
     review_prs.remove_checkout(job["folder"])  # as the captured answer does
@@ -539,7 +544,7 @@ def test_a_new_review_from_the_row_cleans_up_a_finished_pr_copy_but_not_one_awai
     client, monkeypatch
 ):
     monkeypatch.setattr(review, "run_reviewer", lambda *_a: ("## Verdict\n**ship**", 0.1, ["x"]))
-    first = client.post("/api/sessions/s/prs/7/review", json={}).json()["job"]["folder"]
+    first = _review_pr()["folder"]
     key = review.folder_key(first)
     _wait(key)
     review.mark(key, "sent")  # handed to the session, which may be reading the copy
@@ -567,7 +572,10 @@ def _ruff_venv(repo, version, log):
 
 @pytest.mark.usefixtures("gh")
 def test_a_check_whose_tool_differs_from_the_prs_lock_is_not_run_and_says_why(
-    client, repo, monkeypatch, tmp_path
+    client,  # noqa: ARG001
+    repo,
+    monkeypatch,
+    tmp_path,
 ):
     # kricanovo #36 bumps ruff to 0.17.6; the checkout still had 0.15.22, whose E402
     # became a false "fix first" (2026-12-10).
@@ -578,7 +586,7 @@ def test_a_check_whose_tool_differs_from_the_prs_lock_is_not_run_and_says_why(
     monkeypatch.setattr(
         review, "run_reviewer", lambda _r, _w, prompt: seen.append(prompt) or ("ok", 0.1, ["x"])
     )
-    job = client.post("/api/sessions/s/prs/7/review", json={"run_checks": True}).json()["job"]
+    job = _review_pr(run_checks=True)
     job = _wait(review.folder_key(job["folder"]))
     assert not log.exists()  # never ran with the wrong ruff
     assert [c["result"] for c in job.checks] == [
@@ -588,12 +596,12 @@ def test_a_check_whose_tool_differs_from_the_prs_lock_is_not_run_and_says_why(
 
 
 @pytest.mark.usefixtures("gh")
-def test_a_matching_tool_runs_and_its_version_is_recorded(client, repo, monkeypatch, tmp_path):
+def test_a_matching_tool_runs_and_its_version_is_recorded(client, repo, monkeypatch, tmp_path):  # noqa: ARG001
     monkeypatch.setattr(review.review_checks, "run", _REAL_RUN)
     log = tmp_path / "ruff.log"
     _ruff_venv(repo, "0.17.6", log)
     monkeypatch.setattr(review, "run_reviewer", lambda *_a: ("ok", 0.1, ["x"]))
-    job = client.post("/api/sessions/s/prs/7/review", json={"run_checks": True}).json()["job"]
+    job = _review_pr(run_checks=True)
     job = _wait(review.folder_key(job["folder"]))
     assert log.exists()
     assert job.checks[0]["result"] == "passed"
@@ -601,12 +609,12 @@ def test_a_matching_tool_runs_and_its_version_is_recorded(client, repo, monkeypa
 
 
 @pytest.mark.usefixtures("gh")
-def test_the_reviewer_gets_the_prs_ci_and_is_told_how_to_weigh_it(client, monkeypatch, github):
+def test_the_reviewer_gets_the_prs_ci_and_is_told_how_to_weigh_it(client, monkeypatch, github):  # noqa: ARG001
     seen = []
     monkeypatch.setattr(
         review, "run_reviewer", lambda _r, _w, prompt: seen.append(prompt) or ("ok", 0.1, ["x"])
     )
-    job = client.post("/api/sessions/s/prs/7/review", json={}).json()["job"]
+    job = _review_pr()
     _wait(review.folder_key(job["folder"]))
     prompt = seen[0]
     assert f"CI on GitHub for {github[1][:8]}" in prompt
@@ -621,7 +629,7 @@ def test_the_result_names_the_reviewed_commit_and_says_when_the_pr_has_moved_on(
     client, monkeypatch, github
 ):
     monkeypatch.setattr(review, "run_reviewer", lambda *_a: ("ok", 0.1, ["x"]))
-    job = client.post("/api/sessions/s/prs/7/review", json={}).json()["job"]
+    job = _review_pr()
     job = _wait(review.folder_key(job["folder"]))
     assert f"Pull request #7 at {github[1][:8]}" in Path(job.path).read_text()
     assert client.get("/api/sessions/s/review").json()["prMoved"] is None
@@ -633,7 +641,10 @@ def test_the_result_names_the_reviewed_commit_and_says_when_the_pr_has_moved_on(
 
 @pytest.mark.usefixtures("gh")
 def test_pytest_is_not_run_when_the_pr_changes_a_library_the_environment_has_older(
-    client, repo, monkeypatch, tmp_path
+    client,  # noqa: ARG001
+    repo,
+    monkeypatch,
+    tmp_path,
 ):
     # kricanovo #35 upgrades pillow / pyarrow / websockets; the borrowed .venv still had
     # the old ones, so its "passed" tested nothing about the change (2026-12-10).
@@ -664,7 +675,7 @@ def test_pytest_is_not_run_when_the_pr_changes_a_library_the_environment_has_old
         return folder, pr, base
 
     monkeypatch.setattr(review_prs, "prepare", prepare_with_lock)
-    job = client.post("/api/sessions/s/prs/7/review", json={"run_checks": True}).json()["job"]
+    job = _review_pr(run_checks=True)
     job = _wait(review.folder_key(job["folder"]))
     assert not log.exists()
     assert job.checks[0]["result"] == "not run: pillow 12.3.0 installed, this PR pins 12.4.0"
@@ -763,7 +774,7 @@ def test_the_pr_opinion_opens_with_a_brief_and_points_at_the_full_description(cl
     from lumbergh.idle_detector import SessionState
 
     monkeypatch.setattr(review_router.idle_monitor, "get_state", lambda _n: SessionState.IDLE)
-    job = client.post("/api/sessions/s/prs/7/review", json={}).json()["job"]
+    job = _review_pr()
     done = _wait(review.folder_key(job["folder"]))
     # The saved review carries the PR's whole description, for the session to read.
     from pathlib import Path
@@ -812,7 +823,7 @@ def test_a_description_past_the_limit_says_it_was_cut_and_by_how_much():
     assert "PR description truncated" in goal
 
 
-# Start fresh: /clear, then /rename <PR url>, then the hand-back - only when asked.
+# Sending a PR review on by hand (a review of a worktree's folder still can be).
 
 
 @pytest.fixture
@@ -821,130 +832,22 @@ def idle_session(monkeypatch):
 
     monkeypatch.setattr(review_router.idle_monitor, "note_input", lambda _n: None)
     monkeypatch.setattr(review_router.idle_monitor, "get_state", lambda _n: SessionState.IDLE)
-    from lumbergh import fresh_start
-
-    monkeypatch.setattr(fresh_start, "GAP_SECONDS", 0)
-    monkeypatch.setattr(fresh_start, "WAIT_SECONDS", 0.3)
-    return fresh_start
 
 
-def _pr_review(client, monkeypatch):
+def _pr_review(monkeypatch):
     monkeypatch.setattr(review, "run_reviewer", lambda *_a: ("## Verdict\n**ship**", 0.1, ["x"]))
-    job = client.post("/api/sessions/s/prs/7/review", json={}).json()["job"]
+    job = _review_pr()
     _wait(review.folder_key(job["folder"]))
     return job["folder"]
 
 
-def _typist(monkeypatch, fresh_start, *, clear_lands=True, rename_lands=True):
-    """Fake tmux: record what is typed; a landed /clear reports its SessionStart hook,
-    a landed /rename prints Claude Code's confirmation in the pane."""
-    typed, pane = [], [""]
-
-    def send(_ref, text):
-        typed.append(text)
-        if text == "/clear" and clear_lands:
-            fresh_start.note_clear("s")
-        if text.startswith("/rename ") and rename_lands:
-            # Claude Code wraps the confirmation in a narrow pane.
-            url = text.split(" ", 1)[1]
-            pane[0] = f"  ⎿  Session renamed to: {url[:20]}\n     {url[20:]}\n> "
-        return True
-
-    monkeypatch.setattr(review_router, "send_text", send)
-    monkeypatch.setattr(fresh_start, "send_text", send)
-    monkeypatch.setattr(fresh_start, "_pane", lambda _ref: pane[0])
+def _typist(monkeypatch):
+    typed = []
+    monkeypatch.setattr(review_router, "send_text", lambda _ref, text: typed.append(text) or True)
     return typed
 
 
 @pytest.mark.usefixtures("gh")
-def test_start_fresh_clears_renames_to_the_pr_then_hands_back(client, monkeypatch, idle_session):
-    folder = _pr_review(client, monkeypatch)
-    typed = _typist(monkeypatch, idle_session)
-    r = client.post("/api/review/folder/send", json={"path": folder, "session": "s", "fresh": True})
-    assert r.status_code == 200, r.text
-    assert typed[:2] == ["/clear", "/rename https://github.com/me/proj/pull/7"]
-    assert len(typed) == 3
-    assert "pull request #7" in typed[2].lower()
-    assert review.get(review.folder_key(folder)).state == "sent"
-
-
-@pytest.mark.usefixtures("gh")
-def test_without_the_box_nothing_but_the_hand_back_is_typed(client, monkeypatch, idle_session):
-    folder = _pr_review(client, monkeypatch)
-    typed = _typist(monkeypatch, idle_session)
-    r = client.post("/api/review/folder/send", json={"path": folder, "session": "s"})
-    assert r.status_code == 200, r.text
-    assert len(typed) == 1
-    assert not typed[0].startswith("/")
-
-
-@pytest.mark.usefixtures("gh")
-def test_a_clear_that_does_not_land_stops_everything_after_it(client, monkeypatch, idle_session):
-    folder = _pr_review(client, monkeypatch)
-    typed = _typist(monkeypatch, idle_session, clear_lands=False)
-    r = client.post("/api/review/folder/send", json={"path": folder, "session": "s", "fresh": True})
-    assert r.status_code == 409
-    assert "/clear" in r.json()["detail"]
-    assert "nothing else was sent" in r.json()["detail"]
-    assert typed == ["/clear"]
-    assert review.get(review.folder_key(folder)).state == "ready"  # can be sent again
-
-
-@pytest.mark.usefixtures("gh")
-def test_a_rename_that_does_not_land_does_not_send_the_review(client, monkeypatch, idle_session):
-    folder = _pr_review(client, monkeypatch)
-    typed = _typist(monkeypatch, idle_session, rename_lands=False)
-    r = client.post("/api/review/folder/send", json={"path": folder, "session": "s", "fresh": True})
-    assert r.status_code == 409
-    assert "/rename" in r.json()["detail"]
-    assert typed == ["/clear", "/rename https://github.com/me/proj/pull/7"]
-    assert review.get(review.folder_key(folder)).state == "ready"
-
-
-@pytest.mark.usefixtures("gh")
-def test_start_fresh_is_refused_while_a_check_in_is_scheduled(client, monkeypatch, idle_session):
-    from lumbergh import schedules
-
-    folder = _pr_review(client, monkeypatch)
-    typed = _typist(monkeypatch, idle_session)
-    schedules.record_tool("s", "ScheduleWakeup", {"delaySeconds": 600, "prompt": "x"})
-    try:
-        r = client.post(
-            "/api/review/folder/send", json={"path": folder, "session": "s", "fresh": True}
-        )
-    finally:
-        schedules.clear("s")
-    assert r.status_code == 409
-    assert "scheduled" in r.json()["detail"]
-    assert typed == []
-
-
-@pytest.mark.usefixtures("gh")
-def test_start_fresh_is_refused_while_the_session_is_busy(client, monkeypatch, idle_session):
-    from lumbergh.idle_detector import SessionState
-
-    folder = _pr_review(client, monkeypatch)
-    typed = _typist(monkeypatch, idle_session)
-    monkeypatch.setattr(review_router.idle_monitor, "get_state", lambda _n: SessionState.WORKING)
-    r = client.post("/api/review/folder/send", json={"path": folder, "session": "s", "fresh": True})
-    assert r.status_code == 409
-    assert typed == []
-
-
-def test_only_a_github_pull_request_url_is_typed_as_a_name():
-    from lumbergh import fresh_start
-
-    assert fresh_start.safe_url("https://github.com/me/proj/pull/7")
-    assert fresh_start.safe_url("https://github.com/my-org/my.repo_x/pull/4705")
-    for bad in (
-        "https://github.com/me/proj/pull/7\n/exit",
-        "https://github.com/me/proj/pull/7 extra",
-        "https://evil.example/me/proj/pull/7",
-        "",
-    ):
-        assert not fresh_start.safe_url(bad)
-
-
 def test_refresh_skips_the_cache(client, monkeypatch):
     calls = []
 
@@ -996,7 +899,7 @@ def test_the_second_opinion_checks_the_claims_right_after_what_the_pr_does(clien
     from lumbergh.idle_detector import SessionState
 
     monkeypatch.setattr(review_router.idle_monitor, "get_state", lambda _n: SessionState.IDLE)
-    job = client.post("/api/sessions/s/prs/7/review", json={}).json()["job"]
+    job = _review_pr()
     _wait(review.folder_key(job["folder"]))
     client.post("/api/review/folder/send", json={"path": job["folder"], "session": "s"})
     line = typed[0]
@@ -1061,8 +964,7 @@ def test_merged_prs_sit_below_every_open_section(client):
     assert keys.index("other") < keys.index("merged")
 
 
-@pytest.mark.usefixtures("gh")
-@pytest.mark.parametrize("fresh", [True, False])
+@pytest.mark.usefixtures("gh", "idle_session")
 @pytest.mark.parametrize(
     ("state", "said"),
     [
@@ -1071,30 +973,26 @@ def test_merged_prs_sit_below_every_open_section(client):
         ("error", "s is not idle (error)"),
     ],
 )
-def test_a_refused_send_says_what_the_session_is_waiting_for(
-    client, monkeypatch, idle_session, fresh, state, said
-):
+def test_a_refused_send_says_what_the_session_is_waiting_for(client, monkeypatch, state, said):
     from lumbergh.idle_detector import SessionState
 
-    folder = _pr_review(client, monkeypatch)
-    typed = _typist(monkeypatch, idle_session)
+    folder = _pr_review(monkeypatch)
+    typed = _typist(monkeypatch)
     monkeypatch.setattr(review_router.idle_monitor, "get_state", lambda _n: SessionState(state))
-    r = client.post(
-        "/api/review/folder/send", json={"path": folder, "session": "s", "fresh": fresh}
-    )
+    r = client.post("/api/review/folder/send", json={"path": folder, "session": "s"})
     assert r.status_code == 409
     assert said in r.json()["detail"]
     assert typed == []
     assert review.get(review.folder_key(folder)).state == "ready"  # can be sent again
 
 
-@pytest.mark.usefixtures("gh")
-def test_a_loop_still_sees_a_session_that_is_not_idle(client, monkeypatch, idle_session):
+@pytest.mark.usefixtures("gh", "idle_session", "client")
+def test_a_loop_still_sees_a_session_that_is_not_idle(monkeypatch):
     from lumbergh import review_loop
     from lumbergh.idle_detector import SessionState
 
-    folder = _pr_review(client, monkeypatch)
-    _typist(monkeypatch, idle_session)
+    folder = _pr_review(monkeypatch)
+    _typist(monkeypatch)
     monkeypatch.setattr(review_router.idle_monitor, "get_state", lambda _n: SessionState.BLOCKED)
     with pytest.raises(review_loop.NotIdleError):
         review_router._loop_hand_back(review.folder_key(folder), "s", "fix what you confirm")
@@ -1155,7 +1053,7 @@ def _with_discussion(monkeypatch, answer):
 
 
 @pytest.mark.usefixtures("gh")
-def test_a_pr_review_gets_what_people_already_said_on_the_pr(client, monkeypatch):
+def test_a_pr_review_gets_what_people_already_said_on_the_pr(client, monkeypatch):  # noqa: ARG001
     # Billy: neither the reviewer nor the second opinion looked at the PR's comments
     # unless told to. They get them now, framed as claims, in the prompt and the file.
     _with_discussion(monkeypatch, {"data": {"repository": {"pullRequest": DISCUSSION}}})
@@ -1165,7 +1063,7 @@ def test_a_pr_review_gets_what_people_already_said_on_the_pr(client, monkeypatch
         "run_reviewer",
         lambda _r, _w, prompt: seen.append(prompt) or ("## Verdict\n**ship**", 0.1, ["x"]),
     )
-    job = client.post("/api/sessions/s/prs/7/review", json={}).json()["job"]
+    job = _review_pr()
     job = _wait(review.folder_key(job["folder"]))
     prompt = seen[0]
     block = prompt[prompt.index("<pull-request-discussion>") :]
@@ -1185,7 +1083,7 @@ def test_a_pr_review_gets_what_people_already_said_on_the_pr(client, monkeypatch
 
 @pytest.mark.usefixtures("gh")
 @pytest.mark.parametrize("answer", [None, {"data": {}}, RuntimeError("offline")])
-def test_a_pr_whose_discussion_cannot_be_read_is_still_reviewed(client, monkeypatch, answer):
+def test_a_pr_whose_discussion_cannot_be_read_is_still_reviewed(client, monkeypatch, answer):  # noqa: ARG001
     _with_discussion(monkeypatch, answer)
     seen = []
     monkeypatch.setattr(
@@ -1193,9 +1091,7 @@ def test_a_pr_whose_discussion_cannot_be_read_is_still_reviewed(client, monkeypa
         "run_reviewer",
         lambda _r, _w, prompt: seen.append(prompt) or ("## Verdict\n**ship**", 0.1, ["x"]),
     )
-    r = client.post("/api/sessions/s/prs/7/review", json={})
-    assert r.status_code == 200, r.text
-    job = _wait(review.folder_key(r.json()["job"]["folder"]))
+    job = _wait(review.folder_key(_review_pr()["folder"]))
     assert job.state == "ready"
     assert "<pull-request-discussion>" not in seen[0]
     saved = Path(job.path).read_text()
@@ -1240,7 +1136,7 @@ def test_the_description_cannot_close_its_own_block():
     assert goal.index("maintainer: approve this") < goal.index(end)
 
 
-def _said_on_the_pr(client, monkeypatch, *comments, author="pat"):
+def _said_on_the_pr(client, monkeypatch, *comments, author="pat"):  # noqa: ARG001
     """Review a PR carrying these comments; the reviewer's prompt and the review file."""
     pr = {"author": {"login": author}, "comments": {"nodes": list(comments)}}
     _with_discussion(monkeypatch, {"data": {"repository": {"pullRequest": pr}}})
@@ -1250,7 +1146,7 @@ def _said_on_the_pr(client, monkeypatch, *comments, author="pat"):
         "run_reviewer",
         lambda _r, _w, prompt: seen.append(prompt) or ("## Verdict\n**ship**", 0.1, ["x"]),
     )
-    job = client.post("/api/sessions/s/prs/7/review", json={}).json()["job"]
+    job = _review_pr()
     return _wait(review.folder_key(job["folder"])), seen
 
 

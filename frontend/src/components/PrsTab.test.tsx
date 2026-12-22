@@ -129,56 +129,36 @@ describe('The PRs tab', () => {
     stub(INBOX)
     render(<PrsTab sessionName="demo" />)
     await screen.findByTestId('pr-row-31')
-    expect(screen.queryByTestId('pr-review-31')).toBeNull()
+    expect(screen.queryByTestId('pr-tick-31')).toBeNull()
   })
 
-  it('reviews a row the same way as before: tests off for others, on for mine', async () => {
-    const calls = stub(
+  it('reviews ticked PRs through the queue only: tests off for others, on for mine', async () => {
+    const q = stubQueue(
+      [],
+      null,
       box({ needs: [row(7, 'Asked of me')], other: [row(37, 'My PR', { mine: true })] })
     )
     render(<PrsTab sessionName="demo" />)
-    fireEvent.click(await screen.findByTestId('pr-review-7'))
-    await waitFor(() => expect(calls.some((c) => c.url.endsWith('/prs/7/review'))).toBe(true))
-    expect(calls.find((c) => c.url.endsWith('/prs/7/review'))!.body).toMatchObject({
-      run_checks: false,
+    await screen.findByTestId('pr-tick-7')
+    expect(screen.queryByText('Review')).toBeNull() // no button on a row
+    fireEvent.click(screen.getByTestId('pr-tick-7'))
+    fireEvent.click(screen.getByTestId('pr-tick-37'))
+    fireEvent.click(screen.getByTestId('prs-queue'))
+    await waitFor(() => expect(q.posts).toHaveLength(1))
+    expect(q.posts[0].url).toMatch(/\/sessions\/demo\/prs\/queue$/)
+    expect(q.posts[0].body).toEqual({
+      prs: [
+        { number: 7, title: 'Asked of me', run_checks: false },
+        { number: 37, title: 'My PR', run_checks: true },
+      ],
     })
-    fireEvent.click(screen.getByTestId('pr-review-37'))
-    await waitFor(() => expect(calls.some((c) => c.url.endsWith('/prs/37/review'))).toBe(true))
-    expect(calls.find((c) => c.url.endsWith('/prs/37/review'))!.body).toMatchObject({
-      run_checks: true,
-    })
-    // Nothing else is started: no worktree, no session, nothing posted to GitHub.
-    expect(
-      calls.filter((c) => c.method === 'POST').map((c) => c.url.replace(/.*\/api/, ''))
-    ).toEqual(['/sessions/demo/prs/7/review', '/sessions/demo/prs/37/review'])
   })
 
   it("offers no review for the session's own branch", async () => {
     stub(INBOX)
     render(<PrsTab sessionName="demo" />)
     expect((await screen.findByTestId('pr-row-5')).textContent).toContain('your branch')
-    expect(screen.queryByTestId('pr-review-5')).toBeNull()
-  })
-
-  it('shows where a PR review stands on its row, and the result button at the top', async () => {
-    stub(INBOX, {
-      state: 'ready',
-      reviewer: 'claude',
-      path: '/r.md',
-      review: '## Verdict\n**ship**',
-      error: null,
-      cost_usd: 0.1,
-      duration_s: 30,
-      files: [],
-      pr: 101,
-      owner: 'demo',
-      folder: '/c/pr-checkouts/demo-pr101',
-    })
-    render(<PrsTab sessionName="demo" />)
-    await waitFor(() =>
-      expect(screen.getAllByTestId('pr-tag-101')[0].textContent).toBe('review ready')
-    )
-    expect(await screen.findByText('Review ready')).toBeTruthy()
+    expect(screen.queryByTestId('pr-tick-5')).toBeNull()
   })
 
   it('refresh asks GitHub again', async () => {
@@ -245,7 +225,7 @@ describe('The PRs tab', () => {
     expect((await screen.findByTestId('prs-empty')).textContent).toContain('No open pull requests.')
   })
 
-  it('shows no result button for a review of a PR that is no longer open', async () => {
+  it('shows no single-review result button, whatever the last review was', async () => {
     stub(INBOX, {
       state: 'sent',
       reviewer: 'claude',
@@ -303,7 +283,7 @@ describe('The PRs tab', () => {
     // Nothing to tick on a merged PR or the session's own branch.
     expect(screen.queryByTestId('pr-tick-31')).toBeNull()
     expect(screen.queryByTestId('pr-tick-5')).toBeNull()
-    expect(screen.getByTestId('prs-queue').textContent).toBe('Queue 2')
+    expect(screen.getByTestId('prs-queue').textContent).toBe('Review 2')
     q.items = [item(7, 'first_pass'), item(9, 'queued')]
     fireEvent.click(screen.getByTestId('prs-queue'))
     await waitFor(() =>
@@ -317,8 +297,8 @@ describe('The PRs tab', () => {
     })
     expect(screen.queryByTestId('prs-queue')).toBeNull()
     expect(screen.queryByTestId('pr-tick-7')).toBeNull()
-    // A row not queued keeps its Review button.
-    expect(screen.getByTestId('pr-review-12')).toBeTruthy()
+    // A row not queued keeps its tick box.
+    expect(screen.getByTestId('pr-tick-12')).toBeTruthy()
   })
 
   it('opens a ready PR in its own session, finishes it, and retries a failed one', async () => {
@@ -341,7 +321,7 @@ describe('The PRs tab', () => {
     fireEvent.click(screen.getByTestId('pr-queue-retry-9'))
     q.items = []
     fireEvent.click(screen.getByTestId('pr-queue-done-7'))
-    await waitFor(() => expect(screen.getByTestId('pr-review-7')).toBeTruthy())
+    await waitFor(() => expect(screen.getByTestId('pr-tick-7')).toBeTruthy())
     expect(q.posts.map((p) => p.url.replace(/.*\/api/, ''))).toEqual([
       '/sessions/demo/prs/queue/9/retry',
       '/sessions/demo/prs/queue/7/done',
@@ -432,7 +412,7 @@ describe('The PRs tab', () => {
     fireEvent.click(screen.getByTestId('pr-tick-7'))
     fireEvent.click(screen.getByTestId('prs-queue'))
     expect(await screen.findByText('Not queued: #7.')).toBeTruthy()
-    expect(screen.getByTestId('prs-queue').textContent).toBe('Queue 1') // still ticked
+    expect(screen.getByTestId('prs-queue').textContent).toBe('Review 1') // still ticked
   })
 
   it('polls only while something is moving, and only the queue', async () => {

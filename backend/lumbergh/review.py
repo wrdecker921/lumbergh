@@ -192,7 +192,7 @@ class Job:
     # For a pull request: what people had already said on it (comments, reviews, review
     # threads), saved after the description so the second opinion sees it too.
     pr_discussion: str | None = None
-    # For a pull request: its GitHub link, the name "Start fresh" gives the session.
+    # For a pull request: its GitHub link.
     pr_url: str | None = None
     # Files left out of the review because the change was too big (see Bundle.cut).
     cut_files: list[str] = field(default_factory=list)

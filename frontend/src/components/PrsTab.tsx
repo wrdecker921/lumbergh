@@ -5,7 +5,6 @@ import { track } from '../utils/track'
 import { enc, getJson } from '../utils/reviewApi'
 import { QueueLeftovers, QueueTag, QueueButtons } from './PrQueue'
 import { usePrQueue, type PrQueue, type QueueItem } from '../hooks/usePrQueue'
-import ReviewChangesButton, { type ReviewJob } from './ReviewChanges'
 import { ReviewedTag, type Reviewed } from './PrReviewed'
 
 /** One pull request, as the backend's PR inbox (lumbergh.pr_triage) lists it. */
@@ -63,14 +62,6 @@ function age(iso: string | null): string {
   return days < 1 ? 'today' : `${days}d`
 }
 
-const JOB_WORDS: Record<string, string> = {
-  running: 'reviewing…',
-  ready: 'review ready',
-  sent: 'sent to Claude',
-  answered: 'answered',
-  error: 'review failed',
-}
-
 /** `refresh` asks GitHub; else the list there is, however old: the tab shows its age. */
 async function fetchInbox(session: string, refresh = false): Promise<PrInbox> {
   const d = (await getJson(
@@ -79,11 +70,6 @@ async function fetchInbox(session: string, refresh = false): Promise<PrInbox> {
   return d && Array.isArray(d.groups)
     ? d
     : { available: false, groups: [], needs: 0, drafts_hidden: 0, reason: d?.detail }
-}
-
-async function fetchJob(session: string): Promise<ReviewJob | null> {
-  const d = await getJson(`${getApiBase()}/sessions/${enc(session)}/review`)
-  return (d.job as ReviewJob | null) ?? null
 }
 
 const CI_DOT: Record<string, { cls: string; label: string }> = {
@@ -112,7 +98,7 @@ function PrFacts({ p }: { p: PrRow }) {
 
 const canReview = (p: PrRow) => !p.own && !p.mergedAt
 
-/** Tick a PR to queue it. */
+/** Tick a PR to review it (one or many, through the queue). */
 function PrTick({ n, queue }: { n: number; queue: PrQueue }) {
   return (
     <input
@@ -120,24 +106,20 @@ function PrTick({ n, queue }: { n: number; queue: PrQueue }) {
       checked={queue.ticked.has(n)}
       onChange={() => queue.toggle(n)}
       className="shrink-0 self-center"
-      aria-label={`Tick #${n} to queue its review`}
+      aria-label={`Tick #${n} to review it`}
       data-testid={`pr-tick-${n}`}
     />
   )
 }
 
-/** The end of a row: where its queued review stands and what to do with it, or Review. */
+/** The end of a row: where its review stands in the queue and what to do with it. */
 function PrAction({
   p,
   queued,
-  busy,
-  onReview,
   queue,
 }: {
   p: PrRow
   queued: QueueItem | undefined
-  busy: number | null
-  onReview: (p: PrRow) => void
   queue: PrQueue
 }) {
   if (queued)
@@ -147,50 +129,23 @@ function PrAction({
         <QueueButtons item={queued} queue={queue} />
       </>
     )
-  if (p.own) return <span>your branch</span>
-  if (!canReview(p)) return null
-  return (
-    <button
-      onClick={() => onReview(p)}
-      disabled={busy !== null}
-      data-track="pr.review"
-      data-testid={`pr-review-${p.number}`}
-      className="px-2.5 py-0.5 rounded border border-action bg-action/25 text-text-primary font-medium hover:bg-action/40 disabled:opacity-50"
-    >
-      {busy === p.number ? 'Starting…' : 'Review'}
-    </button>
-  )
+  return p.own ? <span>your branch</span> : null
 }
 
 /** A row's labels: what needs saying once, and nothing that contradicts the rest. */
-function labels(p: PrRow, status: string | null, queued: boolean) {
-  // Not while a newer review is under way; once answered, its verdict says more than "answered".
-  const answered = status === JOB_WORDS.answered && p.reviewed
-  const reviewed = !queued && (!status || answered) ? p.reviewed : undefined
+function labels(p: PrRow, queued: boolean) {
+  // Not while a newer review is under way.
+  const reviewed = queued ? undefined : p.reviewed
   // About people's reviews on GitHub: beside Lumbergh's own label it reads as untrue.
-  const known = (p.tags ?? []).filter((t) => !((queued || reviewed) && t === 'no review yet'))
-  return { tags: status && !answered ? [status, ...known] : known, reviewed }
+  const tags = (p.tags ?? []).filter((t) => !((queued || reviewed) && t === 'no review yet'))
+  return { tags, reviewed }
 }
 
-/** One PR: CI dot, number and title, then author, age, size, why it is here, and Review. */
-function PrItem({
-  p,
-  status,
-  busy,
-  onReview,
-  queue,
-  sessionName,
-}: {
-  p: PrRow
-  sessionName: string
-  /** Where this PR's review stands, when it has one. */
-  status: string | null
-  busy: number | null
-  onReview: (p: PrRow) => void
-  queue: PrQueue
-}) {
+/** One PR: tick, CI dot, number and title, then author, age, size, why it is here, and where
+ * its review stands. */
+function PrItem({ p, queue, sessionName }: { p: PrRow; sessionName: string; queue: PrQueue }) {
   const queued = queue.items.get(p.number)
-  const { tags, reviewed } = labels(p, status, queued !== undefined)
+  const { tags, reviewed } = labels(p, queued !== undefined)
   const dot = CI_DOT[p.ci ?? '']
   return (
     <li
@@ -239,7 +194,7 @@ function PrItem({
             </span>
           ))}
           {reviewed && <ReviewedTag n={p.number} reviewed={reviewed} sessionName={sessionName} />}
-          <PrAction p={p} queued={queued} busy={busy} onReview={onReview} queue={queue} />
+          <PrAction p={p} queued={queued} queue={queue} />
         </span>
       </div>
       {queued?.note && (
@@ -259,9 +214,6 @@ function PrItem({
 /** The groups (Needs you first), or a quiet line when there is nothing. */
 function PrList({
   inbox,
-  prJob,
-  busy,
-  onReview,
   runChecks,
   setRunChecks,
   queue,
@@ -269,9 +221,6 @@ function PrList({
 }: {
   sessionName: string
   inbox: PrInbox | null
-  prJob: ReviewJob | null
-  busy: number | null
-  onReview: (p: PrRow) => void
   runChecks: boolean
   setRunChecks: (on: boolean) => void
   queue: PrQueue
@@ -286,8 +235,6 @@ function PrList({
           : `Can't list pull requests: ${inbox.reason ?? 'gh gave no answer'}`}
       </p>
     )
-  const statusOf = (p: PrRow) =>
-    prJob && prJob.pr === p.number ? (JOB_WORDS[prJob.state] ?? null) : null
   return (
     <>
       {shown.map((g) => (
@@ -301,15 +248,7 @@ function PrList({
           </h3>
           <ul>
             {g.rows.map((p) => (
-              <PrItem
-                key={p.number}
-                p={p}
-                status={statusOf(p)}
-                busy={busy}
-                onReview={onReview}
-                queue={queue}
-                sessionName={sessionName}
-              />
+              <PrItem key={p.number} p={p} queue={queue} sessionName={sessionName} />
             ))}
           </ul>
         </section>
@@ -423,9 +362,9 @@ function RefreshButton({
   )
 }
 
-/** The session's repo's pull requests, grouped by what each needs from you (Needs you first). Review starts the same
- * first-pass review as before (a throwaway copy, read-only on GitHub); its result opens
- * from the button at the top, and goes back to this session for its opinion. */
+/** The session's repo's pull requests, grouped by what each needs from you (Needs you first).
+ * Tick one or more and press Review: each goes through the queue (a throwaway copy,
+ * read-only on GitHub, then a second opinion in a session of its own). */
 export default function PrsTab({
   sessionName,
   onWaiting,
@@ -438,11 +377,8 @@ export default function PrsTab({
   onWaiting?: (n: number) => void
 }) {
   const [inbox, setInbox] = useState<PrInbox | null>(null)
-  const [job, setJob] = useState<ReviewJob | null>(null)
   const [runChecks, setRunChecks] = useState(false)
-  const [busy, setBusy] = useState<number | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
-  const [jobKey, setJobKey] = useState(0)
   const queue = usePrQueue(sessionName, onOpenSession)
 
   const apply = useCallback(
@@ -453,14 +389,12 @@ export default function PrsTab({
     [onWaiting]
   )
   const { refreshing, refreshList, since } = useRefresh(sessionName, inbox, apply, setProblem)
-  const loadJob = () => fetchJob(sessionName).then(setJob)
 
   useEffect(() => track('pr.list'), [])
 
   useEffect(() => {
     let gone = false
     void fetchInbox(sessionName).then((box) => !gone && apply(box))
-    void fetchJob(sessionName).then((j) => !gone && setJob(j))
     return () => {
       gone = true
     }
@@ -479,33 +413,12 @@ export default function PrsTab({
     }
   }, [queued, sessionName, apply])
 
-  const review = async (p: PrRow) => {
-    setBusy(p.number)
-    setProblem(null)
-    const d = await getJson(`${getApiBase()}/sessions/${enc(sessionName)}/prs/${p.number}/review`, {
-      run_checks: Boolean(p.mine) || runChecks,
-    })
-    setBusy(null)
-    if (typeof d.detail === 'string') setProblem(d.detail)
-    await loadJob()
-    setJobKey((k) => k + 1) // remount the result button so it picks the new review up
-  }
-
-  // The latest PR review, while its PR is still open: its result opens from the top.
   const rows = (inbox?.groups ?? []).flatMap((g) => g.rows)
   const ticked = rows.filter((p) => canReview(p) && queue.ticked.has(p.number))
-  const openNumbers = new Set(
-    (inbox?.groups ?? [])
-      .filter((g) => g.key !== 'merged')
-      .flatMap((g) => g.rows.map((p) => p.number))
-  )
-  const prJob = job && job.pr && openNumbers.has(job.pr) && job.state !== 'dismissed' ? job : null
-
   return (
     <div className="h-full flex flex-col text-sm" data-testid="prs-tab">
       <div className="flex items-center gap-2 px-3 py-2 border-b border-border-default">
         <span className="font-medium text-text-primary">Pull requests</span>
-        {prJob && <ReviewChangesButton key={jobKey} sessionName={sessionName} />}
         {ticked.length > 0 && (
           <button
             onClick={() =>
@@ -518,12 +431,12 @@ export default function PrsTab({
               )
             }
             disabled={queue.adding}
-            title="Run the first pass and the second opinion for each ticked PR, two PRs at a time"
+            title="Review each ticked PR: a first pass, then a second opinion in a session of its own, two PRs at a time"
             data-testid="prs-queue"
             data-track="pr.queue"
             className="px-2.5 py-0.5 rounded border border-action bg-action/25 text-text-primary font-medium hover:bg-action/40 disabled:opacity-50"
           >
-            Queue {ticked.length}
+            Review {ticked.length}
           </button>
         )}
         <RefreshButton since={since} refreshing={refreshing} onClick={refreshList} />
@@ -535,9 +448,6 @@ export default function PrsTab({
         {inbox && <QueueLeftovers queue={queue} shown={new Set(rows.map((p) => p.number))} />}
         <PrList
           inbox={inbox}
-          prJob={prJob}
-          busy={busy}
-          onReview={(row) => void review(row)}
           runChecks={runChecks}
           setRunChecks={setRunChecks}
           queue={queue}

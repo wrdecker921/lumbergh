@@ -414,14 +414,16 @@ Worktrees panel: each row has a review button. The same review runs in that fold
 answer goes to a session you pick in the panel (never guessed), or you copy the review's
 path. Send to Claude refuses a session with no Claude running (a shell window).
 
-### The PR queue: several PRs reviewed ahead of you (added 2026-12-19)
+### The PR queue: how every PR is reviewed (added 2026-12-19)
 
-In the PRs tab, tick PRs and press **Queue**. For each one Lumbergh runs the two steps that
-Review plus Send would: the same fresh first pass, then the same hand-back typed into a new
-Claude session made for that PR. The row shows where it is (queued, first pass, second opinion,
+In the PRs tab, tick one PR or several and press **Review**. Since 2026-12-21 this is the only way
+to review a PR: the per-row Review button, sending a PR review into your own session, and its
+"Start fresh" box are gone (QUA-307), so every PR review ends the same way. For each one Lumbergh
+runs two steps: a fresh first pass, then the hand-back typed into a new Claude session made for
+that PR. The row shows where it is (queued, first pass, second opinion,
 ready for you, needs you, failed and why). **Open** goes to that session, with the answer in its
 terminal. **Done** closes the session and deletes its copies; the saved review and
-`reviews/log.jsonl` stay. The Review button and your own session work as before, also meanwhile.
+`reviews/log.jsonl` stay. Your own session is never typed into.
 Nothing is posted to GitHub. Code: `backend/lumbergh/review_queue.py`.
 
 - Two PRs run at a time, and the queue holds eight, because an open session takes about 300 MB.
@@ -442,7 +444,7 @@ Nothing is posted to GitHub. Code: `backend/lumbergh/review_queue.py`.
   new commits.
 - After Done the row says when the PR was reviewed and what came out ("reviewed today: approve"),
   or that only a first pass ran, and whether it has new commits since. Click it to read the saved
-  review. Reviews started with the Review button count too. It asks GitHub nothing extra.
+  review. Reviews from before the change count too. It asks GitHub nothing extra.
 - Forgotten rows close themselves: failed ones after a day, finished ones after three days with
   nothing typed in their session.
 - The page asks for the queue every 5 seconds only while a PR in it is moving, never GitHub.

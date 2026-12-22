@@ -281,10 +281,6 @@ def hook_event(name: str, body: HookEventBody):
     idle_monitor.note_hook(name)
     if body.hook_event_name == "UserPromptSubmit":
         idle_monitor.note_input(name)
-    if body.hook_event_name == "SessionStart" and body.source == "clear":
-        from lumbergh import fresh_start
-
-        fresh_start.note_clear(name)
     _track_schedules(name, body)
     if body.hook_event_name in ("UserPromptSubmit", "Stop"):
         last_reply.touch_activity(name)
