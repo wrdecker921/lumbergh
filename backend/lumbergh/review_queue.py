@@ -1,6 +1,6 @@
-"""The pull-request queue: both review steps for several PRs, run ahead of the user.
+"""The pull-request queue: how every PR is reviewed, one or several, run ahead of the user.
 
-Each queued PR goes through what one click on Review plus Send does, unattended:
+Each ticked PR goes through two steps, unattended:
 
 1. the first pass, the same fresh reviewer over the same throwaway copy of the PR
    (``review_prs.start_review``);

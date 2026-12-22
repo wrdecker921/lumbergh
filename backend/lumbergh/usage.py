@@ -85,7 +85,7 @@ PAGE_EVENTS = (
     "nav.tab.terminal",
     "pr.list",
     "pr.open_github",
-    "pr.review",
+    "pr.review",  # the per-row Review button, gone 2026-12-21: kept for the counts it left
     "pr.queue",
     "pr.queue_open",
     "pr.queue_retry",

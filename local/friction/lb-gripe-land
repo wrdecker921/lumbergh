@@ -267,7 +267,7 @@ GUARDS = {
     "todo_spawn.py", "review.py", "review_pr.py", "review_prs.py", "review_checks.py",
     "review_loop.py", "bill.py", "spawn_delivery.py", "shared.py", "providers.py",
     "commit_message.py", "question_detector.py", "summarize.py", "bill_nudge.py", "babysit.py",
-    "fork.py", "agent_restart.py", "fresh_start.py", "report.py", "promptResolver.ts",
+    "fork.py", "agent_restart.py", "report.py", "promptResolver.ts",
     # What switches the guards on, and keeps the dev sandbox from acting by itself.
     "main.py", "cli.py", "constants.py", "idle_monitor.py",
 }

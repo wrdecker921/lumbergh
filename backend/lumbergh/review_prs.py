@@ -342,7 +342,7 @@ def _fetch_head(workdir: str, remote: str, number: int) -> str:
 
 def prepare(workdir: str, number: int, owner: str, tag: str = "") -> tuple[str, dict, str]:
     """Fetch PR ``number`` and make its throwaway checkout: (folder, pr, base_sha).
-    ``tag`` ends the folder's name, for a copy that must not be the Review button's."""
+    ``tag`` ends the folder's name (the queue's own: a copy per queued row)."""
     pr = _pr(workdir, number)
     fork = _your_fork(workdir)
     remote = fork[0] if fork else "origin"
@@ -394,8 +394,7 @@ def start_review(
     tag: str = "",
     queued: bool = False,
 ) -> tuple[str, review.Job]:
-    """The fresh first pass over PR ``number``, as the Review button and the queue both
-    start it: (job key, job)."""
+    """The fresh first pass over PR ``number``, as the queue starts it: (job key, job)."""
     folder, pr, base = prepare(workdir, number, owner=owner, tag=tag)
     head = _git(folder, "rev-parse", "HEAD")
     said = discussion(workdir, number, folder, head)
