@@ -69,6 +69,22 @@ describe('GripeButton', () => {
     expect(form.getAll('images')).toHaveLength(1)
   })
 
+  it('sends on Ctrl+Enter or Cmd+Enter, never on plain Enter or with nothing to send', async () => {
+    const posts = stub(true)
+    render(<GripeButton />)
+    fireEvent.click(await screen.findByTestId('gripe-btn'))
+    const note = screen.getByTestId('gripe-note')
+    fireEvent.keyDown(note, { key: 'Enter', ctrlKey: true }) // empty: nothing to send
+    fireEvent.change(note, { target: { value: 'tabs too dark' } })
+    fireEvent.keyDown(note, { key: 'Enter' }) // a new line, not a send
+    await new Promise((r) => setTimeout(r, 20))
+    expect(posts).toHaveLength(0)
+    fireEvent.keyDown(note, { key: 'Enter', metaKey: true })
+    await waitFor(() => expect(screen.queryByTestId('gripe-note')).toBeNull())
+    expect(posts).toHaveLength(1)
+    expect(posts[0].get('note')).toBe('tabs too dark')
+  })
+
   it('takes a pasted picture for itself, so the page does not also upload it', async () => {
     stub(true)
     render(<GripeButton />)

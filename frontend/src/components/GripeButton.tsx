@@ -99,6 +99,7 @@ function GripeForm({ onClose }: { onClose: () => void }) {
     setProblem(next.problem)
   }
 
+  const canSend = !busy && (note.trim() !== '' || files.length > 0)
   const send = async () => {
     setBusy(true)
     setProblem(null)
@@ -141,7 +142,7 @@ function GripeForm({ onClose }: { onClose: () => void }) {
         ) : (
           <button
             onClick={send}
-            disabled={busy || (!note.trim() && files.length === 0)}
+            disabled={!canSend}
             data-testid="gripe-send"
             className="px-3 py-1.5 rounded bg-action text-white text-sm hover:opacity-90 disabled:opacity-50"
           >
@@ -168,6 +169,12 @@ function GripeForm({ onClose }: { onClose: () => void }) {
           <textarea
             value={note}
             onChange={(e) => setNote(e.target.value)}
+            onKeyDown={(e) => {
+              // Ctrl+Enter (Cmd+Enter on a Mac) sends, as in Claude; plain Enter is a new line.
+              if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return
+              e.preventDefault()
+              if (canSend) void send()
+            }}
             onPaste={(e) => {
               const pasted = [...e.clipboardData.files]
               if (pasted.length) {
