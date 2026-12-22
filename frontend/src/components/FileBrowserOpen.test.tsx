@@ -125,4 +125,32 @@ describe('FileBrowser opened from a path in the terminal', () => {
     )
     await vi.waitFor(() => expect(document.body.textContent).toContain('HTTP 404'))
   })
+
+  it('scrolls a code file to the line asked for and marks it', async () => {
+    stubFetch()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        String(url).endsWith('/files')
+          ? { ok: true, json: async () => tree }
+          : {
+              ok: true,
+              json: async () => ({
+                content: Array.from({ length: 200 }, (_, i) => `line ${i + 1}`).join('\n'),
+                language: 'typescript',
+                path: 'src/deep/app.ts',
+              }),
+            }
+      )
+    )
+    render(
+      <FileBrowser
+        sessionName="s"
+        openRequest={{ session: 's', path: 'src/deep/app.ts', n: 1, line: 120 }}
+      />
+    )
+    await vi.waitFor(() =>
+      expect(document.querySelector('pre code')?.getAttribute('style') ?? '').toContain('2380px')
+    )
+  })
 })

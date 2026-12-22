@@ -296,9 +296,9 @@ export default function SessionDetail() {
   const handleOpened = useCallback(() => setOpenRequest(null), [])
   const filesShown = effectiveTabVisibility.files !== false
   const handleOpenFile = useCallback(
-    (path: string) => {
+    (path: string, line?: number) => {
       if (!name) return
-      setOpenRequest({ session: name, path, n: ++openCount.current })
+      setOpenRequest({ session: name, path, line, n: ++openCount.current })
       if (!isDesktop) return setMobileTab('files')
       setRightPanel('files')
       if (terminalMaximized) setFocus('none') // the terminal filled the screen: show both

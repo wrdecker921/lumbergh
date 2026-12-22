@@ -508,6 +508,7 @@ interface Props {
   sessionName?: string
   onFocusTerminal?: () => void
   /** A file to open now, e.g. a path clicked in the terminal; `n` makes each click count.
+   * With a line, the code view scrolls to it and marks it.
    * Only for the session it names, and only once: `onOpened` is told when it is done. */
   openRequest?: OpenRequest | null
   onOpened?: () => void
@@ -517,6 +518,7 @@ export interface OpenRequest {
   session: string
   path: string
   n: number
+  line?: number
 }
 
 export default function FileBrowser({
@@ -832,8 +834,29 @@ export default function FileBrowser({
     onOpenedRef.current?.()
     pendingRestoreRef.current = null
     setExpandedDirs((old) => new Set([...old, ...ancestorDirs(openRequest.path)]))
+    setJump(openRequest.line ? { path: openRequest.path, line: openRequest.line } : null)
     void fetchFileContentRef.current(openRequest.path)
   }, [openRequest, sessionName, files, loading])
+
+  // Once that file is on screen as code: scroll its line to a third of the way down and
+  // tint it. Not in a markdown or CSV preview, nor a large file's plain view.
+  const [jump, setJump] = useState<{ path: string; line: number } | null>(null)
+  useEffect(() => {
+    const pre = contentRef.current
+    const code = pre?.querySelector('code')
+    if (!pre || !code) return
+    code.style.backgroundImage = ''
+    if (!jump || selectedFile?.path !== jump.path) return
+    // Measured on the code itself: its own padding and background sit inside the <pre>.
+    const style = getComputedStyle(code)
+    const height = parseFloat(style.lineHeight) || 20
+    const top = (parseFloat(style.paddingTop) || 0) + (jump.line - 1) * height
+    const codeTop =
+      code.getBoundingClientRect().top - pre.getBoundingClientRect().top + pre.scrollTop
+    pre.scrollTop = Math.max(0, codeTop + top - pre.clientHeight / 3)
+    const tint = 'rgba(250, 204, 21, 0.18)'
+    code.style.backgroundImage = `linear-gradient(to bottom, transparent ${top}px, ${tint} ${top}px, ${tint} ${top + height}px, transparent ${top + height}px)`
+  }, [jump, selectedFile])
 
   // Runs after the reset effect above (declaration order), once fetchFileContent
   // exists, and only does anything when a restore is pending.
