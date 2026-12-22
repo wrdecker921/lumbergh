@@ -69,6 +69,22 @@ describe('GripeButton', () => {
     expect(form.getAll('images')).toHaveLength(1)
   })
 
+  it('takes a pasted picture for itself, so the page does not also upload it', async () => {
+    stub(true)
+    render(<GripeButton />)
+    fireEvent.click(await screen.findByTestId('gripe-btn'))
+    const seen: boolean[] = []
+    const page = (e: Event) => seen.push(e.defaultPrevented)
+    document.addEventListener('paste', page)
+    try {
+      fireEvent.paste(screen.getByTestId('gripe-note'), { clipboardData: { files: [png()] } })
+    } finally {
+      document.removeEventListener('paste', page)
+    }
+    expect(seen).toEqual([true]) // SessionDetail's Shared upload skips such a paste
+    expect(await screen.findByAltText('Picture 1')).toBeTruthy()
+  })
+
   it('leaves a new draft open when one closed mid-send gets through', async () => {
     stub(true)
     render(<GripeButton />)

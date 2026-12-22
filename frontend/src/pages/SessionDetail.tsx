@@ -579,6 +579,8 @@ export default function SessionDetail() {
   // Global paste handler for image uploads
   useEffect(() => {
     const handlePaste = async (e: ClipboardEvent) => {
+      // A paste a field already took (the gripe form's pictures) is not also a Shared upload.
+      if (e.defaultPrevented) return
       const items = e.clipboardData?.items
       if (!items) return
 
