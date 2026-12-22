@@ -930,6 +930,10 @@ def why_held(st: dict, mark: dict | None) -> str | None:
         return "it can't be told who sent it, so it waits for your Launch"
     said = plain(mark.get("reason"))
     files = mark_files(mark)
+    # Marks from before this field have none: anything but a plain no holds. He deletes the
+    # picture or the gripe himself; the ticket's first line says what kind of data and where.
+    if mark.get("customer_data") not in (False, None):
+        return "it may hold customer data: look at it first"
     if mark.get("kind") == "feature":
         return said or "it asks for something new"
     if st["size"] != "S":

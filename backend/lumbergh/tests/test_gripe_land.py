@@ -2326,3 +2326,17 @@ def test_a_split_from_that_is_not_a_gripe_id_is_not_kept(world):
     doc.write_text(json.dumps({"split_from": "../../etc"}))
     land(world)
     assert record(world, A)["split_from"] is None
+
+
+@pytest.mark.parametrize("flag", [True, "true", 1, False, None])
+def test_a_gripe_that_may_hold_customer_data_waits_for_him(world, flag):
+    starts(world)
+    ticket(world, A)
+    extra = {} if flag is None else {"customer_data": flag}  # marks from before have none
+    mark(world, A, **extra)
+    land(world)
+    if flag:
+        assert world["todos"].launched == []
+        assert "customer data" in why(world, A)
+    else:
+        assert world["todos"].launched == [A]

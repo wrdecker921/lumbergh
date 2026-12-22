@@ -282,3 +282,17 @@ def test_a_split_cut_off_after_choosing_its_id_is_finished_under_that_id(world):
     assert _split_ids(world) == [wid]
     assert (world["inbox"] / "tickets" / f"{wid}.md").exists()
     assert json.loads((state / f"{wid}.mark").read_text())["kind"] == "feature"
+
+
+def test_customer_data_in_the_new_part_holds_the_fix_too(world):
+    fake = Path(world["env"]["PATH"].split(":")[0]) / "lb-send"
+    fake.write_text(
+        fake.read_text().replace(
+            '"instructions": false', '"instructions": false, "customer_data": true'
+        )
+    )
+    _run(world)
+    assert len(_split_ids(world)) == 1
+    fix = json.loads((world["inbox"] / ".state" / f"{MIXED}.mark").read_text())
+    assert fix["good_to_go"] is False
+    assert "customer data" in fix["reason"]

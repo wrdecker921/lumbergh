@@ -713,7 +713,8 @@ friction checkout so merged gripe code never changes it). Each gripe has a recor
    for Billy's Launch (the Gripes panel, or the todo's launch button). The friction session
    writes a start mark next to each ticket (`~/lb-inbox/tickets/<id>.json`), and plain code
    (`why_held` in lb-gripe-land) decides from its fields: size S in both the mark and the
-   ticket, a fix rather than something new, clear, no question, removes nothing, held no instructions, and it names only app
+   ticket, a fix rather than something new, clear, no question, removes nothing, held no instructions, no
+   possible customer data (the ticket's first line then says what kind and where, never the data), and it names only app
    code under `backend/` and `frontend/`. Text in the gripe or the ticket counts for nothing,
    and lb-gripe-arrived keeps its own copy of the mark (`.state/<id>.mark`), out of the
    friction session's reach.

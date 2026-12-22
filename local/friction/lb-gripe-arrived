@@ -147,6 +147,8 @@ try:
             else "the new part's mark does not say whether the note held orders",
             instructions=True,
         )
+    if wish.get("customer_data") not in (False, None):  # whichever part it sits in
+        hold_fix("the new part of this note may hold customer data: look at it first")
     # The id is chosen once and written down first: a split cut off midway is finished under
     # the same id on the next run, never made twice.
     chosen = state / f"{gid}.split"
