@@ -84,15 +84,24 @@ seal() { # $1 = id. Keep the start mark this session made for this gripe where i
   # gripe that was handed over, and only once. lb-gripe-land reads nothing but this copy.
   local id=$1
   [ -s "$STATE/$id.tries" ] && [ ! -e "$STATE/$id.mark" ] || return 0
-  [ -f "$INBOX/tickets/$id.json" ] && [ ! -L "$INBOX/tickets/$id.json" ] || return 0
+  if [ ! -f "$INBOX/tickets/$id.json" ] || [ -L "$INBOX/tickets/$id.json" ]; then
+    # No mark: the fix waits for Billy anyway. A new part the session did write still gets
+    # its own row, rather than lying unused in tickets/.
+    split_off "$id"
+    return 0
+  fi
   sha256sum <"$INBOX/tickets/$id.md" | cut -d' ' -f1 >"$STATE/$id.mark.sum" &&
     head -c 16384 "$INBOX/tickets/$id.json" >"$STATE/$id.mark.tmp" || return 0
-  split_off "$id" # before the mark goes live, so a hold it adds is there from the start
+  # Before the mark goes live, so a hold the split adds is there from the start. If the split
+  # did not finish for any reason (killed, say), the fix waits for Billy all the same.
+  split_off "$id" ||
+    sed -i -E 's/"good_to_go"[[:space:]]*:[[:space:]]*true/"good_to_go": false/' "$STATE/$id.mark.tmp"
   mv "$STATE/$id.mark.tmp" "$STATE/$id.mark"
 }
 
-split_off() { # $1 = id, being sealed (its mark still in .state/<id>.mark.tmp). The session's second ticket for the new part of its note
-  # (<id>.wish.json, <id>.wish.md) becomes a gripe of its own: same note, pictures and sender,
+split_off() { # $1 = id, being sealed (its mark, if any, still in .state/<id>.mark.tmp).
+  # The session's second ticket for the new part of its note (<id>.wish.json, <id>.wish.md)
+  # becomes a gripe of its own: same note, pictures and sender,
   # its own id, sealed here as a feature (whatever its mark says), so it never starts by itself.
   # Orders anywhere in the note hold the fix too, and a split that fails holds the fix with
   # the wish files kept, so nothing is lost without Billy seeing it.
@@ -138,20 +147,29 @@ try:
             else "the new part's mark does not say whether the note held orders",
             instructions=True,
         )
-    for n in range(1, 6):  # an unused id of the same moment
-        hexed = hashlib.sha256(f"{gid} wish {n}".encode()).hexdigest()[:4]
-        wid = f"{gid.rsplit('-', 1)[0]}-{hexed}"
-        taken = (
-            inbox / "gripes" / wid,
-            tickets / f"{wid}.md",
-            tickets / f"{wid}.json",
-            state / f"{wid}.json",
-            state / f"{wid}.mark",
-        )
-        if wid != gid and not any(os.path.lexists(p) for p in taken):
-            break
-    else:
-        raise ValueError("no free id")
+    # The id is chosen once and written down first: a split cut off midway is finished under
+    # the same id on the next run, never made twice.
+    chosen = state / f"{gid}.split"
+    try:
+        wid = chosen.read_text().strip()
+    except OSError:
+        wid = ""
+    if not (len(wid) == len(gid) and wid[:-4] == gid[:-4] and wid != gid):
+        for n in range(1, 6):  # an unused id of the same moment
+            hexed = hashlib.sha256(f"{gid} wish {n}".encode()).hexdigest()[:4]
+            wid = f"{gid.rsplit('-', 1)[0]}-{hexed}"
+            taken = (
+                inbox / "gripes" / wid,
+                tickets / f"{wid}.md",
+                tickets / f"{wid}.json",
+                state / f"{wid}.json",
+                state / f"{wid}.mark",
+            )
+            if wid != gid and not any(os.path.lexists(p) for p in taken):
+                break
+        else:
+            raise ValueError("no free id")
+        chosen.write_text(wid + "\n")
     doc = json.loads((src / "gripe.json").read_text()[:65536])
     if not isinstance(doc, dict):
         raise ValueError("gripe.json is not an object")
@@ -159,13 +177,15 @@ try:
     if "id" in doc:
         doc["id"] = wid
     # Built aside, under a name no gripe has, and moved in place last but one.
+    home = inbox / "gripes" / wid
     build = inbox / "gripes" / f".split-{wid}"
-    shutil.rmtree(build, ignore_errors=True)
-    build.mkdir()
-    for pic in sorted(src.glob("img-*")):
-        if pic.is_file() and not pic.is_symlink():
-            shutil.copyfile(pic, build / pic.name)
-    (build / "gripe.json").write_text(json.dumps(doc, indent=2) + "\n")
+    if not home.is_dir():
+        shutil.rmtree(build, ignore_errors=True)
+        build.mkdir()
+        for pic in sorted(src.glob("img-*")):
+            if pic.is_file() and not pic.is_symlink():
+                shutil.copyfile(pic, build / pic.name)
+        (build / "gripe.json").write_text(json.dumps(doc, indent=2) + "\n")
     wish.update(id=wid, kind="feature", good_to_go=False, split_from=gid)
     # Cut at a whole character: lb-gripe-land reads the ticket as text.
     ticket = wmd.read_bytes()[:65536].decode("utf-8", "ignore").encode()
@@ -173,7 +193,8 @@ try:
     (state / f"{wid}.mark").write_text(json.dumps(wish, indent=1))
     (state / f"{wid}.tries").write_text("split\n")
     (state / f"{wid}.todo").touch()  # never handed over: this is its ticket
-    build.rename(inbox / "gripes" / wid)
+    if not home.is_dir():
+        build.rename(home)
     (tickets / f"{wid}.json").write_text(json.dumps(wish, indent=1))
     (tickets / f"{wid}.md").write_bytes(ticket)  # last: lb-gripe-land starts from tickets
 except Exception as e:  # noqa: BLE001
@@ -182,6 +203,8 @@ except Exception as e:  # noqa: BLE001
     sys.exit(1)
 PY
     rm -f "$INBOX/tickets/$id.wish.json" "$INBOX/tickets/$id.wish.md"
+  else
+    return 1
   fi
 }
 

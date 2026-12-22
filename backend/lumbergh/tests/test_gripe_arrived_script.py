@@ -234,3 +234,51 @@ def test_a_split_that_fails_holds_the_fix_and_keeps_what_was_written(world):
     assert "could not be split off" in fix["reason"]
     assert (world["inbox"] / "tickets" / f"{MIXED}.wish.json").exists()
     assert not list((world["inbox"] / "gripes").glob(".split-*"))
+
+
+def test_a_session_that_skips_the_fixs_mark_still_gets_the_new_part_its_own_row(world):
+    fake = Path(world["env"]["PATH"].split(":")[0]) / "lb-send"
+    # For the mixed gripe the session writes the wish files and the fix's ticket, no mark.
+    fake.write_text(
+        fake.read_text().replace(
+            "*gripes/*) id=",
+            f"*/{MIXED}/*) printf '# Fix it [S]\\n' > {world['inbox']}/tickets/{MIXED}.md;;\n  *gripes/*) id=",
+        )
+    )
+    _run(world)
+    assert len(_split_ids(world)) == 1
+    assert not (world["inbox"] / ".state" / f"{MIXED}.mark").exists()  # the fix waits for him
+    assert not list((world["inbox"] / "tickets").glob("*.wish.*"))
+
+
+def test_a_split_killed_midway_holds_the_fix_and_is_finished_once_later(world):
+    bindir = Path(world["env"]["PATH"].split(":")[0])
+    fake = bindir / "lb-send"
+    fake.write_text(  # the fix's own mark says it may start
+        fake.read_text().replace(
+            'printf "{\\"id\\": \\"$id\\"}"',
+            'printf "{\\"id\\": \\"$id\\", \\"good_to_go\\": true}"',
+        )
+    )
+    shim = bindir / "python3"
+    shim.write_text("#!/bin/sh\nkill -9 $$\n")  # python dies before it does anything
+    shim.chmod(0o755)
+    _run(world)
+    state = world["inbox"] / ".state"
+    assert json.loads((state / f"{MIXED}.mark").read_text())["good_to_go"] is False
+    assert json.loads((state / f"{GOOD}.mark").read_text())["good_to_go"] is True  # no split
+    assert (world["inbox"] / "tickets" / f"{MIXED}.wish.md").exists()  # kept
+    assert _split_ids(world) == []
+
+
+def test_a_split_cut_off_after_choosing_its_id_is_finished_under_that_id(world):
+    state = world["inbox"] / ".state"
+    state.mkdir(parents=True, exist_ok=True)
+    wid = MIXED[:-4] + "dddd"
+    (state / f"{MIXED}.split").write_text(wid + "\n")
+    (world["inbox"] / "gripes" / wid).mkdir()  # moved in place, then the run stopped
+    (world["inbox"] / "gripes" / wid / "gripe.json").write_text('{"split_from": "x"}')
+    _run(world)
+    assert _split_ids(world) == [wid]
+    assert (world["inbox"] / "tickets" / f"{wid}.md").exists()
+    assert json.loads((state / f"{wid}.mark").read_text())["kind"] == "feature"

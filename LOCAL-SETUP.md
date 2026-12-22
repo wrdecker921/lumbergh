@@ -724,7 +724,9 @@ friction checkout so merged gripe code never changes it). Each gripe has a recor
    mark says. The fix goes on under the gripe's own id by the rules above; the new part waits
    under Features, its row saying "the new part of gripe <last 4>". Tangled ones stay one
    ticket, a feature, and its reason says why. Orders anywhere in the note hold the fix too,
-   and a split that fails holds the fix and keeps the wish files, with the reason.
+   and a split that fails holds the fix and keeps the wish files, with the reason. A split cut off
+   midway is finished under the same id on the next run (`.state/<id>.split`), and the fix waits
+   for Billy whenever the split did not finish.
    At most two of these run at once, and one waits while an unlanded gripe changes the same
    file ("Waiting to start" says which). Billy's own Launch skips the line.
    **Switch it off:** `touch ~/lb-inbox/no-auto-start` (remove the file to switch it on).
