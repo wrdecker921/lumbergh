@@ -328,10 +328,28 @@ function useRefresh(
       if (!document.hidden && t - Date.parse(at) >= HOUR && t - tried.current >= AGAIN)
         void refreshList()
     }
+    // Another window, or another worktree of the repo, may have refreshed the list the
+    // server keeps for the whole repo: read it again (asks GitHub nothing) and take it when
+    // it is newer, so the "updated" label never vouches for a list this tab alone still has.
+    const catchUp = () => {
+      if (document.hidden) return
+      void fetchInbox(session).then((box) => {
+        if (gone.current || !box.available || !box.fetched_at) return
+        if (Date.parse(box.fetched_at) > Date.parse(at)) apply(box)
+      })
+    }
+    const tick = () => {
+      look()
+      catchUp()
+    }
     look()
-    const timer = setInterval(look, 60_000)
-    return () => clearInterval(timer)
-  }, [at, refreshList])
+    const timer = setInterval(tick, 60_000)
+    document.addEventListener('visibilitychange', catchUp)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', catchUp)
+    }
+  }, [at, refreshList, session, apply])
 
   return { refreshing, refreshList: () => void refreshList(), since: sinceWords(at, now) }
 }

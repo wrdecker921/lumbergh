@@ -3,7 +3,7 @@
  */
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { ThemeProvider } from '../hooks/useTheme'
-import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, cleanup, fireEvent, waitFor, act } from '@testing-library/react'
 import PrsTab from './PrsTab'
 
 afterEach(() => {
@@ -181,6 +181,31 @@ describe('The PRs tab', () => {
     // Shown at once, and refreshed meanwhile: nobody waits for it.
     expect((await screen.findByTestId('prs-since')).textContent).toBe('updated 1h ago')
     await waitFor(() => expect(later.filter((c) => c.url.includes('refresh=1'))).toHaveLength(1))
+  })
+
+  it("picks up the repo's newer shared list each minute, without asking GitHub", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const calls = stub({ ...INBOX, fetched_at: ago(30) })
+      render(<PrsTab sessionName="demo" />)
+      await screen.findByTestId('pr-row-7')
+      expect(screen.getByTestId('prs-since').textContent).toBe('updated 30m ago')
+      // Another worktree of the repo refreshed the server's list meanwhile.
+      const newer = stub(box({ needs: [row(44, 'New one')] }, { fetched_at: ago(0) }))
+      await act(() => vi.advanceTimersByTimeAsync(60_000))
+      await waitFor(() => expect(screen.getByTestId('pr-row-44')).toBeTruthy())
+      expect(screen.queryByTestId('pr-row-7')).toBeNull()
+      // Stamped a minute ago on the test's moved clock: the shared list's age, not 31m.
+      expect(screen.getByTestId('prs-since').textContent).toBe('updated 1m ago')
+      expect([...calls, ...newer].some((c) => c.url.includes('refresh=1'))).toBe(false)
+      // An older list than the tab's is not taken.
+      stub(box({ needs: [row(55, 'Stale copy')] }, { fetched_at: ago(90) }))
+      await act(() => vi.advanceTimersByTimeAsync(60_000))
+      expect(screen.getByTestId('pr-row-44')).toBeTruthy()
+      expect(screen.queryByTestId('pr-row-55')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('a refresh that ends after leaving the tab says nothing to the next session', async () => {
