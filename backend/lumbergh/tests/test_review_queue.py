@@ -743,3 +743,18 @@ def test_fetching_a_pr_adds_no_ref_and_no_tag(q, client, repo, tmp_path, github)
     _add(client, 7)
     _until(lambda: q.typed)
     assert _git(repo, "for-each-ref") == before
+
+
+def test_every_worktree_of_a_repo_shows_the_same_queue(q, client, repo, tmp_path):  # noqa: F811
+    # Before, the queue was kept per folder: a PR queued from the repo's own session showed
+    # as an ordinary row, with a tick box, in a worktree's PRs tab, and could be queued twice.
+    side = tmp_path / "side-worktree"
+    _git(repo, "worktree", "add", "-q", "--detach", str(side))
+    q.go.clear()
+    _add(client, 7)
+    _until(lambda: q.now == 1)
+    there = review_queue.rows(str(side))
+    assert [(r["number"], r["state"]) for r in there] == [(7, "first_pass")]
+    assert review_queue.add(str(side), [{"number": 7, "title": "PR 7"}]) is None
+    assert len(review_queue._items) == 1  # not queued a second time from the worktree
+    q.go.set()

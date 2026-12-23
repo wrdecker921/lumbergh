@@ -173,6 +173,21 @@ def _repo(workdir: str) -> str:
     return next((i.repo for i in _items if i.desk and _same(i.desk, path)), path)
 
 
+_keys: dict[str, str] = {}
+
+
+def _key(path: str) -> str:
+    """The repo behind a folder, the same for all its worktrees (review_prs._repo_key), so a
+    PR queued from one worktree shows in the PRs tab of every other. Asked of git once per
+    folder: rows() is polled while something moves."""
+    if path in _keys:
+        return _keys[path]
+    key = review_prs._repo_key(path)
+    if key:  # a failed look is tried again next time, not kept
+        _keys[path] = key
+    return key or path
+
+
 def repo_of(workdir: str) -> str:
     _load()
     with _lock:
@@ -184,8 +199,8 @@ def _same(a: str, b: str) -> bool:
 
 
 def _find(repo: str, number: int) -> Item | None:
-    repo = _repo(repo)
-    return next((i for i in _items if i.repo == repo and i.number == number), None)
+    key = _key(_repo(repo))
+    return next((i for i in _items if _key(i.repo) == key and i.number == number), None)
 
 
 def holds(folder: str) -> bool:
@@ -201,11 +216,12 @@ def running() -> bool:
 
 
 def rows(repo: str) -> list[dict]:
-    """The queue for one repo, oldest first, as the PRs tab shows it. Reads no git, gh or
-    tmux, so it is cheap to ask for while something runs."""
+    """The queue for one repo, every worktree of it, oldest first, as the PRs tab shows it.
+    Reads no gh or tmux, and git only once per folder (_key), so it is cheap to ask for
+    while something runs."""
     _load()
     with _lock:
-        where = _repo(repo)
+        where = _key(_repo(repo))
         for item in _items:
             _settle(item)
         return [
@@ -217,7 +233,7 @@ def rows(repo: str) -> list[dict]:
                 "session": i.session if i.state != "queued" else None,
             }
             for i in _items
-            if i.repo == where
+            if _key(i.repo) == where
         ]
 
 
@@ -821,4 +837,5 @@ def reset() -> None:
             _timer = None
         _items.clear()
         _running.clear()
+        _keys.clear()
         _loaded = False
