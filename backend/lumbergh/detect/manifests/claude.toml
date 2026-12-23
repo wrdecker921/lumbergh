@@ -46,7 +46,8 @@ priority = 780
 region = "recent"
 not_footer = true
 contains = ["trust this folder"]
-line_regex = "^\\s*❯?\\s*\\d+\\.\\s*yes\\b"
+# Numbered up to Claude Code 2.1.355; a plain list from 2.1.357.
+line_regex = "^\\s*❯?\\s*(?:\\d+\\.\\s*)?yes\\b"
 
 # Interactive login / auth prompts.
 [[rules]]

@@ -32,7 +32,17 @@ DEFAULT_POLL = 0.5
 MAX_SEND_ATTEMPTS = 3
 
 _TRUST_MARKER = "trust this folder"
-_YES_OPTION = re.compile(r"^\s*❯?\s*\d+\.\s*yes\b", re.IGNORECASE | re.MULTILINE)  # noqa: RUF001
+# Numbered ("❯ 1. Yes, I trust this folder") up to Claude Code 2.1.355; from 2.1.357 a plain  # noqa: RUF003
+# list ("Trust this folder?", "❯ No, exit", "Yes, I trust this folder") with No selected first.  # noqa: RUF003
+_YES_OPTION = re.compile(r"^\s*❯?\s*(?:\d+\.\s*)?yes\b", re.IGNORECASE | re.MULTILINE)  # noqa: RUF001
+_YES_SELECTED = re.compile(r"^\s*❯\s*(?:\d+\.\s*)?yes\b", re.IGNORECASE | re.MULTILINE)  # noqa: RUF001
+TRUST_MOVES = 3  # down-arrow presses, at most, to reach Yes
+
+# What moves on an agent's screen without meaning anything: Claude Code's seasonal snow
+# (2.1.357, "/snow to turn off") and its spinner glyphs. Compared without them, a waiting
+# agent holds still; a working one still moves, by its spinner's words and timer.
+_DECORATION = re.compile("[\u2800-\u28ff✻✶✳✢❄❅❆⋆✦✧*]")
+_WORKING = "esc to interrupt"
 
 # Positive evidence that an agent TUI is on screen (ready or working), as opposed
 # to a bare shell still about to launch it. Guards against the original bug —
@@ -96,11 +106,18 @@ def _input_box_text(content: str) -> str | None:
     return matches[-1] if matches else None
 
 
+def _still(content: str) -> str:
+    """The screen without what moves for show, to tell waiting from working."""
+    return "\n".join(_DECORATION.sub(" ", line).rstrip() for line in content.splitlines())
+
+
 def _is_ready(content: str, prev: str | None) -> bool:
-    """The agent's input prompt is up and settled, not a shell or a dialog."""
+    """The agent's input prompt is up and settled, not a shell, a dialog or a turn."""
     return (
-        content == prev
+        prev is not None
+        and _still(content) == _still(prev)
         and _is_agent_tui(content)
+        and _WORKING not in content.lower()
         and classify_overrides(content) != SessionState.BLOCKED
     )
 
@@ -126,13 +143,18 @@ def deliver_when_ready(
     ref = tmux_ref(name)
     deadline = clock() + ready_timeout
     answered_trust = False
+    moves = 0
     prev: str | None = None
     while clock() < deadline:
         content = capture(ref) or ""
         if _is_trust_dialog(content):
-            if not answered_trust:
-                press(ref, "Enter")  # default option is "Yes, I trust this folder"
-                answered_trust = True
+            if _YES_SELECTED.search(content):
+                if not answered_trust:
+                    press(ref, "Enter")  # "Yes, I trust this folder"
+                    answered_trust = True
+            elif moves < TRUST_MOVES:
+                press(ref, "Down")  # newer dialogs put "No, exit" first
+                moves += 1
             prev = None
             sleep(poll)
             continue
@@ -266,8 +288,10 @@ def _looks_started(content: str, ready_snapshot: str, prev: str | None) -> bool:
     or the input box is empty again. Neither counts while the box still holds the brief:
     a notice can move the pane with the text sitting there unsent.
     """
-    if content == ready_snapshot or _holds_unsent_text(content, ready_snapshot):
+    if _still(content) == _still(ready_snapshot) or _holds_unsent_text(content, ready_snapshot):
         return False
-    if prev is not None and content != prev:
+    if _WORKING in content.lower():  # a turn is running, and the brief is not left in the box
+        return True
+    if prev is not None and _still(content) != _still(prev):
         return True
     return _input_box_text(content) == ""

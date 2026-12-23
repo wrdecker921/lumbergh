@@ -307,3 +307,93 @@ def test_context_used_returns_both_halves_of_the_readout():
     assert context_used(_live_pane("127k (13%)")) == (127.0, 13.0)
     assert context_used(_live_pane("0k (0%)")) == (0.0, 0.0)
     assert context_used("no readout here") is None
+
+
+# Claude Code 2.1.357, as captured on the desktop (2026-12-22; path and tips shortened).
+TRUST_357 = """\
+────────────────────────────────────────────────────────
+ Trust this folder?
+ /home/u/app-worktrees/fix
+ Files here can run code without asking. Learn more
+ ❯ No, exit
+   Yes, I trust this folder
+ enter to confirm · esc to cancel
+"""
+TRUST_357_YES = TRUST_357.replace(" ❯ No, exit\n   Yes", "   No, exit\n ❯ Yes")
+
+
+def ready_357(snow: str) -> str:
+    """Its waiting screen, with the seasonal snow drifting over it (it never holds still)."""
+    return f"""\
+ ▐▛███▜▌   Claude Code v2.1.357
+▝▜█████▛▘  Opus 5.6 with medium effort
+{snow}
+  ✉ You've got mail · a letter from the Claude Code team · /letter to open
+                                     /snow to turn off
+────────────────────────────────────────────────────────
+❯ Try "how do I log an error?"
+────────────────────────────────────────────────────────
+  Opus 5.6  master  ~$0.00
+  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents
+"""
+
+
+SNOWING = [
+    ready_357(f) for f in ("✻  ✻     *    ⢀   ⠠", "   ⠈    ✻  ⡀      *", "⢀     *      ✻   ⠂")
+]
+
+
+def test_the_2_1_357_trust_dialog_is_moved_to_yes_and_never_answered_no():
+    fake = Fake([TRUST_357, TRUST_357_YES, *SNOWING, *WORKING])
+    result = fake.run()
+    assert result.delivered is True
+    assert fake.keys == ["Down", "Enter"]  # Enter only once Yes is the selected line
+    assert fake.sent == ["BRIEF"]
+
+
+def test_a_trust_dialog_that_never_reaches_yes_is_left_alone():
+    fake = Fake([TRUST_357])  # Down changes nothing on this pane
+    result = fake.run(ready_timeout=5)
+    assert result.delivered is False
+    assert "Enter" not in fake.keys
+    assert fake.keys == ["Down"] * 3
+    assert fake.sent == []
+
+
+def test_a_waiting_agent_under_falling_snow_is_ready():
+    fake = Fake([BOOTING, *SNOWING, *WORKING])
+    result = fake.run()
+    assert result.delivered is True
+    assert fake.sent == ["BRIEF"]
+
+
+def test_snow_is_not_taken_for_a_start_when_the_brief_went_nowhere():
+    fake = Fake([*SNOWING[:2], *(SNOWING * 40)])  # ready, then nothing but drifting snow
+    result = fake.run(confirm_timeout=3)
+    assert result.delivered is False
+    assert fake.sent == ["BRIEF"] * 3
+
+
+def test_a_turn_that_holds_still_for_a_moment_is_not_ready():
+    busy = "● Reading the repo…\n\n✻ Working… (4s · esc to interrupt)\n  ⏵⏵ auto mode on\n"
+    fake = Fake([busy, busy.replace("✻", "✶")])
+    result = fake.run(ready_timeout=3)
+    assert result.delivered is False
+    assert fake.sent == []
+
+
+def test_a_turn_is_a_start_even_when_only_its_timer_moves_between_looks():
+    # The box still shows its placeholder; between two looks the timer may not tick.
+    turn = ready_357("").replace("  ⏵⏵", "  ✻ Working… (2s · esc to interrupt)\n  ⏵⏵")
+    fake = Fake([*SNOWING[:2], turn, turn, turn])
+    result = fake.run()
+    assert result.delivered is True
+    assert fake.sent == ["BRIEF"]  # never typed twice
+
+
+def test_the_dashboard_shows_a_session_parked_on_the_2_1_357_trust_dialog_as_blocked():
+    from lumbergh.idle_detector import SessionState
+    from lumbergh.spawn_delivery import classify_overrides
+
+    assert classify_overrides(TRUST_357) == SessionState.BLOCKED
+    assert classify_overrides(TRUST) == SessionState.BLOCKED
