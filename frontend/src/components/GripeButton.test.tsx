@@ -101,6 +101,24 @@ describe('GripeButton', () => {
     expect(await screen.findByAltText('Picture 1')).toBeTruthy()
   })
 
+  it('takes a pasted picture wherever the cursor is while it is open, once', async () => {
+    stub(true)
+    render(<GripeButton />)
+    fireEvent.click(await screen.findByTestId('gripe-btn'))
+    const seen: boolean[] = []
+    const page = (e: Event) => seen.push(e.defaultPrevented)
+    document.addEventListener('paste', page)
+    try {
+      fireEvent.paste(screen.getByText('Add picture'), { clipboardData: { files: [png('b.png')] } })
+      fireEvent.paste(document.body, { clipboardData: { files: [png('c.png')] } })
+    } finally {
+      document.removeEventListener('paste', page)
+    }
+    expect(seen).toEqual([true, true]) // the page's Shared upload skips both
+    expect(await screen.findByAltText('Picture 2')).toBeTruthy()
+    expect(screen.queryByAltText('Picture 3')).toBeNull()
+  })
+
   it('leaves a new draft open when one closed mid-send gets through', async () => {
     stub(true)
     render(<GripeButton />)

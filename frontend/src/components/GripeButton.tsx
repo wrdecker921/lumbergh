@@ -98,6 +98,22 @@ function GripeForm({ onClose }: { onClose: () => void }) {
     setFiles(next.files)
     setProblem(next.problem)
   }
+  const addRef = useRef(add)
+  addRef.current = add
+
+  // While the form is open, a pasted picture is its own, wherever the cursor is (the note,
+  // the Add picture button, anywhere on the page). Caught on the way down, before the page's
+  // own paste handler, which then leaves it alone (it skips a paste already taken).
+  useEffect(() => {
+    const take = (e: ClipboardEvent) => {
+      const pasted = [...(e.clipboardData?.files ?? [])]
+      if (!pasted.length) return
+      e.preventDefault()
+      addRef.current(pasted)
+    }
+    window.addEventListener('paste', take, true)
+    return () => window.removeEventListener('paste', take, true)
+  }, [])
 
   const canSend = !busy && (note.trim() !== '' || files.length > 0)
   const send = async () => {
@@ -174,13 +190,6 @@ function GripeForm({ onClose }: { onClose: () => void }) {
               if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return
               e.preventDefault()
               if (canSend) void send()
-            }}
-            onPaste={(e) => {
-              const pasted = [...e.clipboardData.files]
-              if (pasted.length) {
-                e.preventDefault()
-                add(pasted)
-              }
             }}
             autoFocus
             rows={4}
