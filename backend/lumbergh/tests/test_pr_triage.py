@@ -31,7 +31,15 @@ def pr(number, *, author="pat", age_h=2, draft=False, decision="REVIEW_REQUIRED"
         "headRefName": f"b{number}",
         "body": parts.get("body", ""),
         "author": {"login": author},
-        "reviewRequests": {"nodes": [{"requestedReviewer": r} for r in parts.get("requests", [])]},
+        "reviewRequests": {
+            "nodes": [
+                # A (reviewer, asCodeOwner) pair, or a bare reviewer (asCodeOwner false).
+                {"requestedReviewer": r[0], "asCodeOwner": r[1]}
+                if isinstance(r, tuple)
+                else {"requestedReviewer": r, "asCodeOwner": False}
+                for r in parts.get("requests", [])
+            ]
+        },
         "reviews": {
             "nodes": [
                 {"author": {"login": who}, "state": st, "submittedAt": iso(h), "body": b}
@@ -105,12 +113,31 @@ def test_a_request_of_me_or_my_team_needs_me_with_one_tag():
             pr(3, requests=[OTHER_TEAM]),
         ]
     )
-    for n in (1, 2):
+    for n, tag in ((1, "requested"), (2, "team")):
         key, row = where(res, n)
         assert key == "needs"
-        assert row["tags"] == ["requested"]
+        assert row["tags"] == [tag]
     assert where(res, 3)[0] == "other"
     assert res["needs"] == 2
+
+
+def test_a_code_owner_request_is_tagged_apart_from_one_of_me_by_name():
+    res = run(
+        [
+            pr(60, requests=[(MY_TEAM, True)], request_events=[(MY_TEAM, 3)]),
+            pr(61, requests=[MY_TEAM], request_events=[(MY_TEAM, 3)]),
+            # Asked by name and through the team: by name wins.
+            pr(62, requests=[(MY_TEAM, True), USER_ME], request_events=[(USER_ME, 3)]),
+            # Code owner, but not my team: not mine.
+            pr(63, requests=[(OTHER_TEAM, True)]),
+        ]
+    )
+    assert where(res, 60)[1]["tags"] == ["code owner"]
+    assert where(res, 61)[1]["tags"] == ["team"]
+    assert where(res, 62)[1]["tags"] == ["requested"]
+    assert where(res, 63)[0] == "other"
+    # By name first, then code owner, then team.
+    assert [r["number"] for r in group(res, "needs")] == [62, 60, 61]
 
 
 def test_a_mention_counts_until_i_answer_it():

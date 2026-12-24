@@ -40,7 +40,7 @@ _PR_FIELDS = """
   number title url isDraft createdAt updatedAt mergedAt additions deletions
   reviewDecision headRefName headRefOid body
   author { login }
-  reviewRequests(first: 20) { nodes { requestedReviewer {
+  reviewRequests(first: 20) { nodes { asCodeOwner requestedReviewer {
     __typename ... on User { login } ... on Team { slug name } } } }
   reviews(last: 40) { nodes { author { login } state submittedAt body } }
   comments(last: 40) { nodes { author { login } createdAt body } }
@@ -75,7 +75,9 @@ GROUPS = [
     ("merged", f"Merged (last {MERGED_HOURS} hours)"),
 ]
 # Inside "Needs you": what pinned it there, most urgent first.
-_NEEDS_ORDER = ["back to you", "mentioned", "requested"]
+# A review asked of you by name ("requested") ranks above one that reached you only
+# through a team: by CODEOWNERS ("code owner") or by hand ("team").
+_NEEDS_ORDER = ["back to you", "mentioned", "requested", "code owner", "team"]
 
 _VERDICTS = ("APPROVED", "CHANGES_REQUESTED")
 
@@ -146,11 +148,24 @@ def _my_last_word(pr: dict, me: str) -> datetime | None:
     return max(times) if times else None
 
 
-def _requested(pr: dict, me: str, teams: set[str]) -> tuple[bool, datetime | None]:
-    """Asked of you or your team now; when (the latest such request event)."""
-    asked = any(
-        _reviewer_is_me(n.get("requestedReviewer"), me, teams) for n in _nodes(pr, "reviewRequests")
-    )
+def _requested(pr: dict, me: str, teams: set[str]) -> tuple[str | None, datetime | None]:
+    """How it is asked of you now, and when (the latest such request event).
+
+    "requested": of you by name; "code owner": only of a team of yours, which GitHub
+    asked through CODEOWNERS; "team": only of a team of yours otherwise; None: not asked.
+    """
+    mine = [
+        n
+        for n in _nodes(pr, "reviewRequests")
+        if _reviewer_is_me(n.get("requestedReviewer"), me, teams)
+    ]
+    asked: str | None
+    if any((n.get("requestedReviewer") or {}).get("__typename") == "User" for n in mine):
+        asked = "requested"
+    elif any(n.get("asCodeOwner") for n in mine):
+        asked = "code owner"
+    else:
+        asked = "team" if mine else None
     when = [
         t
         for e in _nodes(pr, "timelineItems")
@@ -295,7 +310,8 @@ def _said(pr: dict, me: str) -> str:
 def _moves(pr: dict, me: str, teams: set[str], created: datetime) -> tuple[list, str, list]:
     """What makes this PR your move right now: (tags, detail, wait times).
 
-    requested: asked of you or your team (after an approval only a re-request counts,
+    requested / code owner / team: asked of you by name, or only of your team through
+    CODEOWNERS or otherwise (after an approval only a re-request counts,
     as "back to you"); mentioned: an @mention you have not answered; back to you: after
     your comment or change request, new commits, your threads resolved or replied to,
     or a re-request - or your approval was dismissed (GitHub drops it, usually on new
@@ -326,7 +342,7 @@ def _moves(pr: dict, me: str, teams: set[str], created: datetime) -> tuple[list,
         tags.append("mentioned")
         waits.append(mention_at)
     if asked and state is None and pr.get("reviewDecision") != "APPROVED":
-        tags.append("requested")
+        tags.append(asked)
         waits.append(asked_at or created)
     return tags, ", ".join(back), waits
 
