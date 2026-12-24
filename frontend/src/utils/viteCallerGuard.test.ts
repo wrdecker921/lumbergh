@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { OUTSIDE, markCaller, markSocket } from '../../viteCallerGuard'
+import { OUTSIDE, VIA, markCaller, markSocket } from '../../viteCallerGuard'
 
 const LOCAL = '192.168.1.5'
 
@@ -35,6 +35,12 @@ describe('who is calling the dev page', () => {
     '',
   ])('marks anyone else: %s', (a) => {
     expect(marked(a)).toBe('address')
+  })
+
+  it('says on every call it relays that Vite relayed it, even this machine', () => {
+    const req = { headers: { host: 'localhost:5173' } as Record<string, string> }
+    markCaller({ ...req, socket: { remoteAddress: '127.0.0.1', localAddress: LOCAL } })
+    expect(req.headers[VIA]).toBe('vite')
   })
 
   it('cannot be talked out of it by headers the caller sends', () => {

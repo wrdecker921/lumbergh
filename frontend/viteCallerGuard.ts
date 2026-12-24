@@ -4,6 +4,8 @@
  * header that the backend refuses (backend/lumbergh/caller.py: gripes both, the rest "page"). A caller can
  * add that header but never take it off. */
 export const OUTSIDE = 'x-lumbergh-outside'
+/** On every call Vite relays: the backend's Claude telemetry endpoint takes none of them. */
+export const VIA = 'x-lumbergh-via'
 
 type Headers = Record<string, string | string[] | undefined>
 
@@ -51,6 +53,7 @@ interface Caller {
 export function markCaller(req: Caller): void {
   const { remoteAddress, localAddress } = req.socket
   delete req.headers[OUTSIDE]
+  req.headers[VIA] = 'vite'
   if (!ownPage(req.headers)) {
     req.headers[OUTSIDE] = 'page'
     return

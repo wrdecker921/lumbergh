@@ -55,7 +55,7 @@ case "${1:-status}" in
     rsync -a --delete --exclude scratch/ --exclude shared/ --exclude 'backups*' \
       --exclude '*.log' --exclude hook-mirror \
       --exclude reviews/ --exclude review/ --exclude hook_state.json --exclude schedules.json \
-      --exclude gripe.json --exclude gripes/ --exclude linear-api-key --exclude 'usage.*' \
+      --exclude gripe.json --exclude gripes/ --exclude linear-api-key --exclude 'usage.*' --exclude claude-telemetry/ \
       "$PROD_DATA/" "$DATA/"
     start_api
     restart_ui "$PORT"

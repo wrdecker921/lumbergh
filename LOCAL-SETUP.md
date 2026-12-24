@@ -774,3 +774,33 @@ check, the ticket and the gripe as sent, with its pictures, all as plain text. I
 changes every 5 seconds while it is on screen. The grouped Todo tab still works the same way. A Keep
 or Drop made in the Gripes panel is undone only there (Un-keep, Bring back): unticking that
 todo on the Todo tab is put back, since a Todo tab left open saves its old copy of the list.
+
+### Claude telemetry (added 2026-12-24)
+
+Lumbergh can keep Claude Code's own OpenTelemetry metrics and events, from every Claude session
+on the machine, in `~/.config/lumbergh/claude-telemetry/<YYYY-MM-DD>.jsonl` (UTC day): one line
+per metric point or event, standing alone (session id, model, plan, terminal, timings, counts,
+tool names, and `machine`: desktop or laptop). Code: `backend/lumbergh/claude_telemetry.py`.
+
+**Never in the file**, whatever Claude Code sends: the email, account and organization ids and the
+anonymous user id; prompt and reply text, tool inputs, parameters and output, raw API bodies, and
+file paths (their lengths and sizes stay). Start-up configuration events (plugins loaded, managed
+settings) are dropped. The endpoint takes posts from this machine only, and never from a web page.
+
+**Turn it on:** add to the `env` block of `~/.claude/settings.json` (Lumbergh's own port, 8420 for
+prod), and start new Claude sessions:
+
+```json
+"CLAUDE_CODE_ENABLE_TELEMETRY": "1",
+"OTEL_METRICS_EXPORTER": "otlp",
+"OTEL_LOGS_EXPORTER": "otlp",
+"OTEL_EXPORTER_OTLP_PROTOCOL": "http/json",
+"OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:<port>/api/claude-telemetry"
+```
+
+Leave Claude's content switches (`OTEL_LOG_USER_PROMPTS`, `OTEL_LOG_TOOL_DETAILS` and the like)
+unset. **Turn it off:** remove those lines (or set `CLAUDE_CODE_ENABLE_TELEMETRY` to `0`); the files
+can be deleted at any time. A Lumbergh password (LUMBERGH_PASSWORD) also guards this endpoint, so with
+one set Claude's posts are refused and nothing is kept. Only listed fields are written (an allowlist in
+`claude_telemetry.py`); a field Claude Code adds later stays out until it is added there. Each day's file
+stops taking more past 50 MB.
