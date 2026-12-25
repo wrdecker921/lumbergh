@@ -5,6 +5,7 @@ import {
   navigatorGroups,
   explorerGroups,
   worktreeRepoFromPath,
+  nextAskingSessionName,
 } from './sessionOrder'
 import type { SessionBase } from './sessionStatus'
 
@@ -222,5 +223,23 @@ describe('worktreeRepoFromPath', () => {
     [null, null],
   ])('%s -> %s', (path, repo) => {
     expect(worktreeRepoFromPath(path)).toBe(repo)
+  })
+})
+
+describe('the keys to the sessions that need you', () => {
+  const asking = (name: string) => session(name, { idleState: 'blocked' } as Partial<SessionBase>)
+  const ordered = [session('a'), asking('b'), session('c'), asking('d'), session('e')]
+
+  it('Alt+Down goes to the next one that needs you, wrapping, never staying put', () => {
+    expect(nextAskingSessionName(ordered, 'a', 'next')).toBe('b')
+    expect(nextAskingSessionName(ordered, 'b', 'next')).toBe('d')
+    expect(nextAskingSessionName(ordered, 'd', 'next')).toBe('b')
+    expect(nextAskingSessionName(ordered, 'c', 'prev')).toBe('b')
+    expect(nextAskingSessionName(ordered, 'a', 'prev')).toBe('d')
+  })
+
+  it('finds nothing when no other session needs you', () => {
+    expect(nextAskingSessionName([session('a'), asking('b')], 'b', 'next')).toBeNull()
+    expect(nextAskingSessionName([session('a'), session('b')], 'a', 'next')).toBeNull()
   })
 })

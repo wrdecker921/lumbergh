@@ -99,7 +99,11 @@ export default function TelemetryOptIn({ onClose }: Props) {
   // Guilt trip interstitial
   if (guiltTrip) {
     return (
-      <div className="fixed inset-0 bg-bg-overlay flex items-center justify-center z-50 p-4">
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="fixed inset-0 bg-bg-overlay flex items-center justify-center z-50 p-4"
+      >
         <div className="bg-bg-surface rounded-[var(--radius-xl)] w-full max-w-sm border border-border-default p-6 space-y-4 text-center">
           <div className="text-4xl leading-none">
             {guiltTrip.speaker === 'Milton' ? (
@@ -134,7 +138,11 @@ export default function TelemetryOptIn({ onClose }: Props) {
 
   // Normal opt-in modal
   return (
-    <div className="fixed inset-0 bg-bg-overlay flex items-center justify-center z-50 p-4">
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 bg-bg-overlay flex items-center justify-center z-50 p-4"
+    >
       <div className="bg-bg-surface rounded-[var(--radius-xl)] w-full max-w-sm border border-border-default p-6 space-y-4">
         <h2 className="text-lg font-semibold text-text-primary">Help Improve Lumbergh</h2>
         <p className="text-sm text-text-secondary">

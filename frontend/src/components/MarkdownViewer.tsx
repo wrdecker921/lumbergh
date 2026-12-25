@@ -139,6 +139,8 @@ export default function MarkdownViewer({ content, filePath, onClose }: Props) {
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
       className="fixed inset-0 bg-black/95 flex flex-col z-50"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose()

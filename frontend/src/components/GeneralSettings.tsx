@@ -168,7 +168,11 @@ export default function GeneralSettings({
   return (
     <>
       {guiltTrip && (
-        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-[60] p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 bg-black/60 flex items-center justify-center z-[60] p-4"
+        >
           <div className="bg-bg-surface rounded-[var(--radius-xl)] w-full max-w-sm border border-border-default p-6 space-y-4 text-center">
             <div className="text-4xl leading-none">
               {guiltTrip.isMilton ? (

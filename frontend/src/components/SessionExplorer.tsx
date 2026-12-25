@@ -33,6 +33,8 @@ import type { CommEntry, CommMark } from '../utils/sessionComms'
 import { commMarks } from '../utils/sessionComms'
 import type { ExplorerMode } from '../hooks/usePanelPrefs'
 import { clampExplorerWidth, readExplorerWidth, writeExplorerWidth } from '../utils/explorerWidth'
+import { setShownSessionOrder, slotLabel } from '../utils/sessionNumbers'
+import { useAltHeld } from '../hooks/useAltHeld'
 
 const POLL_MS = 5000
 
@@ -61,6 +63,7 @@ export default function SessionExplorer({ currentSessionName, mode, onModeChange
   const location = useLocation()
   const routeSuffix = location.pathname.endsWith('/term') ? '/term' : ''
   const [sessions, setSessions] = useState<SessionBase[]>([])
+  const [loaded, setLoaded] = useState(false)
   const [comms, setComms] = useState<CommEntry[]>([])
   const [now, setNow] = useState(() => Date.now())
   const [overrides, setOverrides] = useState<KindOverrides>(() => readKindOverrides())
@@ -102,6 +105,7 @@ export default function SessionExplorer({ currentSessionName, mode, onModeChange
         const parsed = migrateKinds(parseSessionsPayload(await res.json()), setOverrides)
         if (cancelled) return
         setSessions(parsed)
+        setLoaded(true)
         setNow(Date.now())
         setComms(await fetchComms())
       } catch {
@@ -152,6 +156,24 @@ export default function SessionExplorer({ currentSessionName, mode, onModeChange
     setOverrides(writeKindOverride(name, kind))
   }
 
+  const visibleGroups: ExplorerGroup[] =
+    needsOnly && mode !== 'collapsed'
+      ? groups
+          .map((g) => ({ ...g, rows: g.rows.filter((r) => sessionIsAsking(r.session)) }))
+          .filter((g) => g.rows.length > 0)
+      : groups
+
+  // Alt+1 .. Alt+0 count the rows on screen, in this order (sessionNumbers.ts).
+  const shownNames = visibleGroups.flatMap((g) => g.rows.map((r) => r.session.name))
+  const shownKey = shownNames.join('\n')
+  // Nothing published before the first load, so the keys fall back to the server's order.
+  useEffect(() => {
+    if (loaded) setShownSessionOrder(shownKey ? shownKey.split('\n') : [])
+  }, [shownKey, loaded])
+  useEffect(() => () => setShownSessionOrder(null), [])
+  const altHeld = useAltHeld()
+  const numberOf = (name: string) => (altHeld ? slotLabel(shownNames.indexOf(name)) : null)
+
   if (mode === 'collapsed') {
     return (
       <aside
@@ -172,6 +194,7 @@ export default function SessionExplorer({ currentSessionName, mode, onModeChange
               <RailDot
                 key={r.session.name}
                 row={r}
+                number={numberOf(r.session.name)}
                 isCurrent={r.session.name === currentSessionName}
                 onClick={() => go(r.session.name)}
               />
@@ -181,12 +204,6 @@ export default function SessionExplorer({ currentSessionName, mode, onModeChange
       </aside>
     )
   }
-
-  const visibleGroups: ExplorerGroup[] = needsOnly
-    ? groups
-        .map((g) => ({ ...g, rows: g.rows.filter((r) => sessionIsAsking(r.session)) }))
-        .filter((g) => g.rows.length > 0)
-    : groups
 
   return (
     <aside
@@ -262,6 +279,7 @@ export default function SessionExplorer({ currentSessionName, mode, onModeChange
                 <ExplorerRowItem
                   key={r.session.name}
                   row={r}
+                  number={numberOf(r.session.name)}
                   kind={g.kind}
                   now={now}
                   marks={marks.get(r.session.name)}
@@ -369,6 +387,7 @@ function CommArrows({ marks, now }: { marks: CommMark[]; now: number }) {
 
 function ExplorerRowItem({
   row,
+  number,
   kind,
   now,
   marks,
@@ -377,6 +396,7 @@ function ExplorerRowItem({
   onMenu,
 }: {
   row: ExplorerRow
+  number: string | null
   kind: SessionKind
   now: number
   marks?: CommMark[]
@@ -411,6 +431,7 @@ function ExplorerRowItem({
       data-testid={`explorer-row-${s.name}`}
       data-current={isCurrent || undefined}
     >
+      {number && <SlotNumber label={number} />}
       {row.parent && <span className="text-text-muted text-xs -ml-1 select-none">└</span>}
       {isBill ? (
         <span className="w-4 h-4 shrink-0 rounded-full bg-action/20 text-action flex items-center justify-center">
@@ -484,12 +505,26 @@ function KindMenu({
   )
 }
 
+/** The Alt+digit number beside a row, shown only while Alt is held (useAltHeld). */
+function SlotNumber({ label }: { label: string }) {
+  return (
+    <span
+      data-testid="slot-number"
+      className="absolute left-0.5 top-1/2 -translate-y-1/2 z-10 min-w-[14px] px-0.5 rounded bg-action text-[10px] font-bold leading-[14px] text-center text-white tabular-nums select-none pointer-events-none"
+    >
+      {label}
+    </span>
+  )
+}
+
 function RailDot({
   row,
+  number,
   isCurrent,
   onClick,
 }: {
   row: ExplorerRow
+  number: string | null
   isCurrent: boolean
   onClick: () => void
 }) {
@@ -501,13 +536,14 @@ function RailDot({
       <button
         onClick={onClick}
         title={`${label} — your manager`}
-        className={`shrink-0 w-7 h-7 rounded-full bg-action/20 text-action flex items-center justify-center transition-all ${
+        className={`relative shrink-0 w-7 h-7 rounded-full bg-action/20 text-action flex items-center justify-center transition-all ${
           isCurrent
             ? 'ring-2 ring-action ring-offset-1 ring-offset-[var(--bg-surface)]'
             : 'ring-1 ring-action/40 hover:scale-110'
         }`}
       >
         <UserRoundCog size={14} />
+        {number && <SlotNumber label={number} />}
       </button>
     )
   }
@@ -516,7 +552,7 @@ function RailDot({
     <button
       onClick={onClick}
       title={`${label} — ${status.label}${row.parent ? ` · under ${row.parent}` : ''}`}
-      className={`shrink-0 rounded-full font-bold text-black/60 flex items-center justify-center transition-all ${
+      className={`relative shrink-0 rounded-full font-bold text-black/60 flex items-center justify-center transition-all ${
         statusColorClasses[status.color].dot
       } ${size} ${
         isCurrent
@@ -525,6 +561,7 @@ function RailDot({
       }`}
     >
       {initialsFor(label)}
+      {number && <SlotNumber label={number} />}
     </button>
   )
 }

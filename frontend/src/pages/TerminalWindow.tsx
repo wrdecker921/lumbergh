@@ -2,6 +2,7 @@ import { useParams, useNavigate } from 'react-router-dom'
 import Terminal from '../components/Terminal'
 import { getApiBase } from '../config'
 import { useSessionSwitchKeys } from '../hooks/useSessionSwitchKeys'
+import NothingNeedsYou from '../components/NothingNeedsYou'
 import { useSessionView } from '../hooks/useSessionView'
 import { useConversationScale } from '../hooks/useConversationScale'
 
@@ -32,6 +33,7 @@ export default function TerminalWindow() {
 
   return (
     <div className="fixed inset-0 bg-bg-base">
+      <NothingNeedsYou />
       <Terminal
         sessionName={name}
         onCycleSession={cycleSession}

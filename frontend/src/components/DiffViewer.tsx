@@ -533,7 +533,11 @@ const DiffViewer = memo(function DiffViewer({
   if (expanded) {
     const fileNav = getFileNav()
     return (
-      <div className="fixed inset-0 bg-bg-base/95 flex flex-col z-50">
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="fixed inset-0 bg-bg-base/95 flex flex-col z-50"
+      >
         {/* Header bar */}
         <div className="flex items-center justify-between px-3 py-2 bg-bg-sunken border-b border-border-default">
           <span className="text-sm text-text-secondary">Diff Viewer</span>

@@ -37,6 +37,7 @@ import GitTab from '../components/graph/GitTab'
 import SessionNavigatorDots from '../components/SessionNavigatorDots'
 import { useIsDesktop } from '../hooks/useMediaQuery'
 import { useSessionSwitchKeys } from '../hooks/useSessionSwitchKeys'
+import NothingNeedsYou from '../components/NothingNeedsYou'
 import { useSessionView } from '../hooks/useSessionView'
 import { useConversationScale } from '../hooks/useConversationScale'
 import ZenTerminal from '../components/ZenTerminal'
@@ -182,6 +183,8 @@ export default function SessionDetail() {
   const [thisSession, setThisSession] = useState<DoneSession | null>(null)
   const [allSessions, setAllSessions] = useState<SessionRow[]>([])
   const [confirmingDone, setConfirmingDone] = useState(false)
+  // Done is about the session it was opened on; moving to another closes it.
+  useEffect(() => setConfirmingDone(false), [name])
   const [spawnFromRepo, setSpawnFromRepo] = useState<string | null>(null)
   const [forkFrom, setForkFrom] = useState<string | null>(null)
   const [spawningQuick, setSpawningQuick] = useState(false)
@@ -413,8 +416,8 @@ export default function SessionDetail() {
     [name]
   )
 
-  // Ctrl+[ / Ctrl+] and the header name click step through sessions in the
-  // sidebar's order -- the same order Alt+Arrow walks (orderSessionsForNavigator).
+  // The header name click steps through sessions in the sidebar's order -- the same
+  // order Alt+Left / Alt+Right walk (orderSessionsForNavigator).
   const handleCycleSession = useCallback(
     async (direction: 'next' | 'prev') => {
       if (!name) return
@@ -430,18 +433,6 @@ export default function SessionDetail() {
     },
     [name, navigate]
   )
-
-  // Ctrl+[ / Ctrl+] to cycle sessions
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.ctrlKey && (e.key === '[' || e.key === ']')) {
-        e.preventDefault()
-        handleCycleSession(e.key === ']' ? 'next' : 'prev')
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [handleCycleSession])
 
   const handleBack = useCallback(() => {
     navigate('/')
@@ -948,6 +939,7 @@ export default function SessionDetail() {
 
   return (
     <div className="h-full flex flex-col bg-bg-sunken text-text-primary">
+      <NothingNeedsYou />
       {focus === 'none' && (
         <ScratchPromoteBanner
           sessionName={name!}

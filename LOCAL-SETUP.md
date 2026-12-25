@@ -804,3 +804,13 @@ can be deleted at any time. A Lumbergh password (LUMBERGH_PASSWORD) also guards 
 one set Claude's posts are refused and nothing is kept. Only listed fields are written (an allowlist in
 `claude_telemetry.py`); a field Claude Code adds later stays out until it is added there. Each day's file
 stops taking more past 50 MB.
+
+### Session keys (added 2026-12-24, QUA-314)
+
+On a session page (desktop), also while the terminal has focus: **Alt+←/→** the previous or next
+session in the sidebar's order, **Alt+↑/↓** the previous or next one that needs you (stuck or
+asking; "Nothing needs you" if none does), **Alt+1 … Alt+9, Alt+0** (top row or number pad) the first ten rows the
+sidebar shows (rows hidden by "Needs you" take no number; sessions past the tenth have none).
+Hold Alt a moment to see the numbers beside the rows. Alt+digit is taken from the browser's
+tab switching and from the shell's numeric argument (Alt+Shift+digit is left alone). Ctrl+[ / Ctrl+]
+no longer switch sessions: in a terminal Ctrl+[ is Escape, which reaches Claude again.

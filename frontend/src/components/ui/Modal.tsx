@@ -86,6 +86,8 @@ export default function Modal({
   return (
     <div
       data-testid="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
       className={`fixed inset-0 ${backdrop === 'dim' ? 'bg-bg-overlay backdrop-blur-[8px]' : ''} flex items-center justify-center z-50 p-4`}
       onClick={closeOnBackdrop ? onClose : undefined}
     >

@@ -110,12 +110,11 @@ highest-priority conversation. The starred session:
 
 - Sorts to the top of the dashboard
 - Pins to the left in the session navigator dots, with a separator
-- Gets priority when cycling forward through sessions (`Ctrl+]`): if it's idle
-  and waiting for input, you land there first
+- Comes first in its sidebar group, so it is early in the `Alt+←` / `Alt+→` order
+  and usually takes a low `Alt+digit` number
 
 Multiple sessions can be starred. Star is a per-session toggle and persists
-across restarts. `Ctrl+[` (cycle backward) ignores the priority and walks
-the normal alphabetical order — use it as an escape hatch.
+across restarts.
 
 ## Session Summaries
 

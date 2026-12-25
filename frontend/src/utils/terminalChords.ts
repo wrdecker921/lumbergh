@@ -1,14 +1,22 @@
-/** Chords that drive the app rather than reaching the shell: Ctrl+[ / Ctrl+],
- * Alt+Left / Alt+Right, Alt+Z, and Alt+V. xterm must decline them so they bubble to
- * the window listeners in SessionDetail, useSessionSwitchKeys, useFocusMode and
- * useSessionView — and so they never reach tmux as escape sequences. */
+import { digitSlot } from './sessionNumbers'
+
+/** Chords that drive the app rather than reaching the shell: Alt+Left / Alt+Right (next
+ * and previous session), Alt+Up / Alt+Down (the next one that needs you), Alt+1 .. Alt+0
+ * (the first ten sidebar rows), Alt+Z, and Alt+V. xterm must decline them so they bubble
+ * to the window listeners in useSessionSwitchKeys, useFocusMode and
+ * useSessionView — and so they never reach tmux as escape sequences.
+ *
+ * Ctrl+[ is not one of them any more: in a terminal it is Escape, which stops Claude. */
 export function isSessionCycleChord(event: KeyboardEvent): boolean {
-  if (event.ctrlKey && (event.key === '[' || event.key === ']')) return true
-  if (event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) return true
+  const arrows = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']
+  // Meta is allowed with Alt+arrow, as before; Ctrl and Shift are not, so Alt+Shift+arrow
+  // and Ctrl+Alt+arrow still reach the shell and tmux (useSessionSwitchKeys ignores them).
+  if (event.altKey && !event.ctrlKey && !event.shiftKey && arrows.includes(event.key)) return true
   // Physical key position, not event.key: on macOS Option+Z/V reports event.key as
   // 'Ω'/'√', which would make these chords dead. Trade-off: on Dvorak/AZERTY the
   // key labelled Z or V isn't the one that toggles.
   const altOnly = event.altKey && !event.ctrlKey && !event.metaKey
+  if (altOnly && !event.shiftKey && digitSlot(event.code, event.key) !== null) return true
   return altOnly && (event.code === 'KeyZ' || event.code === 'KeyV')
 }
 

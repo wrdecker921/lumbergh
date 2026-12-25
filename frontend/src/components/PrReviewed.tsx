@@ -121,6 +121,8 @@ function SavedReview({
   const text = (k: string) => (typeof saved?.[k] === 'string' ? (saved[k] as string) : '')
   return (
     <div
+      role="dialog"
+      aria-modal="true"
       className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 whitespace-normal"
       onClick={(e) => e.target === e.currentTarget && onClose()}
       data-testid="saved-review"

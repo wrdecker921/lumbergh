@@ -1,5 +1,5 @@
 import type { SessionBase } from './sessionStatus'
-import { resolveWorkerParent } from './sessionStatus'
+import { resolveWorkerParent, sessionIsAsking } from './sessionStatus'
 import type { SessionKind } from './sessionKind'
 import { SESSION_KINDS, storedKindOf } from './sessionKind'
 
@@ -182,4 +182,26 @@ export function adjacentSessionName(
   if (index === -1) return null
   const step = direction === 'next' ? 1 : ordered.length - 1
   return ordered[(index + step) % ordered.length].name
+}
+
+/** The next session after `current` (wrapping, `current` itself never) that is asking for
+ * the user: stuck, or holding a question -- the sidebar's "Needs you". Null when none is. */
+export function nextAskingSessionName(
+  ordered: SessionBase[],
+  current: string,
+  direction: 'prev' | 'next'
+): string | null {
+  const n = ordered.length
+  const start = ordered.findIndex((s) => s.name === current)
+  for (let k = 1; k <= n; k++) {
+    const i =
+      start === -1
+        ? direction === 'next'
+          ? k - 1
+          : n - k
+        : (start + (direction === 'next' ? k : n - k)) % n
+    const s = ordered[i]
+    if (s.name !== current && sessionIsAsking(s)) return s.name
+  }
+  return null
 }

@@ -21,11 +21,35 @@ describe('isSessionCycleChord', () => {
     expect(isSessionCycleChord(chord({ altKey: true, key: 'Ω', code: 'KeyZ' }))).toBe(true)
   })
 
-  it('claims the existing session-switch chords', () => {
-    expect(isSessionCycleChord(chord({ altKey: true, key: 'ArrowLeft' }))).toBe(true)
-    expect(isSessionCycleChord(chord({ altKey: true, key: 'ArrowRight' }))).toBe(true)
-    expect(isSessionCycleChord(chord({ ctrlKey: true, key: '[' }))).toBe(true)
-    expect(isSessionCycleChord(chord({ ctrlKey: true, key: ']' }))).toBe(true)
+  it('claims the session-switch chords: Alt+arrows and Alt+1 .. Alt+0', () => {
+    for (const key of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'])
+      expect(isSessionCycleChord(chord({ altKey: true, key }))).toBe(true)
+    for (const d of '1234567890')
+      expect(isSessionCycleChord(chord({ altKey: true, key: d, code: `Digit${d}` }))).toBe(true)
+    // The number pad too: Chrome switches tabs on Alt+Numpad9 as well.
+    expect(isSessionCycleChord(chord({ altKey: true, key: '9', code: 'Numpad9' }))).toBe(true)
+    // macOS Option+1 reports '¡'; the physical key is what counts.
+    expect(isSessionCycleChord(chord({ altKey: true, key: '¡', code: 'Digit1' }))).toBe(true)
+  })
+
+  it('leaves Alt+Shift+arrow and Ctrl+Alt+arrow to the shell and tmux', () => {
+    expect(isSessionCycleChord(chord({ altKey: true, shiftKey: true, key: 'ArrowLeft' }))).toBe(
+      false
+    )
+    expect(isSessionCycleChord(chord({ altKey: true, ctrlKey: true, key: 'ArrowUp' }))).toBe(false)
+  })
+
+  it('leaves Alt+Shift+digit, a bare digit and Alt+K to the shell', () => {
+    expect(
+      isSessionCycleChord(chord({ altKey: true, shiftKey: true, key: '!', code: 'Digit1' }))
+    ).toBe(false)
+    expect(isSessionCycleChord(chord({ key: '1', code: 'Digit1' }))).toBe(false)
+    expect(isSessionCycleChord(chord({ altKey: true, key: 'k', code: 'KeyK' }))).toBe(false)
+  })
+
+  it('leaves Ctrl+[ to the terminal, where it is Escape (it stops Claude)', () => {
+    expect(isSessionCycleChord(chord({ ctrlKey: true, key: '[' }))).toBe(false)
+    expect(isSessionCycleChord(chord({ ctrlKey: true, key: ']' }))).toBe(false)
   })
 
   it('lets a bare z and Ctrl+Z through to the shell', () => {

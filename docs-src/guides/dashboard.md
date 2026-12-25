@@ -63,5 +63,6 @@ The top-right corner has controls for:
 
 | Shortcut | Action |
 |----------|--------|
-| `Ctrl+]` | Cycle to next session (starred sessions first if any are idle) |
-| `Ctrl+[` | Cycle to previous session (ignores star priority — escape hatch) |
+| `Alt+→` / `Alt+←` | Next / previous session, in the sidebar's order |
+| `Alt+↓` / `Alt+↑` | Next / previous session that needs you |
+| `Alt+1` … `Alt+9`, `Alt+0` | The first ten sessions the sidebar shows (hold `Alt` to see the numbers) |

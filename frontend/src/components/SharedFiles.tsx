@@ -658,6 +658,8 @@ function ImageLightbox({ src, alt, onClose }: { src: string; alt: string; onClos
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
       className="fixed inset-0 bg-black/90 flex items-center justify-center z-50"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose()
@@ -700,6 +702,8 @@ function VideoLightbox({
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
       className="fixed inset-0 bg-black/90 flex items-center justify-center z-50"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose()
@@ -764,6 +768,8 @@ function TextPreview({
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
       className="fixed inset-0 bg-black/95 flex flex-col z-50"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose()
