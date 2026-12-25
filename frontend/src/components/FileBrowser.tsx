@@ -372,6 +372,8 @@ function OpenInEditorButton({
   const filePath = open?.path ?? null
   const [editor, setEditor] = useState<string | null>(null)
   const [state, setState] = useState<'idle' | 'opening' | 'failed'>('idle')
+  // The server's reason when it can't open (not installed, no desktop to open on).
+  const [reason, setReason] = useState<string | null>(null)
   const show = !!sessionName && SHOWN_CONTROLS.editorButton && !isTouchDevice()
 
   useEffect(() => {
@@ -398,11 +400,18 @@ function OpenInEditorButton({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(filePath ? { path: filePath } : {}),
       })
-      setState(res.ok ? 'idle' : 'failed')
+      if (res.ok) {
+        setState('idle')
+        return
+      }
+      const body = await res.json().catch(() => null)
+      setReason(typeof body?.detail === 'string' ? body.detail : null)
+      setState('failed')
     } catch {
+      setReason(null)
       setState('failed')
     }
-    setTimeout(() => setState('idle'), 1500)
+    setTimeout(() => setState('idle'), 4000)
   }
   return (
     <button
@@ -415,10 +424,14 @@ function OpenInEditorButton({
           : 'bg-control-bg hover:bg-control-bg-hover text-text-secondary'
       }`}
       title={
-        filePath ? `Open the folder and ${filePath} in ${label}` : `Open this folder in ${label}`
+        state === 'failed' && reason
+          ? reason
+          : filePath
+            ? `Open the folder and ${filePath} in ${label}`
+            : `Open this folder in ${label}`
       }
     >
-      {state === 'failed' ? 'Failed' : label}
+      {state === 'failed' ? (reason ?? 'Failed') : label}
     </button>
   )
 }

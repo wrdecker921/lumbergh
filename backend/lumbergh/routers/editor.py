@@ -37,5 +37,10 @@ def open_in_editor(name: str, body: OpenInEditorBody | None = None):
         if not target.is_file():
             raise HTTPException(status_code=404, detail="File not found")
         paths.append(target)
-    editor.launch(found, paths)
+    try:
+        editor.launch(found, paths)
+    except editor.NoDesktopError as e:
+        raise HTTPException(
+            status_code=409, detail=f"{editor.editor_command()} can't open here: {e}"
+        ) from e
     return {"status": "opened", "editor": editor.editor_command(), "paths": [str(p) for p in paths]}

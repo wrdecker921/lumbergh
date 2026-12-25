@@ -17,7 +17,7 @@ afterEach(() => {
   sessionStorage.clear()
 })
 
-function setup({ touch = false, available = true } = {}) {
+function setup({ touch = false, available = true, refuse = '' } = {}) {
   const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
     const u = String(url)
     if (u.endsWith('/editor')) return { ok: true, json: async () => ({ available, name: 'zed' }) }
@@ -26,7 +26,10 @@ function setup({ touch = false, available = true } = {}) {
         ok: true,
         json: async () => ({ files: [{ path: 'notes.md', type: 'file', size: 20 }] }),
       }
-    if (u.endsWith('/open-in-editor')) return { ok: true, json: async () => ({ status: 'opened' }) }
+    if (u.endsWith('/open-in-editor'))
+      return refuse
+        ? { ok: false, json: async () => ({ detail: refuse }) }
+        : { ok: true, json: async () => ({ status: 'opened' }) }
     return {
       ok: true,
       json: async () => ({ content: '# hi', language: 'markdown', path: 'notes.md' }),
@@ -75,5 +78,15 @@ describe('Open in Zed button', () => {
     await screen.findByText('notes.md')
     await waitFor(() => expect(calls(fetchMock).some((u) => u.endsWith('/editor'))).toBe(true))
     expect(screen.queryByTestId('open-in-editor')).toBeNull()
+  })
+
+  it("says the server's reason when it can't open", async () => {
+    setup({ refuse: "zed can't open here: no desktop session to open a window on" })
+    fireEvent.click(await screen.findByTestId('open-in-editor'))
+    await waitFor(() =>
+      expect(screen.getByTestId('open-in-editor').textContent).toBe(
+        "zed can't open here: no desktop session to open a window on"
+      )
+    )
   })
 })
