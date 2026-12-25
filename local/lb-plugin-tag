@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# lb-plugin-tag - stamp one plugin release, on the desktop, by hand, as part of a release
+# Billy approved. Never from a hook or a timer.
+#
+#   lb-plugin-tag --repo PATH --commit FULL_HASH --version X.Y.Z [--plugin NAME]
+#   lb-plugin-tag ... --sign [--push]
+#
+# The releasing session pushes the release from elsewhere and reports its full commit hash
+# and version (outside GitHub). This vouches for exactly that commit and nothing else, so
+# whoever can push to the repo cannot get a commit signed for free:
+#   - the commit is a full 40-character hash and the version is X.Y.Z (no HEAD, no branch,
+#     no short hash);
+#   - after a fetch, the commit is on origin/main, and the clone's main is origin/main or
+#     behind it (a plain fast-forward), never diverged;
+#   - the plugin's .claude-plugin/plugin.json at that commit says exactly that version;
+#   - it is ahead of the last signed release, with a higher version.
+#   - the marketplace at that commit lists the plugin exactly once, by a ./ path inside
+#     the repo, and the release holds no symbolic links.
+# Without --sign it only prints everything that changed since the last signed release
+# (every file, with marketplace, hook, script and permission changes called out) and stops:
+# read that, then run the same command with --sign. With --sign it signs an annotated tag
+# <plugin>--v<version> (Claude Code's own release-tag form) with the plugin key, which lives
+# only on this machine (~/.config/lumbergh/plugin-signing). --push sends the tag to origin.
+set -euo pipefail
+
+KEY="${LUMBERGH_PLUGIN_KEY:-$HOME/.config/lumbergh/plugin-signing}"
+HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+REPO="" COMMIT="" VERSION="" PLUGIN="flow" PUSH=0 SIGN=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --repo) REPO=$2; shift ;;
+    --commit) COMMIT=$2; shift ;;
+    --version) VERSION=$2; shift ;;
+    --plugin) PLUGIN=$2; shift ;;
+    --push) PUSH=1 ;;
+    --sign) SIGN=1 ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+fail() { echo "refusing: $*" >&2; exit 1; }
+
+[ -f "$KEY" ] || fail "no plugin key at $KEY (this is not the machine that signs releases)"
+[[ $COMMIT =~ ^[0-9a-f]{40}$ ]] || fail "--commit must be a full 40-character commit hash"
+[[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "--version must be X.Y.Z"
+[[ $PLUGIN =~ ^[a-z0-9][a-z0-9-]*$ ]] || fail "--plugin must be a plain plugin name"
+[ -n "$REPO" ] && git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || fail "--repo is not a git clone"
+g() { git -C "$REPO" "$@"; }
+
+# Tags are fetched without force: a stamp that changed on origin is an error, not news.
+g fetch --quiet origin main "refs/tags/$PLUGIN--v*:refs/tags/$PLUGIN--v*" ||
+  fail "could not fetch from origin (or a $PLUGIN--v* tag there differs from this clone's)"
+remote_main=$(g rev-parse refs/remotes/origin/main)
+if local_main=$(g rev-parse --verify --quiet refs/heads/main); then
+  g merge-base --is-ancestor "$local_main" "$remote_main" ||
+    fail "this clone's main and origin/main have diverged: sort that out first"
+fi
+g cat-file -e "$COMMIT^{commit}" 2>/dev/null || fail "commit $COMMIT is not in origin"
+g merge-base --is-ancestor "$COMMIT" "$remote_main" || fail "commit $COMMIT is not on origin/main"
+
+src=$(g show "$COMMIT:.claude-plugin/marketplace.json" | python3 -c "
+import json, sys
+entries = [p for p in json.load(sys.stdin).get('plugins', []) if isinstance(p, dict) and p.get('name') == sys.argv[1]]
+if len(entries) != 1:
+    sys.exit(f'the marketplace lists {sys.argv[1]} {len(entries)} times, not once')
+source = entries[0].get('source')
+if not isinstance(source, str) or not source.startswith('./') or '..' in source.split('/'):
+    sys.exit(f'{sys.argv[1]} is not listed by a ./ path inside the repo')
+print(source.removeprefix('./').rstrip('/'))
+" "$PLUGIN") || fail "the marketplace.json at that commit is not one this vouches for (reason above)"
+[ -n "$src" ] || fail "the marketplace at that commit lists no plugin $PLUGIN with a path"
+# Read the whole listing first (a pipe into grep -q could be cut short and let it pass).
+tree=$(g ls-tree -r --full-tree "$COMMIT") || fail "cannot list that release"
+if awk -F'\t' '{split($1, m, " "); if (m[1] == "120000") bad = 1} END {exit !bad}' <<<"$tree"; then
+  fail "the release holds a symbolic link"
+fi
+# git quotes a path with unusual characters ("\303\251/..."): such a path could slip past
+# the name checks below, so a release holding one is refused outright.
+if awk -F'\t' '$2 ~ /^"/ {bad = 1} END {exit !bad}' <<<"$tree"; then
+  fail "the release holds a file name with unusual characters"
+fi
+if awk -F'\t' '$2 ~ /^\.lumbergh-release(\/|$)/ || $2 ~ /(^|\/)\.gitattributes$/ {bad = 1} END {exit !bad}' <<<"$tree"; then
+  fail "the release holds a .lumbergh-release or .gitattributes file"
+fi
+at=$(g show "$COMMIT:$src/.claude-plugin/plugin.json" |
+  python3 -c "import json,sys; print(json.load(sys.stdin).get('version',''))") ||
+  fail "no $src/.claude-plugin/plugin.json at that commit"
+[ "$at" = "$VERSION" ] || fail "plugin.json at that commit says version '$at', not $VERSION"
+
+tag="$PLUGIN--v$VERSION"
+g rev-parse --verify --quiet "refs/tags/$tag" >/dev/null && fail "$tag already exists"
+
+signers=$(mktemp)
+trap 'rm -f "$signers"' EXIT
+echo "release $(cut -d' ' -f1,2 "$KEY.pub")" >"$signers"
+rc=0
+last=$("$HERE/lb-signed-tags" --git-dir "$(g rev-parse --absolute-git-dir)" --signers "$signers" \
+  --pattern "refs/tags/$PLUGIN--v*" --tip "$remote_main") || rc=$?
+case "$rc" in
+  0)
+    last_commit=${last%% *}
+    last_tag=${last#* }
+    last_version=${last_tag#"$PLUGIN--v"}
+    [ "$last_commit" != "$COMMIT" ] || fail "$COMMIT is already signed as $last_tag"
+    g merge-base --is-ancestor "$last_commit" "$COMMIT" ||
+      fail "$COMMIT is not ahead of the last signed release $last_tag"
+    newest=$(printf '%s\n%s\n' "$last_version" "$VERSION" | sort -V | tail -n1)
+    [ "$newest" = "$VERSION" ] && [ "$last_version" != "$VERSION" ] ||
+      fail "version $VERSION is not higher than the last signed $last_version"
+    range="$last_commit..$COMMIT"
+    echo "== since $last_tag:"
+    ;;
+  4)
+    range="$COMMIT"
+    echo "== first signed release of $PLUGIN; everything up to it:"
+    ;;
+  *) fail "could not read the earlier signed releases (reason above)" ;;
+esac
+echo "== commits:"
+g log --format='   %h %s' "$range"
+echo "== files (A added, M changed, D deleted; ! = look closely):"
+if [ "$rc" = 0 ]; then
+  g diff --name-status --no-renames "$last_commit" "$COMMIT"
+else
+  sed 's/^/A\t/' <<<"$(g ls-tree -r --name-only --full-tree "$COMMIT")"
+fi | while IFS=$'\t' read -r st path; do
+  flag=" "
+  case "$path" in
+    .claude-plugin/* | */.claude-plugin/* | */hooks/* | hooks/* | */scripts/* | .mcp.json | */.mcp.json) flag="!" ;;
+    *.sh | *.bash | *.py | *.js | *.mjs | *.cjs | *.ts | *.rb | *.pl) flag="!" ;;
+  esac
+  # Anything executable at that commit can run.
+  if [ "$st" != D ] && awk -F'\t' -v p="$path" '$2 == p && $1 ~ /^100755 /{f = 1} END {exit !f}' <<<"$tree"; then
+    flag="!"
+  fi
+  printf '  %s %s %s\n' "$flag" "$st" "$path"
+done
+if [ "$rc" = 0 ]; then
+  modes=$(g diff --summary "$last_commit" "$COMMIT" | grep 'mode change' || true)
+  [ -z "$modes" ] || { echo "== ! permission changes:"; echo "$modes"; }
+fi
+if [ "$SIGN" = 0 ]; then
+  echo "== nothing signed. If that is the release, run the same command with --sign"
+  exit 0
+fi
+
+who=()
+g config user.name >/dev/null || who+=(-c user.name="plugin release")
+g config user.email >/dev/null || who+=(-c user.email="release@localhost.invalid")
+g "${who[@]}" -c gpg.format=ssh -c user.signingkey="$KEY" tag -s "$tag" -m "$PLUGIN $VERSION" "$COMMIT"
+echo "signed $tag on $COMMIT"
+if [ "$PUSH" = 1 ]; then
+  g push --quiet origin "refs/tags/$tag"
+  echo "pushed $tag"
+fi

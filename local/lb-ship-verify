@@ -11,7 +11,7 @@
 #   - its signature checks out against the trusted file,
 #   - its commit is at or ahead of what runs here (so an old signed ship can never
 #     roll this machine back), and on the remote branch.
-# The furthest such commit wins. The script that runs is the one already in this
+# The furthest such commit wins (the checks themselves are in lb-signed-tags). The script that runs is the one already in this
 # checkout, never the incoming one.
 #
 # LB_SHIP_WANT=<commit> takes only a ship of exactly that commit (what an automatic update
@@ -86,48 +86,17 @@ fi
 tip=$(git rev-parse "refs/remotes/$remote/$rbranch")
 head=$(git rev-parse HEAD)
 
-want=${LB_SHIP_WANT:-}
-best=""
-best_tag=""
-rejected=""
-while read -r tag; do
-  [ -n "$tag" ] || continue
-  # One look at the tag: the same object is checked and followed, whatever the ref does.
-  obj=$(git rev-parse --verify --quiet "refs/tags/$tag") || continue
-  [ "$(git cat-file -t "$obj")" = tag ] || continue
-  commit=$(git rev-parse --verify --quiet "$obj^{commit}") || continue
-  [ -z "$want" ] || [ "$commit" = "$want" ] || continue
-  git merge-base --is-ancestor "$head" "$commit" || continue
-  if ! git merge-base --is-ancestor "$commit" "$tip"; then
-    echo "skipped $tag: not on $remote/$rbranch" >&2
-    continue
-  fi
-  if ! git cat-file tag "$obj" | grep -qx -- '-----BEGIN SSH SIGNATURE-----' ||
-    git cat-file tag "$obj" | grep -q -- '-----BEGIN PGP\|-----BEGIN SIGNED MESSAGE'; then
-    rejected="skipped $tag: not signed with an SSH ship key"
-    echo "$rejected" >&2
-    continue
-  fi
-  if ! git -c gpg.program=false -c gpg.x509.program=false -c gpg.ssh.program=ssh-keygen \
-    -c gpg.ssh.allowedSignersFile="$SIGNERS" verify-tag "$obj" >/dev/null 2>&1; then
-    rejected="skipped $tag: its signature does not match the trusted key"
-    echo "$rejected" >&2
-    continue
-  fi
-  if [ -z "$best" ] || git merge-base --is-ancestor "$best" "$commit"; then
-    best=$commit
-    best_tag=$tag
-  fi
-done < <(git for-each-ref --format='%(refname:strip=2)' 'refs/tags/ship/')
-
-if [ -z "$best" ] && [ -n "$rejected" ]; then
-  echo "$rejected" >&2
-  exit 1
-fi
-if [ -z "$best" ]; then
-  echo "no signed ship ahead of $(git log --oneline -1 HEAD)${want:+ at $want}" >&2
+rc=0
+found=$("$REPO/local/lb-signed-tags" --git-dir "$(git rev-parse --absolute-git-dir)" \
+  --signers "$SIGNERS" --pattern 'refs/tags/ship/' --tip "$tip" --base "$head" \
+  --want "${LB_SHIP_WANT:-}") || rc=$?
+if [ "$rc" = 4 ]; then
+  echo "no signed ship ahead of $(git log --oneline -1 HEAD)${LB_SHIP_WANT:+ at $LB_SHIP_WANT}" >&2
   exit 4
 fi
+[ "$rc" = 0 ] || exit 1
+best=${found%% *}
+best_tag=${found#* }
 if [ "$best" != "$tip" ]; then
   echo "$remote/$rbranch is ahead of the newest signed ship ($best_tag); moving only that far" >&2
 fi

@@ -850,3 +850,47 @@ git push fork my-local-changes "refs/tags/$tag"
    to the old commit. Afterwards the page shows what changed and the one line to go back.
    Off: delete that file, or set `LUMBERGH_AUTO_UPDATE=0`. It is always off on the machine that
    ships and in a dev sandbox. The log is `~/.config/lumbergh/self-update.log`.
+
+### Signed plugin releases, and the laptop following them (added 2026-12-25, QUA-326)
+
+Claude Code cannot check signatures, so the laptop's Claude installs the plugin only from a
+copy Lumbergh has checked. Releases are made elsewhere (the version in `plugin.json` bumped
+and pushed to main); the desktop then vouches for exactly that release.
+
+**On the desktop, once per release Billy approved, by hand** (never from a hook or a timer). The
+releasing session reports the full commit hash and the version; with those:
+
+```bash
+local/lb-plugin-tag --repo ~/projects/claude-skills --commit <full 40-character hash> --version <X.Y.Z>
+# read what it lists (every changed file; ! marks marketplace, hook, script and permission changes)
+local/lb-plugin-tag --repo ~/projects/claude-skills --commit <same hash> --version <X.Y.Z> --sign --push
+```
+
+It refuses a vague commit (HEAD, a branch name, a short hash), a commit not on origin/main, a
+clone whose main has diverged, a plugin.json at that commit that does not say that version, and
+a version that is not higher than the last signed one, a marketplace that lists the plugin other
+than once by a `./` path, and a release holding a symbolic link. Without `--sign` it only prints
+what changed since the last signed release; with `--sign` it signs the tag `<plugin>--v<version>` (Claude Code's own release-tag form)
+with the plugin key, which lives only on the desktop (`~/.config/lumbergh/plugin-signing`) and is
+separate from the ship key.
+
+**On the laptop, once:**
+
+1. A read-only deploy key for the plugin repo at `~/.config/lumbergh/plugin-deploy-key` (added
+   to that repo only, "allow write" off). The fetch uses only that key (no agent, no
+   ~/.ssh/config, no shared connection), and refuses to fetch without it.
+2. `~/.config/lumbergh/plugin-follow` with `repo=<the repo's SSH URL>` (and `plugin=` if not flow).
+3. `~/.config/lumbergh/plugin-signers` with one line: `release namespaces="git" ssh-ed25519 AAAA...example...`
+   (the desktop's PUBLIC plugin key, `~/.config/lumbergh/plugin-signing.pub` there).
+4. Run `local/lb-plugin-sync` once: it publishes the newest signed release to
+   `~/.local/share/lumbergh/plugin-releases/<plugin>/current`.
+5. Point Claude's marketplace at that copy instead of GitHub (Billy's own commands, once):
+   `claude plugin marketplace remove <marketplace>`, then
+   `claude plugin marketplace add ~/.local/share/lumbergh/plugin-releases/<plugin>/current`, then
+   `claude plugin install <plugin>@<marketplace>`.
+
+From then on Lumbergh syncs soon after it starts and every 30 minutes (signed releases only,
+forward only, each release unpacked whole and switched in one step), and Settings → General shows
+one line: the installed version, the newest signed release, and an Update button that runs
+Claude Code's own `plugin update`. It refuses while the marketplace points anywhere else. Off: delete
+`plugin-follow`. Always off on the desktop (it holds the plugin key).

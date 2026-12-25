@@ -17,6 +17,7 @@ import pytest
 
 SCRIPT = Path(__file__).resolve().parents[3] / "local" / "lb-update"
 VERIFY = SCRIPT.parent / "lb-ship-verify"
+SIGNED_TAGS = SCRIPT.parent / "lb-signed-tags"
 TAGGER = SCRIPT.parent / "lb-ship-tag"
 
 
@@ -57,6 +58,7 @@ def machine(tmp_path):
     _commit(seed, "local/lb-hook", "#!/bin/sh\necho hook v1\n", "hook")
     _commit(seed, "local/lb-update", SCRIPT.read_text(), "lb-update")
     _commit(seed, "local/lb-ship-verify", VERIFY.read_text(), "lb-ship-verify")
+    _commit(seed, "local/lb-signed-tags", SIGNED_TAGS.read_text(), "lb-signed-tags")
     _commit(seed, "frontend/package.json", '{"name": "f"}\n', "frontend")
     _commit(seed, "backend/uv.lock", "lock v1\n", "lock")
     _git(seed, "push", "-q", "origin", "HEAD:main")
@@ -66,6 +68,7 @@ def machine(tmp_path):
     _git(tmp_path, "clone", "-q", str(hub), str(repo))
     (repo / "local" / "lb-update").chmod(0o755)
     (repo / "local" / "lb-ship-verify").chmod(0o755)
+    (repo / "local" / "lb-signed-tags").chmod(0o755)
 
     port = _free_port()
     # The "backend": a Python program at backend/.venv/bin/lumbergh serving HTTP.
@@ -474,7 +477,7 @@ def test_a_pgp_signed_tag_is_refused_before_git_checks_it(signed):
     r = _run(m)
     assert r.returncode == 1
     assert _head(m) == before
-    assert "not signed with an SSH ship key" in r.stderr
+    assert "not signed with an SSH key" in r.stderr
 
 
 def test_to_takes_only_the_approved_ship_and_packages_stop_before_moving(signed):

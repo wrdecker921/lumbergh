@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# lb-signed-tags - the furthest SIGNED tag a checkout may move to. Shared by
+# lb-ship-verify (Lumbergh ships) and lb-plugin-sync (plugin releases).
+#
+#   lb-signed-tags --git-dir DIR --signers FILE --pattern REFGLOB --tip COMMIT
+#                  [--base COMMIT] [--want COMMIT]
+#
+# Keeps a tag under REFGLOB (e.g. refs/tags/ship/) only when
+#   - it is a real annotated tag (a lightweight tag carries no signature),
+#   - it carries an SSH signature (a PGP or X.509 one, which git would check against any
+#     key in a keyring, is refused before git looks at it) that checks out against FILE,
+#   - its commit is at or ahead of --base (nothing older, so a signed release can never
+#     roll a machine back) and an ancestor of --tip (on the branch followed),
+#   - and, with --want, is exactly that commit.
+# Each tag is looked up once; that object is both checked and followed, and the name
+# signed inside it must be the name it is published under.
+#
+# Prints "<commit> <tag>" (exit 0). Exit 4: nothing signed at or ahead of --base.
+# Exit 1: refused (only bad signatures found, or bad arguments), reason on stderr.
+set -uo pipefail
+
+GIT_DIR_ARG="" SIGNERS="" PATTERN="" TIP="" BASE="" WANT=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --git-dir) GIT_DIR_ARG=$2 ;;
+    --signers) SIGNERS=$2 ;;
+    --pattern) PATTERN=$2 ;;
+    --tip) TIP=$2 ;;
+    --base) BASE=$2 ;;
+    --want) WANT=$2 ;;
+    *)
+      echo "lb-signed-tags: unknown argument $1" >&2
+      exit 1
+      ;;
+  esac
+  shift 2 || {
+    echo "lb-signed-tags: $1 needs a value" >&2
+    exit 1
+  }
+done
+[ -n "$GIT_DIR_ARG" ] && [ -s "$SIGNERS" ] && [ -n "$PATTERN" ] && [ -n "$TIP" ] || {
+  echo "lb-signed-tags: --git-dir, --signers (non-empty), --pattern and --tip are needed" >&2
+  exit 1
+}
+g() { git --git-dir="$GIT_DIR_ARG" "$@"; }
+
+best=""
+best_tag=""
+rejected=""
+while read -r ref; do
+  [ -n "$ref" ] || continue
+  tag=${ref#refs/tags/}
+  obj=$(g rev-parse --verify --quiet "$ref") || continue
+  [ "$(g cat-file -t "$obj")" = tag ] || continue
+  commit=$(g rev-parse --verify --quiet "$obj^{commit}") || continue
+  [ -z "$WANT" ] || [ "$commit" = "$WANT" ] || continue
+  if [ -n "$BASE" ]; then g merge-base --is-ancestor "$BASE" "$commit" || continue; fi
+  if ! g merge-base --is-ancestor "$commit" "$TIP"; then
+    echo "skipped $tag: not on the branch followed" >&2
+    continue
+  fi
+  body=$(g cat-file tag "$obj")
+  # The name signed inside the tag must be the name it is published under.
+  if [ "$(sed -n 's/^tag //p;/^$/q' <<<"$body")" != "$tag" ]; then
+    rejected="skipped $tag: the signed tag inside is named differently"
+    echo "$rejected" >&2
+    continue
+  fi
+  if ! grep -qx -- '-----BEGIN SSH SIGNATURE-----' <<<"$body" ||
+    grep -q -- '-----BEGIN PGP\|-----BEGIN SIGNED MESSAGE' <<<"$body"; then
+    rejected="skipped $tag: not signed with an SSH key"
+    echo "$rejected" >&2
+    continue
+  fi
+  if ! g -c gpg.program=false -c gpg.x509.program=false -c gpg.ssh.program=ssh-keygen \
+    -c gpg.ssh.allowedSignersFile="$SIGNERS" verify-tag "$obj" >/dev/null 2>&1; then
+    rejected="skipped $tag: its signature does not match the trusted key"
+    echo "$rejected" >&2
+    continue
+  fi
+  if [ -z "$best" ] || g merge-base --is-ancestor "$best" "$commit"; then
+    best=$commit
+    best_tag=$tag
+  fi
+done < <(g for-each-ref --format='%(refname)' "$PATTERN")
+
+if [ -z "$best" ] && [ -n "$rejected" ]; then
+  echo "$rejected" >&2
+  exit 1
+fi
+[ -n "$best" ] || exit 4
+echo "$best $best_tag"

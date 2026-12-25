@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# lb-plugin-sync - keep a checked copy of the plugin marketplace, for a machine that follows
+# signed plugin releases (the laptop). Claude Code cannot check signatures, so on that
+# machine its marketplace points at this copy instead of at GitHub, and whatever Claude
+# installs from it has passed the check.
+#
+# Set up once, by hand, outside any repo:
+#   ~/.config/lumbergh/plugin-follow       repo=<git URL>  (and optionally plugin=flow, branch=main)
+#   ~/.config/lumbergh/plugin-signers      the desktop's PUBLIC plugin key (allowed-signers form)
+#   ~/.config/lumbergh/plugin-deploy-key   optional: a read-only deploy key for that repo; when
+#                                          present it is the only key the fetch uses
+#
+# Each run fetches the branch and the <plugin>--v* tags into a private store, takes the
+# furthest release whose tag is SSH-signed by the trusted key, on the branch and at or ahead
+# of the copy in use (lb-signed-tags), and publishes it whole: the release is unpacked into
+# its own folder, then the "current" link is swapped in one step. Older folders stay (the
+# last three), so nothing changes under a session that is using one.
+#
+#   current copy: ~/.local/share/lumbergh/plugin-releases/<plugin>/current
+#
+# Prints "<commit> <tag> <state>" where state is "new" or "same" (exit 0).
+# Exit 4: no signed release yet. Exit 3: not set up here. Exit 1: refused, reason on stderr.
+set -uo pipefail
+
+CONF="${LUMBERGH_PLUGIN_FOLLOW:-$HOME/.config/lumbergh/plugin-follow}"
+SIGNERS="${LUMBERGH_PLUGIN_SIGNERS:-$HOME/.config/lumbergh/plugin-signers}"
+DEPLOY_KEY="${LUMBERGH_PLUGIN_DEPLOY_KEY:-$HOME/.config/lumbergh/plugin-deploy-key}"
+HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+fail() { echo "$*" >&2; exit 1; }
+
+if [ ! -s "$CONF" ] || [ ! -s "$SIGNERS" ]; then
+  echo "plugin releases are not followed here (needs $CONF and $SIGNERS)" >&2
+  exit 3
+fi
+value() { sed -n "s/^$1=//p" "$CONF" | head -n1; }
+REPO_URL=$(value repo)
+PLUGIN=$(value plugin)
+PLUGIN=${PLUGIN:-flow}
+BRANCH=$(value branch)
+BRANCH=${BRANCH:-main}
+[ -n "$REPO_URL" ] || fail "no repo= line in $CONF"
+[ "${REPO_URL#-}" = "$REPO_URL" ] || fail "repo= must not start with -"
+[[ $PLUGIN =~ ^[a-z0-9][a-z0-9-]*$ ]] || fail "plugin= must be a plain plugin name"
+[[ $BRANCH =~ ^[A-Za-z0-9._/-]+$ ]] || fail "branch= is not a plain branch name"
+
+STORE="${LUMBERGH_PLUGIN_STORE:-$HOME/.local/share/lumbergh/plugin-releases}/$PLUGIN"
+BARE="$STORE/repo.git"
+mkdir -p "$STORE/releases" || fail "cannot make $STORE"
+exec 9>"$STORE/.lock"
+flock -n 9 || fail "another plugin sync is running"
+if [ ! -d "$BARE" ]; then
+  git init --quiet --bare "$BARE" || fail "cannot make $BARE"
+fi
+g() { git -c protocol.ext.allow=never --git-dir="$BARE" "$@"; }
+
+# Only the deploy key: no agent, no ~/.ssh/config (its IdentityFile lines), no shared
+# connection already logged in as Billy, and no git config of his (a credential helper, or
+# a url.insteadOf that turns the address into HTTPS). Only SSH addresses or a local path
+# (tests, a mirror) are taken.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file:ssh
+# Never a prompt: the deploy key must work without a passphrase, and anything that would
+# ask (a passphrase, a password, a host key question) fails at once instead.
+export GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=true SSH_ASKPASS=true SSH_ASKPASS_REQUIRE=never
+ssh_cmd="false"
+case "$REPO_URL" in
+  /* | file://*) ;;
+  ssh://* | [A-Za-z0-9._-]*@[A-Za-z0-9.-]*:*)
+    case "$REPO_URL" in
+      ssh://*) ;;
+      *://*) fail "repo= must be an SSH address (git@host:owner/repo.git or ssh://...) or a local path" ;;
+    esac
+    [ -f "$DEPLOY_KEY" ] || fail "no deploy key at $DEPLOY_KEY: refusing to fetch with any other key"
+    ssh_cmd="ssh -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none"
+    ssh_cmd="$ssh_cmd -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=20"
+    ssh_cmd="$ssh_cmd -o ServerAliveInterval=15 -o ServerAliveCountMax=2 -i $(printf '%q' "$DEPLOY_KEY")"
+    ;;
+  *) fail "repo= must be an SSH address (git@host:owner/repo.git or ssh://...) or a local path" ;;
+esac
+if ! GIT_SSH_COMMAND="$ssh_cmd" g fetch --quiet --no-tags "$REPO_URL" \
+  "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" \
+  "+refs/tags/$PLUGIN--v*:refs/tags/$PLUGIN--v*" </dev/null 9>&-; then
+  fail "could not fetch $PLUGIN releases with the deploy key (no prompt is ever answered here)"
+fi
+tip=$(g rev-parse "refs/remotes/origin/$BRANCH")
+
+base=""
+current_commit=""
+if [ -L "$STORE/current" ] && [ -f "$STORE/current/.lumbergh-release" ]; then
+  current_commit=$(sed -n 's/^commit=//p' "$STORE/current/.lumbergh-release")
+  [[ $current_commit =~ ^[0-9a-f]{40}$ ]] && base=$current_commit
+fi
+args=(--git-dir "$BARE" --signers "$SIGNERS" --pattern "refs/tags/$PLUGIN--v*" --tip "$tip")
+[ -n "$base" ] && args+=(--base "$base")
+rc=0
+found=$("$HERE/lb-signed-tags" "${args[@]}") || rc=$?
+if [ "$rc" = 4 ]; then
+  if [ -n "$base" ]; then
+    echo "$current_commit $(sed -n 's/^tag=//p' "$STORE/current/.lumbergh-release") same"
+    exit 0
+  fi
+  echo "no signed $PLUGIN release yet" >&2
+  exit 4
+fi
+[ "$rc" = 0 ] || exit 1
+commit=${found%% *}
+tag=${found#* }
+if [ "$commit" = "$current_commit" ]; then
+  echo "$commit $tag same"
+  exit 0
+fi
+
+# A release may carry no links (a link could point a write or Claude outside the folder)
+# and no file of ours.
+# Read the whole listing first (a pipe into grep -q could be cut short and let it pass).
+tree=$(g ls-tree -r --full-tree "$commit") || fail "cannot list that release"
+if awk -F'\t' '{split($1, m, " "); if (m[1] == "120000") bad = 1} END {exit !bad}' <<<"$tree"; then
+  fail "refusing: the release holds a symbolic link"
+fi
+# git quotes a path with unusual characters ("\303\251/..."): such a path could slip past
+# the name checks below, so a release holding one is refused outright.
+if awk -F'\t' '$2 ~ /^"/ {bad = 1} END {exit !bad}' <<<"$tree"; then
+  fail "the release holds a file name with unusual characters"
+fi
+if awk -F'\t' '$2 ~ /^\.lumbergh-release(\/|$)/ || $2 ~ /(^|\/)\.gitattributes$/ {bad = 1} END {exit !bad}' <<<"$tree"; then
+  fail "refusing: the release holds a .lumbergh-release or .gitattributes file"
+fi
+dest="$STORE/releases/$commit"
+if [ ! -d "$dest" ]; then
+  tmp="$STORE/releases/.$commit.tmp"
+  rm -rf "$tmp"
+  mkdir -p "$tmp" || fail "cannot make $tmp"
+  if ! g archive "$commit" | tar -x -C "$tmp"; then
+    rm -rf "$tmp"
+    fail "could not unpack $tag"
+  fi
+  if ! printf 'commit=%s\ntag=%s\n' "$commit" "$tag" >"$tmp/.lumbergh-release"; then
+    rm -rf "$tmp"
+    fail "could not record $tag"
+  fi
+  mv "$tmp" "$dest" || fail "could not move $tag into place"
+fi
+ln -sfn "releases/$commit" "$STORE/.current.new" && mv -T "$STORE/.current.new" "$STORE/current" ||
+  fail "could not switch to $tag"
+
+# Keep the three newest releases (the one in use among them).
+ls -1t "$STORE/releases" 2>/dev/null | tail -n +4 | while read -r old; do
+  [ "$old" = "$commit" ] || rm -rf "${STORE:?}/releases/$old"
+done
+echo "$commit $tag new"

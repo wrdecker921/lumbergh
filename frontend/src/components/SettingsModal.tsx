@@ -4,6 +4,7 @@ import Button from './ui/Button'
 import CloudSettings from './CloudSettings'
 import SecuritySettings from './SecuritySettings'
 import GeneralSettings from './GeneralSettings'
+import PluginVersionLine from './PluginVersionLine'
 import BillSettings from './BillSettings'
 import AISettingsTab from './AISettingsTab'
 import { getDefaultProviderConfigs, type AIProviderConfig } from './aiProviders'
@@ -262,35 +263,38 @@ export default function SettingsModal({ onClose }: Props) {
         ) : (
           <form onSubmit={handleSubmit} className="p-4 space-y-4 max-h-[60vh] overflow-y-auto">
             {activeTab === 'general' && (
-              <GeneralSettings
-                repoSearchDir={repoSearchDir}
-                onRepoSearchDirChange={setRepoSearchDir}
-                gitGraphCommits={gitGraphCommits}
-                onGitGraphCommitsChange={setGitGraphCommits}
-                myEmails={myEmails}
-                onMyEmailsChange={setMyEmails}
-                mineLookbackCommits={mineLookbackCommits}
-                onMineLookbackCommitsChange={setMineLookbackCommits}
-                mineMaxBranchAgeDays={mineMaxBranchAgeDays}
-                onMineMaxBranchAgeDaysChange={setMineMaxBranchAgeDays}
-                autoFetchMinutes={autoFetchMinutes}
-                onAutoFetchMinutesChange={setAutoFetchMinutes}
-                defaultAgent={defaultAgent}
-                onDefaultAgentChange={setDefaultAgent}
-                agentProviders={agentProviders}
-                tabVisibility={tabVisibility}
-                onTabVisibilityChange={setTabVisibility}
-                showSessionDots={showSessionDots}
-                ctrlVPastes={ctrlVPastes}
-                onCtrlVPastesChange={setCtrlVPastes}
-                onShowSessionDotsChange={setShowSessionDots}
-                questionDetectionEnabled={questionDetectionEnabled}
-                onQuestionDetectionEnabledChange={setQuestionDetectionEnabled}
-                scratchMaxAgeDays={scratchMaxAgeDays}
-                onScratchMaxAgeDaysChange={setScratchMaxAgeDays}
-                telemetryConsent={telemetryConsent}
-                onTelemetryConsentChange={setTelemetryConsent}
-              />
+              <>
+                <GeneralSettings
+                  repoSearchDir={repoSearchDir}
+                  onRepoSearchDirChange={setRepoSearchDir}
+                  gitGraphCommits={gitGraphCommits}
+                  onGitGraphCommitsChange={setGitGraphCommits}
+                  myEmails={myEmails}
+                  onMyEmailsChange={setMyEmails}
+                  mineLookbackCommits={mineLookbackCommits}
+                  onMineLookbackCommitsChange={setMineLookbackCommits}
+                  mineMaxBranchAgeDays={mineMaxBranchAgeDays}
+                  onMineMaxBranchAgeDaysChange={setMineMaxBranchAgeDays}
+                  autoFetchMinutes={autoFetchMinutes}
+                  onAutoFetchMinutesChange={setAutoFetchMinutes}
+                  defaultAgent={defaultAgent}
+                  onDefaultAgentChange={setDefaultAgent}
+                  agentProviders={agentProviders}
+                  tabVisibility={tabVisibility}
+                  onTabVisibilityChange={setTabVisibility}
+                  showSessionDots={showSessionDots}
+                  ctrlVPastes={ctrlVPastes}
+                  onCtrlVPastesChange={setCtrlVPastes}
+                  onShowSessionDotsChange={setShowSessionDots}
+                  questionDetectionEnabled={questionDetectionEnabled}
+                  onQuestionDetectionEnabledChange={setQuestionDetectionEnabled}
+                  scratchMaxAgeDays={scratchMaxAgeDays}
+                  onScratchMaxAgeDaysChange={setScratchMaxAgeDays}
+                  telemetryConsent={telemetryConsent}
+                  onTelemetryConsentChange={setTelemetryConsent}
+                />
+                <PluginVersionLine />
+              </>
             )}
 
             {activeTab === 'bill' && (
