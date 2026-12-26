@@ -327,6 +327,11 @@ def _prune(where: Path) -> None:
             continue
 
 
+def is_sending() -> bool:
+    """A send is going on now (self_update waits for it before a restart)."""
+    return _send_lock.locked()
+
+
 def pending() -> int:
     return sum(1 for p in outbox().iterdir() if p.is_dir()) if outbox().is_dir() else 0
 

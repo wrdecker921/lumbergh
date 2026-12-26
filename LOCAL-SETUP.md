@@ -814,3 +814,39 @@ sidebar shows (rows hidden by "Needs you" take no number; sessions past the tent
 Hold Alt a moment to see the numbers beside the rows. Alt+digit is taken from the browser's
 tab switching and from the shell's numeric argument (Alt+Shift+digit is left alone). Ctrl+[ / Ctrl+]
 no longer switch sessions: in a terminal Ctrl+[ is Escape, which reaches Claude again.
+
+### Signed ships, and the laptop following them (added 2026-12-25, QUA-325)
+
+**On the desktop (the machine that ships):** every ship gets a stamp, a signed tag
+`ship/<YYYY-MM-DD>-<n>` on the commit prod runs, made with a key that exists only there
+(`~/.config/lumbergh/ship-signing`, owner-only, used for nothing else). After moving prod forward:
+
+```bash
+tag=$(local/lb-ship-tag)                       # signs HEAD, prints the tag name
+git push fork my-local-changes "refs/tags/$tag"
+```
+
+**On a machine that follows ships (the laptop), once, by hand:**
+
+1. Put the desktop's PUBLIC ship key in `~/.config/lumbergh/ship-signers`, one line:
+   `lumbergh-ship namespaces="git" ssh-ed25519 AAAA...example...` (the real key comes from
+   `~/.config/lumbergh/ship-signing.pub` on the desktop). Check it with
+   `ssh-keygen -lf <(cut -d' ' -f3- ~/.config/lumbergh/ship-signers)`: the fingerprint must match
+   the desktop's. The file lives outside the checkout on purpose: nothing pulled can change it.
+2. The first time, the laptop's lb-update and lb-ship-verify still come from an unverified
+   pull. Check that first ship by hand once:
+   `git fetch origin 'refs/tags/ship/*:refs/tags/ship/*' && git -c gpg.ssh.allowedSignersFile=$HOME/.config/lumbergh/ship-signers verify-tag <newest ship/... tag>`
+   ("Good "git" signature for lumbergh-ship"), and that `git log -1 <that tag>` is the commit
+   the laptop runs after its next lb-update. From then on `local/lb-update` moves only to the newest signed ship, at or ahead of what runs,
+   and refuses anything else (a tag signed with another key, a signature moved onto other code,
+   an unsigned branch tip, an older ship). Without the file it still pulls the branch, and says
+   that ships are not verified there.
+3. To let it update by itself: `touch ~/.config/lumbergh/auto-update`. Lumbergh then checks soon
+   after it starts and every 30 minutes; with a verified newer ship it waits until no session is
+   mid-turn, no review is running and no gripe is being sent, then runs `lb-update --to <that ship>`. A
+   changed package or lock file stops it and the page says so; take that ship by hand with
+   `local/lb-update --with-packages` (installs what that ship lists: uv sync with this machine's uv.lock,
+   npm ci). A failed build or restart goes back
+   to the old commit. Afterwards the page shows what changed and the one line to go back.
+   Off: delete that file, or set `LUMBERGH_AUTO_UPDATE=0`. It is always off on the machine that
+   ships and in a dev sandbox. The log is `~/.config/lumbergh/self-update.log`.
