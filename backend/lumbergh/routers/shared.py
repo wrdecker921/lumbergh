@@ -2,6 +2,7 @@
 Shared folder router - Cross-project context sharing via ~/.config/lumbergh/shared/
 """
 
+import re
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -153,11 +154,13 @@ async def upload_file(file: UploadFile):
     if not file.filename:
         raise HTTPException(status_code=400, detail="No filename provided")
 
-    # Generate timestamped filename: screenshot_2026-02-16_193045.png
+    # Generate timestamped filename: screenshot_2026-02-16_193045_1f0c9a2b.png. The last part
+    # keeps two uploads in the same second apart.
     timestamp = datetime.now(tz=UTC).strftime("%Y-%m-%d_%H%M%S")
 
-    # Get extension from original filename
-    original_ext = Path(file.filename).suffix.lower() or ".png"
+    # Extension from the original filename, letters and numbers only: the path is pasted
+    # into terminals
+    ext = re.sub(r"[^a-z0-9]", "", Path(file.filename).suffix.lower()) or "png"
 
     # Determine prefix based on content type
     content_type = file.content_type or ""
@@ -168,7 +171,7 @@ async def upload_file(file: UploadFile):
     else:
         prefix = "file"
 
-    filename = f"{prefix}_{timestamp}{original_ext}"
+    filename = f"{prefix}_{timestamp}_{uuid.uuid4().hex[:8]}.{ext}"
     file_path = SHARED_DIR / filename
 
     # Save the file

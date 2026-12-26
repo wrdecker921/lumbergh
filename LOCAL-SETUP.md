@@ -820,7 +820,8 @@ no longer switch sessions: in a terminal Ctrl+[ is Escape, which reaches Claude 
 Ctrl+V or Shift+Insert with a screenshot on the clipboard saves it to Shared and pastes its path into
 the session, without Enter; Claude Code shows it as `[Image #1]`. The browser reads the clipboard, so
 the session needs no `WAYLAND_DISPLAY` and the browser can be on another machine. Text pastes are as
-before, and win when the clipboard holds both. Ctrl+V needs Settings, General, "Ctrl+V pastes in the
+before, and win when the clipboard holds both. Ctrl+Shift+V carries only text, in Chrome
+at least, so not a picture. Ctrl+V needs Settings, General, "Ctrl+V pastes in the
 terminal" on. Code: `frontend/src/utils/terminalPicturePaste.ts`.
 
 ### Signed ships, and the laptop following them (added 2026-12-25, QUA-325)

@@ -500,8 +500,8 @@ async def send_to_session(session_name: str, body: SendInput):
     await _exit_copy_mode(session_name)
     text = body.text.rstrip("\n")
 
-    if len(text) > 128:
-        # For large text, use load-buffer + paste-buffer (much faster than send-keys
+    if body.paste or len(text) > 128:
+        # For a paste or large text, use load-buffer + paste-buffer (much faster than send-keys
         # which processes each character individually through tmux's key pipeline).
         # The buffer must NOT contain the trailing newline: paste-buffer -p wraps it
         # in bracketed-paste control codes, and an agent like Claude Code treats a

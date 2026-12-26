@@ -26,6 +26,7 @@ class SendInput(BaseModel):
 
     text: str
     send_enter: bool = True
+    paste: bool = False  # Arrive as a paste, however short, instead of as typed keys
 
 
 class SelectOptionInput(BaseModel):

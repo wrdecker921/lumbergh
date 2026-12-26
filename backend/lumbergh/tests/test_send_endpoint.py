@@ -69,3 +69,19 @@ class TestSendShortText:
         assert resp.status_code == 200
         _, _, enter_key = _paste_and_key_calls(tmux_calls)
         assert enter_key, "Enter must be sent as a separate key to actually submit"
+
+
+class TestSendAsPaste:
+    def test_short_text_can_be_pasted(self, client, tmux_calls):
+        """Claude Code turns a pasted picture path into an image; a typed one stays text."""
+        resp = client.post(
+            "/api/session/mysession/send",
+            json={"text": "/shared/a.png ", "send_enter": False, "paste": True},
+        )
+        assert resp.status_code == 200
+        load, paste, enter_key = _paste_and_key_calls(tmux_calls)
+        assert load is not None
+        assert load["input_data"] == "/shared/a.png "
+        assert paste is not None
+        assert "-p" in paste["args"]
+        assert not enter_key
