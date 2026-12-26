@@ -1,15 +1,15 @@
 import { getApiBase } from '../config'
 
-/** The picture in a paste, or null when the paste is xterm's to handle.
+/** The pictures in a paste; none when the paste is xterm's to handle.
  *
  * Text wins when both are there: a copied spreadsheet range or a dictation tool can bring
  * a picture along, and what was meant is the words. */
-export function pastedPicture(data: DataTransfer | null): File | null {
-  if (!data || data.getData('text/plain')) return null
-  for (const item of data.items) {
-    if (item.type.startsWith('image/')) return item.getAsFile()
-  }
-  return null
+export function pastedPictures(data: DataTransfer | null): File[] {
+  if (!data || data.getData('text/plain')) return []
+  return [...data.items]
+    .filter((item) => item.type.startsWith('image/'))
+    .map((item) => item.getAsFile())
+    .filter((file) => file !== null)
 }
 
 /** Hand pictures pasted into the terminal to `take`; returns a function that stops it.
@@ -28,14 +28,14 @@ export function onPicturePaste(
   const onPaste = (event: ClipboardEvent) => {
     if (event.defaultPrevented) return
     const data = event.clipboardData
-    const picture = pastedPicture(data)
-    if (!picture) {
+    const pictures = pastedPictures(data)
+    if (!pictures.length) {
       if (data && !data.items.length) nothing?.()
       return
     }
     event.preventDefault()
     event.stopPropagation()
-    take(picture)
+    for (const picture of pictures) take(picture)
   }
   element.addEventListener('paste', onPaste, true)
   return () => element.removeEventListener('paste', onPaste, true)
@@ -76,19 +76,19 @@ async function pastePath(sessionName: string, path: string): Promise<void> {
   if (!res.ok) throw new Error(`Send failed (${res.status})`)
 }
 
-export interface PictureNotice {
-  text: string
-  problem: boolean
-}
+/** The last delivery per session, so that order holds when its terminal is left and opened
+ * again while pictures are still on their way. */
+const lastDelivery = new Map<string, Promise<void>>()
 
 /** Takes pictures for one session: uploads them side by side, pastes their paths in the
- * order they came. `notify` gets what to show now, null for nothing. */
+ * order they came. `onAdding` gets how many are on their way, `onProblem` each failure:
+ * apart, so that a picture that gets through does not wipe the news of one that did not. */
 export function createPictureSender(
   sessionName: string,
-  notify: (notice: PictureNotice | null) => void
+  onAdding: (count: number) => void,
+  onProblem: (text: string) => void
 ): (picture: File) => Promise<void> {
   let waiting = 0
-  let last: Promise<void> = Promise.resolve()
 
   const deliver = async (upload: Promise<string>): Promise<string | null> => {
     let path: string
@@ -111,19 +111,14 @@ export function createPictureSender(
     const upload = uploadPicture(picture)
     // Handled in deliver, which may only get to it after the pictures before it
     upload.catch(() => {})
-    waiting += 1
-    notify(adding(waiting))
-    last = last.then(async () => {
+    onAdding((waiting += 1))
+    const delivery = (lastDelivery.get(sessionName) ?? Promise.resolve()).then(async () => {
       const problem = await deliver(upload)
-      waiting -= 1
-      if (problem) notify({ text: problem, problem: true })
-      else notify(waiting ? adding(waiting) : null)
+      onAdding((waiting -= 1))
+      if (problem) onProblem(problem)
+      if (lastDelivery.get(sessionName) === delivery) lastDelivery.delete(sessionName)
     })
-    return last
+    lastDelivery.set(sessionName, delivery)
+    return delivery
   }
 }
-
-const adding = (count: number): PictureNotice => ({
-  text: count > 1 ? `Adding ${count} pictures…` : 'Adding picture…',
-  problem: false,
-})

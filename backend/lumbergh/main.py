@@ -5,9 +5,11 @@ Run with: uv run python main.py
 """
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -507,8 +509,17 @@ async def send_to_session(session_name: str, body: SendInput):
         # in bracketed-paste control codes, and an agent like Claude Code treats a
         # newline inside a bracketed paste as a literal newline (multi-line input)
         # rather than a submit. The Enter has to arrive as its own key press below.
-        await _run_tmux("load-buffer", "-", input_data=text)
-        await _run_tmux("paste-buffer", "-t", session_name, "-d", "-p")
+        # A buffer of its own: all sessions share tmux's buffers, and without a name
+        # paste-buffer takes the newest, which can be another send's text by then.
+        buffer = f"lumbergh-{uuid.uuid4().hex}"
+        await _run_tmux("load-buffer", "-b", buffer, "-", input_data=text)
+        try:
+            await _run_tmux("paste-buffer", "-b", buffer, "-t", session_name, "-d", "-p")
+        except HTTPException:
+            # tmux never drops named buffers by itself
+            with contextlib.suppress(HTTPException):
+                await _run_tmux("delete-buffer", "-b", buffer)
+            raise
         if body.send_enter:
             await _run_tmux("send-keys", "-t", session_name, "Enter")
     else:

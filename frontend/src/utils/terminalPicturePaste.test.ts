@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   createPictureSender,
   onPicturePaste,
-  pastedPicture,
+  pastedPictures,
   uploadPicture,
 } from './terminalPicturePaste'
 
@@ -24,22 +24,22 @@ const paste = (data: DataTransfer) => {
 
 afterEach(() => vi.unstubAllGlobals())
 
-describe('pastedPicture', () => {
-  it('finds a screenshot', () => {
+describe('pastedPictures', () => {
+  it('finds every picture', () => {
     const shot = png()
-    expect(pastedPicture(clipboard([shot]))).toBe(shot)
+    expect(pastedPictures(clipboard([shot, shot]))).toEqual([shot, shot])
   })
 
   it('leaves text alone, also when a picture of it comes along (a spreadsheet copy)', () => {
-    expect(pastedPicture(clipboard([], 'dictated words'))).toBeNull()
-    expect(pastedPicture(clipboard([png()], 'a\tb'))).toBeNull()
+    expect(pastedPictures(clipboard([], 'dictated words'))).toEqual([])
+    expect(pastedPictures(clipboard([png()], 'a\tb'))).toEqual([])
   })
 
   it('leaves other files and an empty clipboard alone', () => {
     expect(
-      pastedPicture(clipboard([new File(['x'], 'a.pdf', { type: 'application/pdf' })]))
-    ).toBeNull()
-    expect(pastedPicture(null)).toBeNull()
+      pastedPictures(clipboard([new File(['x'], 'a.pdf', { type: 'application/pdf' })]))
+    ).toEqual([])
+    expect(pastedPictures(null)).toEqual([])
   })
 })
 
@@ -143,44 +143,61 @@ describe('createPictureSender', () => {
 
   it('pastes the path into its session, without Enter, and says so meanwhile', async () => {
     const { uploads, sent } = server()
-    const notify = vi.fn()
-    const done = createPictureSender('my session', notify)(png())
-    expect(notify).toHaveBeenLastCalledWith({ text: 'Adding picture…', problem: false })
+    const adding = vi.fn()
+    const problem = vi.fn()
+    const done = createPictureSender('my session', adding, problem)(png())
+    expect(adding).toHaveBeenLastCalledWith(1)
     uploads[0](saved('/s/a.png'))
     await done
     expect(sent).toHaveLength(1)
     expect(sent[0].url).toMatch(/\/session\/my%20session\/send$/)
     expect(sent[0].body).toEqual({ text: '/s/a.png ', send_enter: false, paste: true })
-    expect(notify).toHaveBeenLastCalledWith(null)
+    expect(adding).toHaveBeenLastCalledWith(0)
+    expect(problem).not.toHaveBeenCalled()
   })
 
   it('keeps two pictures in the order they were pasted, and the notice until both are in', async () => {
     const { uploads, sent } = server()
-    const notify = vi.fn()
-    const send = createPictureSender('s', notify)
+    const adding = vi.fn()
+    const problem = vi.fn()
+    const send = createPictureSender('s', adding, problem)
     const first = send(png())
     const second = send(png())
-    expect(notify).toHaveBeenLastCalledWith({ text: 'Adding 2 pictures…', problem: false })
+    expect(adding).toHaveBeenLastCalledWith(2)
     uploads[1](saved('/s/b.png'))
     await new Promise((r) => setTimeout(r))
     expect(sent).toEqual([])
     uploads[0](saved('/s/a.png'))
     await first
-    expect(notify).toHaveBeenLastCalledWith({ text: 'Adding picture…', problem: false })
+    expect(adding).toHaveBeenLastCalledWith(1)
     await second
     expect(sent.map((s) => (s.body as { text: string }).text)).toEqual(['/s/a.png ', '/s/b.png '])
-    expect(notify).toHaveBeenLastCalledWith(null)
+    expect(adding).toHaveBeenLastCalledWith(0)
+    expect(problem).not.toHaveBeenCalled()
+  })
+
+  it('keeps the order when the terminal was left and opened again in between', async () => {
+    const { uploads, sent } = server()
+    const first = createPictureSender('s', vi.fn(), vi.fn())(png())
+    const second = createPictureSender('s', vi.fn(), vi.fn())(png())
+    uploads[1](saved('/s/b.png'))
+    await new Promise((r) => setTimeout(r))
+    expect(sent).toEqual([])
+    uploads[0](saved('/s/a.png'))
+    await Promise.all([first, second])
+    expect(sent.map((s) => (s.body as { text: string }).text)).toEqual(['/s/a.png ', '/s/b.png '])
   })
 
   it('says when the upload fails, and still sends the next picture', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const { uploads, sent } = server()
-    const notify = vi.fn()
-    const send = createPictureSender('s', notify)
+    const adding = vi.fn()
+    const problem = vi.fn()
+    const send = createPictureSender('s', adding, problem)
     const failed = send(png())
     uploads[0](new Response('', { status: 500 }))
     await failed
-    expect(notify).toHaveBeenLastCalledWith({ text: "The picture didn't upload", problem: true })
+    expect(problem.mock.calls).toEqual([["The picture didn't upload"]])
     const next = send(png())
     uploads[1](saved('/s/b.png'))
     await next
@@ -190,13 +207,11 @@ describe('createPictureSender', () => {
   it('says when the picture is saved but does not reach the session', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const { uploads } = server(504)
-    const notify = vi.fn()
-    const done = createPictureSender('s', notify)(png())
+    const adding = vi.fn()
+    const problem = vi.fn()
+    const done = createPictureSender('s', adding, problem)(png())
     uploads[0](saved('/s/a.png'))
     await done
-    expect(notify).toHaveBeenLastCalledWith({
-      text: "The picture is in Shared, but didn't reach the session",
-      problem: true,
-    })
+    expect(problem.mock.calls).toEqual([["The picture is in Shared, but didn't reach the session"]])
   })
 })

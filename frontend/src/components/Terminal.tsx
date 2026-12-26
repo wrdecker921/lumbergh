@@ -10,11 +10,7 @@ import type { PaneState } from '../hooks/useTerminalSocket'
 import { createWheelPager } from '../utils/wheelScroll'
 import { reflowCopy } from '../utils/reflowCopy'
 import { exitsScrollMode, isPasteChord, isSessionCycleChord } from '../utils/terminalChords'
-import {
-  createPictureSender,
-  onPicturePaste,
-  type PictureNotice,
-} from '../utils/terminalPicturePaste'
+import { createPictureSender, onPicturePaste } from '../utils/terminalPicturePaste'
 import { getApiBase } from '../config'
 import { fileLinks } from '../utils/fileLinks'
 import { useTheme } from '../hooks/useTheme'
@@ -226,13 +222,15 @@ export default memo(function Terminal({
     []
   )
 
-  // What became of a picture pasted into the terminal; a problem is shown for a while
-  const [pictureNotice, setPictureNotice] = useState<PictureNotice | null>(null)
+  // Pictures pasted into the terminal: how many are on their way, and what went wrong,
+  // which stays up for a while whatever the others do
+  const [addingPictures, setAddingPictures] = useState(0)
+  const [pictureProblem, setPictureProblem] = useState<{ text: string } | null>(null)
   useEffect(() => {
-    if (!pictureNotice?.problem) return
-    const timer = setTimeout(() => setPictureNotice(null), 5000)
+    if (!pictureProblem) return
+    const timer = setTimeout(() => setPictureProblem(null), 5000)
     return () => clearTimeout(timer)
-  }, [pictureNotice])
+  }, [pictureProblem])
 
   // Detect touch device (hide scroll controls on desktop)
   const [isTouchDevice] = useState(detectTouchDevice)
@@ -672,18 +670,22 @@ export default memo(function Terminal({
     })
 
     // A pasted picture is saved to Shared and its path pasted into the session it was
-    // pasted in, also when another one is up by then; only the notice is this terminal's.
-    const sendPicture = createPictureSender(sessionName, (notice) => {
-      if (termRef.current === term) setPictureNotice(notice)
-    })
+    // pasted in, also when another one is up by then; a problem then names the session.
+    const sendPicture = createPictureSender(
+      sessionName,
+      (count) => {
+        if (termRef.current === term) setAddingPictures(count)
+      },
+      (text) =>
+        setPictureProblem({ text: termRef.current === term ? text : `${sessionName}: ${text}` })
+    )
     const stopPicturePaste = term.element
       ? onPicturePaste(
           term.element,
           (picture) => void sendPicture(picture),
           () =>
-            setPictureNotice({
+            setPictureProblem({
               text: 'No text or picture in that paste (Ctrl+Shift+V carries only text)',
-              problem: true,
             })
         )
       : undefined
@@ -986,7 +988,8 @@ export default memo(function Terminal({
       writeQueueRef.current = []
       initialFitObserver.disconnect()
       stopPicturePaste?.()
-      setPictureNotice(null)
+      setAddingPictures(0)
+      setPictureProblem(null)
       term.element?.removeEventListener('focusin', handleFocus)
       term.element?.removeEventListener('focusout', handleBlur)
       if (el && !isTouch) {
@@ -1235,13 +1238,14 @@ export default memo(function Terminal({
             Copied
           </div>
         )}
-        {pictureNotice && (
+        {(pictureProblem || addingPictures > 0) && (
           <div
             className={`absolute top-1 left-1/2 -translate-x-1/2 z-20 px-2 py-0.5 bg-black/80 text-xs rounded pointer-events-none ${
-              pictureNotice.problem ? 'text-danger' : 'text-success'
+              pictureProblem ? 'text-danger' : 'text-success'
             }`}
           >
-            {pictureNotice.text}
+            {pictureProblem?.text ??
+              (addingPictures > 1 ? `Adding ${addingPictures} pictures…` : 'Adding picture…')}
           </div>
         )}
         <div ref={containerRef} data-testid="xterm-container" className="h-full w-full" />

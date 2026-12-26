@@ -75,9 +75,11 @@ const clipboard = (files: File[], text = '') => ({
 const png = () => new File(['x'], 'image.png', { type: 'image/png' })
 
 let sent: { url: string; body: unknown }[]
+let uploadAnswer: () => Response
 
 beforeEach(() => {
   sent = []
+  uploadAnswer = () => Response.json({ path: '/shared/a.png' })
   vi.stubGlobal(
     'ResizeObserver',
     class {
@@ -89,7 +91,7 @@ beforeEach(() => {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init?: RequestInit) => {
-      if (url.endsWith('/shared/upload')) return Response.json({ path: '/shared/a.png' })
+      if (url.endsWith('/shared/upload')) return uploadAnswer()
       if (url.endsWith('/send')) sent.push({ url, body: JSON.parse(init?.body as string) })
       return Response.json({})
     })
@@ -135,5 +137,39 @@ describe('a paste in the terminal', () => {
     await waitFor(() => expect(sent).toHaveLength(1))
     expect(sent[0].url).toMatch(/\/session\/one\/send$/)
     expect(screen.queryByText('Adding picture…')).toBeNull()
+  })
+
+  it('takes every picture in a paste, in order', async () => {
+    let n = 0
+    uploadAnswer = () => Response.json({ path: `/shared/${++n}.png` })
+    render(<Terminal sessionName="one" />)
+    fireEvent.paste(screen.getByTestId('xterm-textarea'), clipboard([png(), png()]))
+    expect(screen.getByText('Adding 2 pictures…')).toBeTruthy()
+    await waitFor(() => expect(sent).toHaveLength(2))
+    expect(sent.map((s) => (s.body as { text: string }).text)).toEqual([
+      '/shared/1.png ',
+      '/shared/2.png ',
+    ])
+  })
+
+  it('keeps a failure on screen when the next picture gets through', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    let n = 0
+    uploadAnswer = () =>
+      ++n === 1 ? new Response('', { status: 500 }) : Response.json({ path: '/shared/b.png' })
+    render(<Terminal sessionName="one" />)
+    fireEvent.paste(screen.getByTestId('xterm-textarea'), clipboard([png(), png()]))
+    await waitFor(() => expect(sent).toHaveLength(1))
+    await new Promise((r) => setTimeout(r, 50))
+    expect(screen.getByText("The picture didn't upload")).toBeTruthy()
+  })
+
+  it('names the session when its picture fails after a switch to another', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    uploadAnswer = () => new Response('', { status: 500 })
+    const { rerender } = render(<Terminal sessionName="one" />)
+    fireEvent.paste(screen.getByTestId('xterm-textarea'), clipboard([png()]))
+    rerender(<Terminal sessionName="two" />)
+    expect(await screen.findByText("one: The picture didn't upload")).toBeTruthy()
   })
 })

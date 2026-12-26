@@ -1,6 +1,9 @@
 """Tests for the /session/{name}/send tmux delivery paths."""
 
+import asyncio
+
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 
@@ -85,3 +88,56 @@ class TestSendAsPaste:
         assert paste is not None
         assert "-p" in paste["args"]
         assert not enter_key
+
+
+class FakeTmuxBuffers:
+    """tmux's paste buffers, one for the whole server: named ones, and a stack of unnamed
+    ones that paste-buffer takes the newest of when it is given no name."""
+
+    def __init__(self, refuse_paste=False):
+        self.named, self.unnamed, self.pasted = {}, [], {}
+        self.refuse_paste = refuse_paste
+
+    async def run(self, *args, input_data=None, timeout=5.0):  # noqa: ARG002
+        await asyncio.sleep(0)  # every tmux command is a process: others get a turn
+        name = args[args.index("-b") + 1] if "-b" in args else None
+        if args[0] == "load-buffer":
+            if name:
+                self.named[name] = input_data
+            else:
+                self.unnamed.append(input_data)
+        elif args[0] == "paste-buffer":
+            if self.refuse_paste:
+                raise HTTPException(status_code=500, detail="can't find pane")
+            text = self.named.pop(name) if name else self.unnamed.pop()
+            self.pasted[args[args.index("-t") + 1]] = text
+        elif args[0] == "delete-buffer":
+            self.named.pop(name)
+        return ""
+
+
+class TestSendsAtOnce:
+    @pytest.mark.parametrize("texts", [("/a.png ", "/b.png "), ("a" * 200, "b" * 200)])
+    async def test_each_session_gets_its_own_text(self, monkeypatch, texts):
+        import lumbergh.main as main
+        from lumbergh.models import SendInput
+
+        tmux = FakeTmuxBuffers()
+        monkeypatch.setattr(main, "_run_tmux", tmux.run)
+        await asyncio.gather(
+            *(
+                main.send_to_session(name, SendInput(text=text, send_enter=False, paste=True))
+                for name, text in zip(("one", "two"), texts, strict=True)
+            )
+        )
+        assert tmux.pasted == {"one": texts[0], "two": texts[1]}
+
+    async def test_a_refused_paste_leaves_no_buffer_behind(self, monkeypatch):
+        import lumbergh.main as main
+        from lumbergh.models import SendInput
+
+        tmux = FakeTmuxBuffers(refuse_paste=True)
+        monkeypatch.setattr(main, "_run_tmux", tmux.run)
+        with pytest.raises(HTTPException):
+            await main.send_to_session("gone", SendInput(text="/a.png ", paste=True))
+        assert (tmux.named, tmux.unnamed) == ({}, [])
