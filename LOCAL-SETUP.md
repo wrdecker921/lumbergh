@@ -861,9 +861,9 @@ and pushed to main); the desktop then vouches for exactly that release.
 releasing session reports the full commit hash and the version; with those:
 
 ```bash
-local/lb-plugin-tag --repo ~/projects/claude-skills --commit <full 40-character hash> --version <X.Y.Z>
+local/lb-plugin-tag --repo <your clone of the plugin repo> --commit <full 40-character hash> --version <X.Y.Z>
 # read what it lists (every changed file; ! marks marketplace, hook, script and permission changes)
-local/lb-plugin-tag --repo ~/projects/claude-skills --commit <same hash> --version <X.Y.Z> --sign --push
+local/lb-plugin-tag --repo <your clone of the plugin repo> --commit <same hash> --version <X.Y.Z> --sign --push
 ```
 
 It refuses a vague commit (HEAD, a branch name, a short hash), a commit not on origin/main, a

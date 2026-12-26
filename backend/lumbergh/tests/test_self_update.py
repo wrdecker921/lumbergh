@@ -229,3 +229,16 @@ def test_the_update_runs_only_the_approved_ship(monkeypatch):
     monkeypatch.setattr(su.subprocess, "Popen", fake_popen)
     su.start_update({"from": "aaa", "to": "c" * 40, "tag": "ship/x"})
     assert seen["args"][1:] == ["--to", "c" * 40]
+
+
+@pytest.mark.usefixtures("here")
+def test_already_on_the_newest_signed_ship_does_nothing(monkeypatch):
+    # lb-ship-verify names the commit that runs here: no update is started, nothing rebuilt.
+    _verify(monkeypatch, 0, out="aaa ship/2026-12-26-1\n")
+    _repo(monkeypatch, head="aaa")
+    started = []
+    monkeypatch.setattr(su, "start_update", lambda plan: started.append(plan))
+    monkeypatch.setattr(su, "busy_reason", lambda: None)
+    asyncio.run(su.run_once())
+    assert started == []
+    assert su.read_state()["state"] == "current"

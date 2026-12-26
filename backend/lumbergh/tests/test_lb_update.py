@@ -604,3 +604,15 @@ def test_a_local_insteadof_to_ssh_is_refused_before_ssh_runs(signed):
     assert r.returncode == 1
     assert not (m.tmp / "ssh-args").exists()
     assert "tok@" not in r.stderr
+
+
+def test_ahead_of_the_remote_is_not_diverged(machine):
+    # The machine that ships moves prod forward before it pushes; lb-update then rebuilds
+    # what it has instead of calling that diverged.
+    m = machine
+    _commit(m.repo, "README.md", "local\n", "shipped here, not pushed yet")
+    head = _head(m)
+    r = _run(m)
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert "already up to date" in r.stdout
+    assert _head(m) == head

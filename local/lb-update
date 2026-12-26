@@ -103,7 +103,10 @@ else
       fi
       git fetch --quiet
       target=$(git rev-parse '@{u}')
-      if ! git merge-base --is-ancestor HEAD "$target"; then
+      if git merge-base --is-ancestor "$target" HEAD; then
+        # Ahead of the remote (the machine that ships, before its push): nothing to take.
+        target=$before
+      elif ! git merge-base --is-ancestor HEAD "$target"; then
         echo "this branch has commits the remote doesn't (diverged): sort that out first" >&2
         exit 1
       fi
