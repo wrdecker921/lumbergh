@@ -1,14 +1,15 @@
 site_name: Lumbergh Documentation
-site_url: https://voglster.github.io/lumbergh/docs/
+site_url: https://wrdecker921.github.io/lumbergh/docs/
 site_description: Documentation for Lumbergh — a self-hosted dashboard for supervising multiple Claude Code sessions
-repo_url: https://github.com/voglster/lumbergh
-repo_name: voglster/lumbergh
+repo_url: https://github.com/wrdecker921/lumbergh
+repo_name: wrdecker921/lumbergh
 
 docs_dir: docs-src
 site_dir: site
 
 theme:
   name: material
+  font: false  # no Google Fonts: reading the docs locally fetches nothing from Google
   palette:
     - scheme: slate
       primary: custom
@@ -35,8 +36,8 @@ theme:
 extra_css:
   - stylesheets/extra.css
 
-extra_javascript:
-  - javascripts/analytics.js
+# No extra_javascript: upstream's javascripts/analytics.js posts every page view to
+# upstream's server, so the fork's docs do not load it.
 
 markdown_extensions:
   - admonition
@@ -85,4 +86,19 @@ nav:
       - Configuration: reference/configuration.md
       - Data Storage: reference/data-storage.md
   - Architecture: architecture.md
+  - My Lumbergh:
+      - What this fork adds: fork/index.md
+      - Setup: fork/setup.md
+      - Review and the PR queue: fork/review-and-pr-queue.md
+      - Lifecycles: fork/lifecycles.md
+      - Gripes: fork/gripes.md
+      - Ships and updates: fork/ships-and-updates.md
+      - Needs you and the status line: fork/needs-you-and-status-line.md
+      - Soak guard: fork/soak-guard.md
+      - Usage counts: fork/usage-counts.md
+      - Zed button: fork/zed-button.md
+      - Dev sandbox: fork/dev-sandbox.md
+      - Keys and machines: fork/keyboard-and-machines.md
+      - Security: fork/security.md
+      - Decisions: fork/decisions.md
   - Troubleshooting: troubleshooting.md

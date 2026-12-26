@@ -1,7 +1,7 @@
 """Claude Code's own telemetry, kept on this machine (Billy, 2026-12-24).
 
 Claude Code can export OpenTelemetry metrics and events over OTLP http/json. Pointed at
-Lumbergh (see LOCAL-SETUP.md, "Claude telemetry"), every Claude session on the machine posts
+Lumbergh (see docs-src/fork/usage-counts.md, "Claude telemetry"), every Claude session on the machine posts
 here, and each metric point or event becomes one self-contained JSON line in
 ``CONFIG_DIR/claude-telemetry/<YYYY-MM-DD>.jsonl``: resource and common attributes folded in,
 plus this machine's label (``workstation.name()``) so two machines' files merge cleanly.
