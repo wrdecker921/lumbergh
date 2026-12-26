@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# lb-ship-tag - stamp the commit prod runs as a ship: a signed annotated tag
+# ship/<YYYY-MM-DD>-<n> (UTC day, n counts up), made with the ship key that lives only
+# on the machine that ships (~/.config/lumbergh/ship-signing, owner-only). Run it after
+# moving prod forward, then push the tag with the branch:
+#   git push fork my-local-changes refs/tags/<printed tag>
+# Machines that follow ships (local/lb-ship-verify) take only commits stamped this way.
+# Prints the tag name.
+set -euo pipefail
+
+KEY="${LUMBERGH_SHIP_KEY:-$HOME/.config/lumbergh/ship-signing}"
+REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+cd "$REPO"
+
+[ -f "$KEY" ] || {
+  echo "no ship key at $KEY: this is not the machine that ships" >&2
+  exit 1
+}
+commit=$(git rev-parse HEAD)
+day=$(date -u +%Y-%m-%d)
+n=1
+while git rev-parse -q --verify "refs/tags/ship/$day-$n" >/dev/null; do n=$((n + 1)); done
+tag="ship/$day-$n"
+git -c gpg.format=ssh -c user.signingkey="$KEY" tag -s "$tag" \
+  -m "ship $(git log --oneline -1 "$commit")" "$commit"
+echo "$tag"

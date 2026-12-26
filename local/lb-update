@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
-# lb-update [--dry-run] — bring this checkout's Lumbergh up to date with its remote.
+# lb-update [--dry-run] [--verified] [--no-pull] — bring this checkout's Lumbergh up to
+# date with its remote.
 #
-#   1. pull, fast-forward only (stops on a diverged branch, or local changes git won't
-#      carry over)
+#   1. move forward, fast-forward only (stops on a diverged branch, or local changes git
+#      won't carry over). With a trusted ship key on this machine
+#      (~/.config/lumbergh/ship-signers, see local/lb-ship-verify) it moves only to the
+#      newest SIGNED ship and refuses anything else; without one it pulls the branch as
+#      before and says that ships are not being verified here. --verified (what the
+#      automatic update uses) refuses to go on without the trusted file.
+#      --no-pull skips this step: rebuild and restart what is checked out (a rollback).
 #   2. stop if packages changed (uv.lock / package-lock.json): they need a uv sync /
 #      npm install, which Billy decides on (7-day cooldown rule)
 #   3. rebuild the frontend, install lb-hook
@@ -15,6 +21,8 @@
 #      runs ensure_services.sh, which heals :8420 every 30 s), it only stops the pids and
 #      waits for that supervisor to start Lumbergh again, so Lumbergh stays inside the
 #      service. Otherwise (the laptop) it starts autostart.sh itself, as before.
+#   A failed build, or a Lumbergh that does not come back, puts the checkout back on the
+#   commit it started from and rebuilds that, so it is never left half-updated.
 #
 # Works from wherever the checkout lives (~/projects/lumbergh, ~/repos/lumbergh, ...):
 # the repo is the folder this script is in, one level up.
@@ -22,7 +30,33 @@
 set -euo pipefail
 
 DRY=0
-[ "${1:-}" = "--dry-run" ] && DRY=1
+VERIFIED=0
+PULL=1
+PACKAGES=0
+WANT=""
+while [ $# -gt 0 ]; do
+  arg=$1
+  shift
+  case "$arg" in
+    --dry-run) DRY=1 ;;
+    --verified) VERIFIED=1 ;;
+    --no-pull) PULL=0 ;;
+    --with-packages) PACKAGES=1 ;;  # by hand only: also install the new lock files
+    --to)  # only this signed ship (what the automatic update approved), nothing newer
+      WANT=${1:-}
+      shift || true
+      VERIFIED=1
+      ;;
+    *)
+      echo "unknown option: $arg" >&2
+      exit 2
+      ;;
+  esac
+done
+[ -z "$WANT" ] || [[ $WANT =~ ^[0-9a-f]{40}$ ]] || {
+  echo "--to needs a full commit id" >&2
+  exit 2
+}
 REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 AUTOSTART="${LUMBERGH_AUTOSTART:-$HOME/.config/lumbergh/autostart.sh}"
 PORT="${LUMBERGH_PORT:-8420}"
@@ -36,43 +70,124 @@ run() {  # run a command, or only show it in a dry run
 cd "$REPO"
 step "checkout: $REPO ($(git branch --show-current))"
 
-# -- 1. pull ---------------------------------------------------------------------------
+# -- 1. where to: decided before anything moves ---------------------------------------------
 before=$(git rev-parse HEAD)
-if [ "$DRY" = 1 ]; then
-  git fetch --quiet
-  upstream=$(git rev-parse '@{u}')
-  if ! git merge-base --is-ancestor HEAD "$upstream"; then
-    echo "this branch has commits the remote doesn't (diverged): sort that out first" >&2
-    exit 1
-  fi
-  after=$upstream
-  step "would fast-forward to $(git log --oneline -1 "$after")"
+target=$before
+if [ "$PULL" = 0 ]; then
+  step "no pull: rebuilding $(git log --oneline -1)"
 else
-  if ! git pull --ff-only --quiet; then
-    echo "git pull --ff-only refused (diverged branch, or local changes in files the" \
-      "update touches): nothing else was done" >&2
-    exit 1
-  fi
-  after=$(git rev-parse HEAD)
+  rc=0
+  found=$(LB_SHIP_WANT="$WANT" "$REPO/local/lb-ship-verify") || rc=$?
+  case "$rc" in
+    0)
+      target=${found%% *}
+      step "signed ship: ${found#* }"
+      ;;
+    4)
+      if [ -n "$WANT" ]; then
+        echo "the approved ship $WANT is no longer a signed ship ahead of this checkout:" \
+          "nothing was done" >&2
+        exit 1
+      fi
+      ;;
+    3)
+      if [ "$VERIFIED" = 1 ]; then
+        echo "refusing: --verified needs a trusted ship key (~/.config/lumbergh/ship-signers)" >&2
+        exit 1
+      fi
+      # The machine that ships (it holds the ship key) moves forward on Billy's word, so
+      # there is nothing to verify; anywhere else, say plainly that nothing was checked.
+      if [ ! -f "$HOME/.config/lumbergh/ship-signing" ]; then
+        echo "!! ships are NOT verified on this machine (no ~/.config/lumbergh/ship-signers):" \
+          "pulling the branch as it is" >&2
+      fi
+      git fetch --quiet
+      target=$(git rev-parse '@{u}')
+      if ! git merge-base --is-ancestor HEAD "$target"; then
+        echo "this branch has commits the remote doesn't (diverged): sort that out first" >&2
+        exit 1
+      fi
+      ;;
+    *)
+      echo "staying on $(git log --oneline -1): the ship check refused (reason above)" >&2
+      exit 1
+      ;;
+  esac
 fi
-if [ "$before" = "$after" ]; then
-  step "already up to date at $(git log --oneline -1)"
+if [ "$before" = "$target" ]; then
+  [ "$PULL" = 1 ] && step "already up to date at $(git log --oneline -1)"
 else
-  git log --oneline "$before..$after"
+  git log --oneline "$before..$target"
 fi
 
-# -- 2. packages -------------------------------------------------------------------------
-pkgs=$(git diff --name-only "$before" "$after" -- backend/uv.lock backend/pyproject.toml \
+# -- 2. packages, before anything moves --------------------------------------------------------
+pkgs=$(git diff --name-only "$before" "$target" -- backend/uv.lock backend/pyproject.toml \
   frontend/package-lock.json frontend/package.json)
-if [ -n "$pkgs" ]; then
-  echo "packages changed ($(echo "$pkgs" | tr '\n' ' ')): run uv sync / npm install," \
-    "then lb-update again" >&2
+if [ -n "$pkgs" ] && [ "$PACKAGES" = 0 ]; then
+  echo "packages changed ($(echo "$pkgs" | tr '\n' ' ')): nothing was changed. To take this" \
+    "ship and install the packages it lists, run: $REPO/local/lb-update --with-packages" >&2
   exit 1
 fi
 
+# -- move ----------------------------------------------------------------------------------------
+after=$target
+if [ "$target" != "$before" ]; then
+  if [ "$DRY" = 1 ]; then
+    step "would fast-forward to $(git log --oneline -1 "$target")"
+  elif ! git merge --ff-only --quiet "$target"; then
+    echo "fast-forward refused (diverged branch, or local changes in files the update" \
+      "touches): nothing else was done" >&2
+    exit 1
+  fi
+fi
+
+# Packages come from the ship just checked out: npm from its committed package-lock.json
+# (npm ci); Python from its pyproject.toml with this checkout's own uv.lock (uv.lock is not
+# in the repo), so uv keeps what is pinned here and resolves only what the ship changed.
+INSTALLED=0
+if [ -n "$pkgs" ] && [ "$DRY" = 0 ]; then
+  failed=""
+  if echo "$pkgs" | grep -q '^backend/'; then
+    step "install Python packages (uv sync)"
+    (cd "$REPO/backend" && uv sync >/dev/null) || failed="uv sync"
+  fi
+  if [ -z "$failed" ] && echo "$pkgs" | grep -q '^frontend/'; then
+    step "install frontend packages (npm ci)"
+    (cd "$REPO/frontend" && npm ci >/dev/null) || failed="npm ci"
+  fi
+  if [ -n "$failed" ]; then
+    git reset --keep --quiet "$before"
+    echo "!! $failed failed: back on $(git log --oneline -1), nothing else was done (packages" \
+      "may be part-installed). Fix that, then run lb-update --with-packages again" >&2
+    exit 1
+  fi
+  INSTALLED=1
+elif [ -n "$pkgs" ]; then
+  echo "    (dry run) uv sync / npm ci for: $(echo "$pkgs" | tr '\n' ' ')"
+fi
+
 # -- 3. build and hook -----------------------------------------------------------------------
+back_to_before() {  # $1 = what went wrong. Put the old commit back and rebuild it.
+  echo "!! $1" >&2
+  if [ "$before" != "$(git rev-parse HEAD)" ]; then
+    git reset --keep --quiet "$before"
+    install -m 755 "$REPO/local/lb-hook" "$HOME/.local/bin/lb-hook" 2>/dev/null || true
+    (cd "$REPO/frontend" && npm run build >/dev/null) ||
+      echo "!! the old version did not build either: run npm run build in $REPO/frontend" >&2
+    echo "back on $(git log --oneline -1)" >&2
+    if [ "${INSTALLED:-0}" = 1 ]; then
+      echo "   the new ship's packages stay installed: run uv sync / npm ci here to match" >&2
+    fi
+  fi
+}
+
 step "rebuild the frontend"
-run bash -c "cd '$REPO/frontend' && npm run build >/dev/null"
+if [ "$DRY" = 1 ]; then
+  run bash -c "cd '$REPO/frontend' && npm run build >/dev/null"
+elif ! (cd "$REPO/frontend" && npm run build >/dev/null); then
+  back_to_before "the frontend did not build"
+  exit 1
+fi
 step "install lb-hook"
 run install -m 755 "$REPO/local/lb-hook" "$HOME/.local/bin/lb-hook"
 
@@ -168,6 +283,27 @@ for _ in $(seq 1 75); do
 done
 if curl -s -o /dev/null --max-time 2 "http://localhost:$PORT/api/sessions"; then
   step "Lumbergh is back on :$PORT at $(git log --oneline -1). Hard reload the page."
+elif [ "$before" != "$after" ]; then
+  back_to_before "Lumbergh did NOT come back on :$PORT at the new version"
+  if [ -z "$unit" ]; then
+    # shellcheck disable=SC2086
+    kill $(backend_pids) 2>/dev/null || true
+    setsid nohup bash "$AUTOSTART" >/dev/null 2>&1 &
+  else
+    # shellcheck disable=SC2086
+    kill $(backend_pids) 2>/dev/null || true
+  fi
+  for _ in $(seq 1 75); do
+    curl -s -o /dev/null --max-time 2 "http://localhost:$PORT/api/sessions" && break
+    sleep 1
+  done
+  if curl -s -o /dev/null --max-time 2 "http://localhost:$PORT/api/sessions"; then
+    echo "Lumbergh is back on :$PORT at the old version." >&2
+  else
+    echo "!! and not at the old version either. Start it with:" >&2
+    echo "   setsid nohup bash $AUTOSTART >/dev/null 2>&1 &" >&2
+  fi
+  exit 1
 else
   echo "!! Lumbergh did NOT come back on :$PORT. Start it with:" >&2
   echo "   setsid nohup bash $AUTOSTART >/dev/null 2>&1 &" >&2

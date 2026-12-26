@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# lb-ship-verify [REMOTE BRANCH] - the newest SIGNED ship this checkout may move to.
+#
+# A ship is an annotated tag ship/<YYYY-MM-DD>-<n>, signed on the machine that ships
+# (local/lb-ship-tag) with a key that never leaves it. This machine trusts one file,
+# ~/.config/lumbergh/ship-signers (git's allowed-signers format), which is put there by
+# hand and lives OUTSIDE the checkout: whoever controls the repo cannot swap it.
+#
+# It fetches the branch and the ship tags from the remote, then keeps a tag only when
+#   - it is a real annotated tag (a lightweight tag carries no signature),
+#   - its signature checks out against the trusted file,
+#   - its commit is at or ahead of what runs here (so an old signed ship can never
+#     roll this machine back), and on the remote branch.
+# The furthest such commit wins. The script that runs is the one already in this
+# checkout, never the incoming one.
+#
+# LB_SHIP_WANT=<commit> takes only a ship of exactly that commit (what an automatic update
+# approved earlier), so a newer one that arrived meanwhile is not taken unchecked.
+# Only SSH signatures count: a PGP or X.509 signature, which git would check against any
+# key in a keyring, is refused before git looks at it.
+#
+# Prints "<commit> <tag>" and exits 0 (the commit may be HEAD: up to date).
+# Exit 4: no signed ship ahead of HEAD (nothing to do). Exit 3: no trusted file here
+# (ships are not verified on this machine). Exit 1: refused, with the reason on stderr.
+set -uo pipefail
+
+SIGNERS="${LUMBERGH_SHIP_SIGNERS:-$HOME/.config/lumbergh/ship-signers}"
+REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+cd "$REPO" || exit 1
+
+fail() {
+  echo "$*" >&2
+  exit 1
+}
+
+if [ ! -s "$SIGNERS" ]; then
+  echo "ships are not verified on this machine: no $SIGNERS" >&2
+  exit 3
+fi
+# SSH signatures arrived in git 2.34.
+ver=$(git version | grep -oE '[0-9]+\.[0-9]+' | head -n1)
+major=${ver%%.*}
+minor=${ver#*.}
+if [ -z "$ver" ] || [ "$major" -lt 2 ] || { [ "$major" -eq 2 ] && [ "$minor" -lt 34 ]; }; then
+  fail "git ${ver:-?} is too old to check ship signatures (needs 2.34 or newer)"
+fi
+command -v ssh-keygen >/dev/null || fail "ssh-keygen is missing, so ship signatures cannot be checked"
+
+branch=$(git branch --show-current)
+[ -n "$branch" ] || fail "not on a branch"
+remote=${1:-$(git config "branch.$branch.remote" || true)}
+rbranch=${2:-$(git config "branch.$branch.merge" || true)}
+rbranch=${rbranch#refs/heads/}
+[ -n "$remote" ] && [ -n "$rbranch" ] || fail "this branch tracks no remote branch"
+
+# The fork is public, so ships are fetched with no credential at all: a GitHub SSH remote
+# is read over its public https address (LUMBERGH_SHIP_FETCH_URL overrides), with no
+# prompt of any kind, no credential helper and none of Billy's git config (an insteadOf
+# could turn it back into SSH). Only https and local paths are allowed at all, so no SSH
+# key, agent or ssh alias is ever used: an SSH remote that is not GitHub's (set
+# LUMBERGH_SHIP_FETCH_URL to its https address) fails at once with one line, never waits
+# for an answer, and a stalled download gives up after a minute.
+# The raw address as written in this checkout, before any insteadOf rewrite.
+url=$(git config --get "remote.$remote.url") || fail "no remote $remote"
+case "$url" in
+  git@github.com:*) fetch_url="https://github.com/${url#git@github.com:}" ;;
+  ssh://git@github.com/*) fetch_url="https://github.com/${url#ssh://git@github.com/}" ;;
+  *) fetch_url=$url ;;
+esac
+fetch_url=${LUMBERGH_SHIP_FETCH_URL:-$fetch_url}
+if [ -n "${LB_SHIP_SHOW_URL:-}" ]; then
+  echo "$fetch_url"
+  exit 0
+fi
+if ! GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=true SSH_ASKPASS=true SSH_ASKPASS_REQUIRE=never \
+  GIT_SSH_COMMAND="ssh -o BatchMode=yes" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+  GIT_ALLOW_PROTOCOL=file:https \
+  git -c credential.helper= -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 \
+  fetch --quiet --no-tags "$fetch_url" \
+  "+refs/heads/$rbranch:refs/remotes/$remote/$rbranch" \
+  "+refs/tags/ship/*:refs/tags/ship/*" </dev/null; then
+  # No user or token from the address in the message (it ends up on the page).
+  shown=$(sed -E 's#^([a-z+]+://)[^/@]*@#\1#' <<<"$fetch_url")
+  fail "could not fetch ships from $shown (no prompt is ever answered here)"
+fi
+tip=$(git rev-parse "refs/remotes/$remote/$rbranch")
+head=$(git rev-parse HEAD)
+
+want=${LB_SHIP_WANT:-}
+best=""
+best_tag=""
+rejected=""
+while read -r tag; do
+  [ -n "$tag" ] || continue
+  # One look at the tag: the same object is checked and followed, whatever the ref does.
+  obj=$(git rev-parse --verify --quiet "refs/tags/$tag") || continue
+  [ "$(git cat-file -t "$obj")" = tag ] || continue
+  commit=$(git rev-parse --verify --quiet "$obj^{commit}") || continue
+  [ -z "$want" ] || [ "$commit" = "$want" ] || continue
+  git merge-base --is-ancestor "$head" "$commit" || continue
+  if ! git merge-base --is-ancestor "$commit" "$tip"; then
+    echo "skipped $tag: not on $remote/$rbranch" >&2
+    continue
+  fi
+  if ! git cat-file tag "$obj" | grep -qx -- '-----BEGIN SSH SIGNATURE-----' ||
+    git cat-file tag "$obj" | grep -q -- '-----BEGIN PGP\|-----BEGIN SIGNED MESSAGE'; then
+    rejected="skipped $tag: not signed with an SSH ship key"
+    echo "$rejected" >&2
+    continue
+  fi
+  if ! git -c gpg.program=false -c gpg.x509.program=false -c gpg.ssh.program=ssh-keygen \
+    -c gpg.ssh.allowedSignersFile="$SIGNERS" verify-tag "$obj" >/dev/null 2>&1; then
+    rejected="skipped $tag: its signature does not match the trusted key"
+    echo "$rejected" >&2
+    continue
+  fi
+  if [ -z "$best" ] || git merge-base --is-ancestor "$best" "$commit"; then
+    best=$commit
+    best_tag=$tag
+  fi
+done < <(git for-each-ref --format='%(refname:strip=2)' 'refs/tags/ship/')
+
+if [ -z "$best" ] && [ -n "$rejected" ]; then
+  echo "$rejected" >&2
+  exit 1
+fi
+if [ -z "$best" ]; then
+  echo "no signed ship ahead of $(git log --oneline -1 HEAD)${want:+ at $want}" >&2
+  exit 4
+fi
+if [ "$best" != "$tip" ]; then
+  echo "$remote/$rbranch is ahead of the newest signed ship ($best_tag); moving only that far" >&2
+fi
+echo "$best $best_tag"
