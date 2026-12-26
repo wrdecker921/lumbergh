@@ -1,5 +1,5 @@
 """Gripes: a quick complaint about Lumbergh, sent from wherever it was noticed to the
-machine where Lumbergh is worked on (see LOCAL-SETUP.md, "Gripe button").
+machine where Lumbergh is worked on (see docs-src/fork/gripes.md).
 
 A gripe is a short note plus up to five pictures. It is saved first, in
 ``CONFIG_DIR/gripes/outbox/<id>/`` as ``gripe.json`` (version 1) and ``img-<n>.<ext>``, then
@@ -198,7 +198,7 @@ def _commands(cfg: dict) -> list[list[str]]:
             "-i",
             key,
             # This key and no other, never a question, and only the desktop it was set up with:
-            # its host key is pinned in a file of its own (LOCAL-SETUP.md).
+            # its host key is pinned in a file of its own (docs-src/fork/gripes.md).
             "-o",
             "IdentitiesOnly=yes",
             "-o",
