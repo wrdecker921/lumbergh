@@ -815,6 +815,14 @@ Hold Alt a moment to see the numbers beside the rows. Alt+digit is taken from th
 tab switching and from the shell's numeric argument (Alt+Shift+digit is left alone). Ctrl+[ / Ctrl+]
 no longer switch sessions: in a terminal Ctrl+[ is Escape, which reaches Claude again.
 
+### Pictures pasted into the terminal (added 2026-12-26)
+
+Ctrl+V or Shift+Insert with a screenshot on the clipboard saves it to Shared and pastes its path into
+the session, without Enter; Claude Code shows it as `[Image #1]`. The browser reads the clipboard, so
+the session needs no `WAYLAND_DISPLAY` and the browser can be on another machine. Text pastes are as
+before, and win when the clipboard holds both. Ctrl+V needs Settings, General, "Ctrl+V pastes in the
+terminal" on. Code: `frontend/src/utils/terminalPicturePaste.ts`.
+
 ### Signed ships, and the laptop following them (added 2026-12-25, QUA-325)
 
 **On the desktop (the machine that ships):** every ship gets a stamp, a signed tag

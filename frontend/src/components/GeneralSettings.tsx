@@ -351,7 +351,7 @@ export default function GeneralSettings({
               Ctrl+V pastes in the terminal
             </label>
             <p className="text-xs text-text-muted mt-0.5">
-              On, so dictation and clipboard tools that simulate Ctrl+V work. Turn it off to send a
+              On, so dictation, clipboard tools and pasted pictures work. Turn it off to send a
               literal ^V instead — vim's visual-block key. Ctrl+Shift+V always pastes either way.
             </p>
           </div>

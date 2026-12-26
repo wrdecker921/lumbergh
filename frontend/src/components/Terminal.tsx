@@ -10,6 +10,7 @@ import type { PaneState } from '../hooks/useTerminalSocket'
 import { createWheelPager } from '../utils/wheelScroll'
 import { reflowCopy } from '../utils/reflowCopy'
 import { exitsScrollMode, isPasteChord, isSessionCycleChord } from '../utils/terminalChords'
+import { onPicturePaste, uploadPicture } from '../utils/terminalPicturePaste'
 import { getApiBase } from '../config'
 import { fileLinks } from '../utils/fileLinks'
 import { useTheme } from '../hooks/useTheme'
@@ -220,6 +221,15 @@ export default memo(function Terminal({
     },
     []
   )
+
+  // A picture pasted into the terminal: on its way to the server, lost on the way, or
+  // never on the clipboard
+  const [picturePaste, setPicturePaste] = useState<'sending' | 'failed' | 'empty' | null>(null)
+  useEffect(() => {
+    if (!picturePaste || picturePaste === 'sending') return
+    const timer = setTimeout(() => setPicturePaste(null), 4000)
+    return () => clearTimeout(timer)
+  }, [picturePaste])
 
   // Detect touch device (hide scroll controls on desktop)
   const [isTouchDevice] = useState(detectTouchDevice)
@@ -658,6 +668,34 @@ export default memo(function Terminal({
       return true // Allow default handling for other keys
     })
 
+    // A pasted picture is saved to Shared and its path pasted here, without Enter. Claude
+    // Code turns the pasted path into an [Image #1] of its own; the space after it keeps
+    // the path apart from what is typed next in anything that does not.
+    const takePicture = async (picture: File) => {
+      setPicturePaste('sending')
+      try {
+        const path = await uploadPicture(picture)
+        // Another session's terminal is up by now: the picture stays in Shared.
+        if (termRef.current !== term) return
+        setPicturePaste(null)
+        if (scrollModeRef.current) {
+          sendRef.current('q')
+          setScrollMode(false)
+        }
+        term.paste(`${path} `)
+      } catch (err) {
+        console.error('Failed to paste picture:', err)
+        if (termRef.current === term) setPicturePaste('failed')
+      }
+    }
+    const stopPicturePaste = term.element
+      ? onPicturePaste(
+          term.element,
+          (picture) => void takePicture(picture),
+          () => setPicturePaste('empty')
+        )
+      : undefined
+
     // Track focus state for click shield (desktop only)
     // Re-fit on focus only if a remote client changed the PTY size
     const handleFocus = () => {
@@ -955,6 +993,8 @@ export default memo(function Terminal({
       suppressWritesRef.current = false
       writeQueueRef.current = []
       initialFitObserver.disconnect()
+      stopPicturePaste?.()
+      setPicturePaste(null)
       term.element?.removeEventListener('focusin', handleFocus)
       term.element?.removeEventListener('focusout', handleBlur)
       if (el && !isTouch) {
@@ -1201,6 +1241,17 @@ export default memo(function Terminal({
         {copied && (
           <div className="absolute top-1 left-1/2 -translate-x-1/2 z-20 px-2 py-0.5 bg-black/80 text-success text-xs rounded pointer-events-none">
             Copied
+          </div>
+        )}
+        {picturePaste && (
+          <div
+            className={`absolute top-1 left-1/2 -translate-x-1/2 z-20 px-2 py-0.5 bg-black/80 text-xs rounded pointer-events-none ${
+              picturePaste === 'sending' ? 'text-success' : 'text-danger'
+            }`}
+          >
+            {picturePaste === 'sending' && 'Adding picture…'}
+            {picturePaste === 'failed' && "The picture didn't upload"}
+            {picturePaste === 'empty' && 'Nothing to paste: no text or picture on the clipboard'}
           </div>
         )}
         <div ref={containerRef} data-testid="xterm-container" className="h-full w-full" />
