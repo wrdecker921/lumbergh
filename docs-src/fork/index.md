@@ -38,8 +38,9 @@ line below is one feature and the page that explains it.
 
 ## Working with sessions
 
-- **Exact "needs you"** from Claude Code hooks, the last reply in "Worked on":
-  [Needs you and status line](needs-you-and-status-line.md).
+- **Needs you**: a session is marked "needs you" when Claude is actually waiting on you (a
+  question or a permission prompt), told by Claude Code itself rather than guessed from the screen,
+  and each session shows the last thing Claude said: [Needs you and status line](needs-you-and-status-line.md).
 - **Status line** under each Claude session (model, context, branch, cost, limits):
   [Needs you and status line](needs-you-and-status-line.md#status-line).
 - **Soak guard**: restarts skip or ask first when a session has scheduled work:
@@ -63,8 +64,9 @@ line below is one feature and the page that explains it.
 
 ## Feedback
 
-- **Gripes**: a megaphone that turns a complaint into a ticket, and small fixes into dev
-  commits; the laptop can send over Tailscale: [Gripes](gripes.md).
+- **Gripes**: a button in the header for "this is annoying". You type what bugged you, with a
+  screenshot if you like; Lumbergh files it as a ticket, and a small fix can be made and merged
+  into dev for you to try and keep or drop. The laptop can send gripes too: [Gripes](gripes.md).
 - **Usage counts**: names and numbers only, kept on this machine:
   [Usage counts](usage-counts.md).
 - **Claude telemetry**: Claude Code's own metrics, without who or what was said:

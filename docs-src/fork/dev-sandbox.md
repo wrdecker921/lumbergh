@@ -5,7 +5,7 @@ sources:
   - backend/lumbergh/main.py
   - backend/lumbergh/stall_watchdog.py
   - local/lb-hook
-checked_against: 5f51345
+checked_against: 8cfeda5
 ---
 
 # Dev sandbox backend

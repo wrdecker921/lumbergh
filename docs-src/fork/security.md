@@ -10,7 +10,7 @@ sources:
   - local/fedora/autostart.sh.example
   - .githooks/pre-push
   - frontend/.npmrc
-checked_against: 5f51345
+checked_against: 8cfeda5
 ---
 
 # Security
