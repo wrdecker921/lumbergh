@@ -1,0 +1,259 @@
+#!/usr/bin/env bash
+# lb-ship - the whole ship, as one routine that stops at the first error (QUA-328).
+#
+#   lb-ship --branch REF [--wait-busy MINUTES]        what "ship" in the chat does
+#   lb-ship --fork-tip [--expect SHA] [--pr N] [--check-pr] [--wait-busy MINUTES]
+#                                                      a PR merged on GitHub (ship_watch.py,
+#                                                      or by hand after Billy's "ship")
+# --check-pr runs the watcher's own PR check (merged by Billy's account, exactly that merge on
+# prod, nothing else riding along) and stops unless it passes for PR N.
+#
+# On the machine that ships (it holds ~/.config/lumbergh/ship-signing), in prod's checkout.
+# Steps, in order; a failure stops everything after it, so there is never a restart, a stamp
+# or a push after a step that failed:
+#   1. prod is clean and on my-local-changes; the target is a fast-forward from prod; no
+#      package or lock file changes (those wait for Billy, as in lb-update);
+#   2. a passing fresh review of exactly what lands: a SHIP receipt for the target's tree
+#      (local/lb-ship-review writes it);
+#   3. nothing in flight (no session mid-turn, no review running): waits up to --wait-busy
+#      minutes, then stops;
+#   4. a rollback branch for the commit prod ran, under a name not taken yet;
+#   5. prod fast-forwarded, rebuilt and restarted (lb-update --no-pull), and the restarted
+#      Lumbergh must say it runs the new commit; if not, prod goes back to the old commit
+#      (saying plainly if that failed too) and the ship stops;
+#   6. a signed stamp (lb-ship-tag) on the new commit;
+#   7. pushed: the branch and the stamp (--branch), or only the stamp after checking the
+#      fork's tip has not moved (--fork-tip); never upstream;
+#   8. dev brought level with prod (when LUMBERGH_DEV_CHECKOUT is set): a three-way merge of
+#      the new commit into dev, keeping dev's own work; a conflict is given back untouched and
+#      reported. A dev that cannot be levelled is reported, not undone: the ship is done by then.
+# Each run adds one JSON line to ~/.config/lumbergh/ship-log.jsonl (shipped or stopped, why).
+# Steps 3 and 5 ask the local Lumbergh without credentials: with a Lumbergh password set they
+# get 401, which counts as busy, so every ship stops there (safe, but it cannot ship).
+# A stop at step 6 or 7 leaves prod on the target: rerunning says nothing to ship, so the
+# stamp and push are finished by hand (local/lb-ship-tag, then git push fork the stamp).
+set -uo pipefail
+
+REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+CONF="${LUMBERGH_SHIP_CONF:-$HOME/.config/lumbergh}"
+REMOTE="${LUMBERGH_SHIP_REMOTE:-fork}"
+BRANCH="${LUMBERGH_SHIP_BRANCH:-my-local-changes}"
+REVIEWS="${LUMBERGH_SHIP_REVIEWS:-$CONF/ship-reviews}"
+KEY="${LUMBERGH_SHIP_KEY:-$CONF/ship-signing}"
+PORT="${LUMBERGH_PORT:-8420}"
+LOG="$CONF/ship-log.jsonl"
+DEV="${LUMBERGH_DEV_CHECKOUT:-}"
+DEV_LOCK="${LUMBERGH_DEV_LOCK:-}"
+FRICTION="${LUMBERGH_FRICTION_CHECKOUT:-}"
+
+DOOR="" REF="" EXPECT="" PR="" WAIT=0 CHECK_PR=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --branch) DOOR=branch REF=${2:-}; shift ;;
+    --fork-tip) DOOR=fork ;;
+    --expect) EXPECT=${2:-}; shift ;;
+    --pr) PR=${2:-}; shift ;;
+    --check-pr) CHECK_PR=1 ;;
+    --wait-busy) WAIT=${2:-0}; shift ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+[[ $WAIT =~ ^[0-9]+$ ]] || { echo "--wait-busy takes whole minutes" >&2; exit 2; }
+[[ -z $PR || $PR =~ ^[0-9]+$ ]] || { echo "--pr takes a number" >&2; exit 2; }
+
+step() { echo "==> $*"; }
+record() {  # $1 = shipped|stopped, $2 = detail
+  mkdir -p "$CONF"
+  python3 - "$1" "$2" "$DOOR" "${PR:-}" "${before:-}" "${target:-}" "${tag:-}" "${rb:-}" >>"$LOG" <<'PY'
+import json, sys, time
+state, detail, door, pr, before, target, tag, rb = sys.argv[1:9]
+print(json.dumps({"at": time.time(), "state": state, "detail": detail, "door": door,
+                  "pr": int(pr) if pr else None, "from": before or None, "to": target or None,
+                  "tag": tag or None, "rollback": rb or None}))
+PY
+}
+fail() {
+  echo "!! ship stopped: $*" >&2
+  record stopped "$*"
+  exit 1
+}
+
+[ -n "$DOOR" ] || { echo "say --branch REF or --fork-tip" >&2; exit 2; }
+mkdir -p "$CONF"
+exec 9>"$CONF/ship.lock"
+flock -n 9 || fail "another ship is running"
+cd "$REPO" || fail "no checkout at $REPO"
+
+# -- 1. what lands -----------------------------------------------------------------------------
+[ -f "$KEY" ] || fail "no ship key at $KEY: this is not the machine that ships"
+[ "$(git branch --show-current)" = "$BRANCH" ] || fail "prod is not on $BRANCH"
+dirty=$(git status --porcelain --untracked-files=no) || fail "git status failed in prod"
+[ -z "$dirty" ] || fail "prod has uncommitted changes"
+before=$(git rev-parse HEAD)
+if [ "$DOOR" = branch ]; then
+  target=$(git rev-parse --verify --quiet "$REF^{commit}") || fail "no commit named $REF"
+else
+  git fetch --quiet "$REMOTE" "$BRANCH" || fail "could not fetch $REMOTE/$BRANCH"
+  target=$(git rev-parse FETCH_HEAD)
+  [ -z "$EXPECT" ] || [ "$target" = "$EXPECT" ] || fail "the fork's tip moved (now $target)"
+fi
+[ "$target" != "$before" ] || fail "nothing to ship: prod is already at ${target:0:12}"
+git merge-base --is-ancestor "$before" "$target" || fail "${target:0:12} is not a fast-forward from prod"
+pkgs=$(git diff --name-only "$before" "$target" -- backend/uv.lock backend/pyproject.toml \
+  frontend/package-lock.json frontend/package.json) || fail "could not compare package files"
+[ -z "$pkgs" ] || fail "packages change ($(echo "$pkgs" | tr '\n' ' ')): waiting for Billy"
+if [ "$CHECK_PR" = 1 ]; then
+  [ "$DOOR" = fork ] && [ -n "$PR" ] || fail "--check-pr goes with --fork-tip and --pr N"
+  checker=${LB_SHIP_PR_CHECKER:-"$REPO/backend/.venv/bin/python -m lumbergh.ship_watch"}
+  verdict_json=$(cd "$REPO/backend" && $checker --check "$before" "$target") ||
+    fail "the PR check did not pass: ${verdict_json:-no answer}"
+  python3 -c 'import json, sys
+d = json.loads(sys.argv[1])
+sys.exit(0 if d.get("state") == "ready" and d.get("pr") == int(sys.argv[2]) else 1)' \
+    "$verdict_json" "$PR" 2>/dev/null || fail "the fork's tip is not PR #$PR's merge: $verdict_json"
+  step "PR #$PR: merged by you, exactly that merge on prod"
+fi
+step "shipping $(git log --oneline -1 "$target") ($(git rev-list --count "$before..$target") commit(s))"
+
+# -- 2. the fresh review -----------------------------------------------------------------------
+tree=$(git rev-parse "$target^{tree}")
+verdict=$(sed -n 1p "$REVIEWS/$tree" 2>/dev/null || true)
+reviewed_base=$(sed -n 's/^base=//p' "$REVIEWS/$tree" 2>/dev/null | head -n1)
+[ "$verdict" = SHIP ] || fail "no passing fresh review of tree ${tree:0:12} (got: ${verdict:-none}); run local/lb-ship-review"
+[ "$reviewed_base" = "$before" ] || fail "the review of tree ${tree:0:12} was of a diff from ${reviewed_base:0:12}, not from prod ${before:0:12}"
+step "fresh review: SHIP"
+
+# -- 3. nothing in flight ----------------------------------------------------------------------
+busy() {  # prints why, or nothing; anything but a clear "idle" counts as busy
+  local r code s
+  r=$(curl -s --max-time 5 -w '\n%{http_code}' -G --data-urlencode "except_session=${LUMBERGH_SESSION:-}" \
+    "http://localhost:$PORT/api/ship-watch/busy") ||
+    { echo "Lumbergh did not answer"; return; }
+  code=${r##*$'\n'}
+  r=${r%$'\n'*}
+  if [ "$code" = 200 ]; then
+    grep -q '"busy": *null' <<<"$r" || echo "busy: $(sed -n 's/.*"busy": *"\([^"]*\)".*/\1/p' <<<"$r")"
+    return 0
+  fi
+  [ "$code" = 404 ] || { echo "Lumbergh answered $code"; return; }
+  # An older Lumbergh without that endpoint: its two checks, loops included.
+  r=$(curl -sf --max-time 5 "http://localhost:$PORT/api/review/busy") || { echo "Lumbergh did not answer"; return; }
+  grep -q '"busy":true\|"loop":true' <<<"$r" && { echo "a review is running"; return; }
+  s=$(curl -sf --max-time 5 "http://localhost:$PORT/api/sessions") || { echo "Lumbergh did not answer"; return; }
+  grep -q '"idleState": *"working"' <<<"$s" && echo "a session is mid-turn"
+  return 0
+}
+for ((i = 0; ; i++)); do
+  why=$(busy)
+  [ -z "$why" ] && break
+  [ "$i" -lt "$WAIT" ] || fail "not restarting: $why"
+  sleep "${LB_SHIP_BUSY_POLL:-60}"
+done
+
+# The wait can be long: what was checked in step 1 must still hold before anything moves.
+[ "$(git branch --show-current)" = "$BRANCH" ] || fail "prod is no longer on $BRANCH"
+dirty=$(git status --porcelain --untracked-files=no) || fail "git status failed in prod"
+[ -z "$dirty" ] || fail "prod has uncommitted changes now"
+[ "$(git rev-parse HEAD)" = "$before" ] || fail "prod moved while waiting"
+if [ "$DOOR" = fork ]; then
+  now=$(git ls-remote "$REMOTE" "refs/heads/$BRANCH" | cut -f1)
+  [ "$now" = "$target" ] || fail "the fork's tip moved while waiting (now ${now:0:12})"
+fi
+
+# -- 4. rollback branch ------------------------------------------------------------------------
+rb="rollback/prod-before-${target:0:7}-$(date +%Y-%m-%d)"
+n=1
+while git rev-parse -q --verify "refs/heads/$rb" >/dev/null; do
+  n=$((n + 1))
+  rb="rollback/prod-before-${target:0:7}-$(date +%Y-%m-%d)-$n"
+done
+git branch "$rb" "$before" || fail "could not make the rollback branch $rb"
+step "rollback branch: $rb"
+
+# -- 5. prod forward, rebuilt, restarted -------------------------------------------------------
+git merge --ff-only --quiet "$target" || fail "the fast-forward was refused"
+running() {  # the commit the restarted Lumbergh runs, if it says
+  curl -sf --max-time 5 "http://localhost:$PORT/api/ship-watch/running" |
+    sed -n 's/.*"commit": *"\([0-9a-f]*\)".*/\1/p'
+}
+restarted=0
+if out=$("$REPO/local/lb-update" --no-pull 9>&- 2>&1); then
+  echo "$out"
+  if grep -q "Lumbergh is back on" <<<"$out"; then
+    # The target has this endpoint, so the restarted Lumbergh must name the target.
+    for _ in $(seq 1 $(( ${LB_SHIP_RESTART_WAIT:-90} / 2 ))); do
+      [ "$(running)" = "$target" ] && { restarted=1; break; }
+      sleep 2
+    done
+  fi
+else
+  echo "$out" >&2
+fi
+if [ "$restarted" != 1 ]; then
+  back="prod is back on ${before:0:12}"
+  if ! git reset --keep --quiet "$before"; then
+    back="putting prod back failed: it is still on ${target:0:12}; reset it to $rb by hand"
+  elif ! bout=$("$REPO/local/lb-update" --no-pull 9>&- 2>&1) || ! grep -q "Lumbergh is back on" <<<"$bout"; then
+    echo "$bout" >&2
+    back="prod is back on ${before:0:12}, but its rebuild or restart failed: run local/lb-update --no-pull"
+  fi
+  fail "the rebuild or restart did not bring Lumbergh up at ${target:0:12}; $back (rollback branch $rb)"
+fi
+
+# -- 6. stamp ----------------------------------------------------------------------------------
+note=""
+[ -z "$PR" ] || note="PR #$PR merged on GitHub, shipped by the desktop"
+tag=$(LUMBERGH_SHIP_KEY="$KEY" LB_SHIP_NOTE="$note" "$REPO/local/lb-ship-tag") || fail "could not make the stamp"
+[ "$(git rev-parse "$tag^{commit}")" = "$target" ] || fail "the stamp $tag is not on ${target:0:12}"
+step "stamp: $tag"
+
+# -- 7. push -----------------------------------------------------------------------------------
+if [ "$DOOR" = branch ]; then
+  git fetch --quiet "$REMOTE" "$BRANCH" 2>/dev/null || true
+  remote_tip=$(git rev-parse --verify --quiet FETCH_HEAD || true)
+  if [ -n "$remote_tip" ] && ! git merge-base --is-ancestor "$remote_tip" "$target"; then
+    fail "the fork's $BRANCH is not behind prod: pushed nothing (stamp $tag is local only)"
+  fi
+  git push --atomic --quiet "$REMOTE" "$target:refs/heads/$BRANCH" "refs/tags/$tag" ||
+    fail "the push failed (stamp $tag is local only)"
+else
+  now=$(git ls-remote "$REMOTE" "refs/heads/$BRANCH" | cut -f1)
+  [ "$now" = "$target" ] || fail "the fork's tip moved before the stamp went out (stamp $tag is local only)"
+  git push --quiet "$REMOTE" "refs/tags/$tag" || fail "the push failed (stamp $tag is local only)"
+fi
+step "pushed to $REMOTE"
+
+# -- 8. dev level with prod --------------------------------------------------------------------
+dev_note=""
+if [ -n "$DEV" ]; then
+  level_dev() {  # every step checked by hand: set -e does not hold inside $( ... ) || ...
+    cd "$DEV" || return 1
+    [ "$(git branch --show-current)" = dev ] || { echo "the dev checkout is not on branch dev"; return 1; }
+    local d
+    d=$(git status --porcelain --untracked-files=no) || return 1
+    [ -z "$d" ] || { echo "dev has uncommitted changes"; return 1; }
+    git cat-file -e "$target^{commit}" 2>/dev/null || { echo "dev cannot see ${target:0:12}"; return 1; }
+    git merge-base --is-ancestor "$target" dev && return 0
+    # A real three-way merge: dev's own edits in the same files are kept; a conflict is
+    # given back untouched and reported.
+    if ! git -c user.name="${GIT_COMMITTER_NAME:-lb-ship}" -c user.email="${GIT_COMMITTER_EMAIL:-lb-ship@localhost}" \
+      merge --no-ff --no-edit --quiet -m "Merge prod (${target:0:7}, $tag) into dev" "$target" >/dev/null 2>&1; then
+      local conflicts
+      conflicts=$(git diff --name-only --diff-filter=U | tr '\n' ' ')
+      git merge --abort >/dev/null 2>&1
+      echo "merging into dev conflicts in: ${conflicts:-?} (dev left as it was)"
+      return 1
+    fi
+    [ -z "$FRICTION" ] || git -C "$FRICTION" checkout --quiet --detach dev || return 1
+  }
+  if [ -n "$DEV_LOCK" ]; then
+    out=$( (flock 8; level_dev) 8>"$DEV_LOCK" 2>&1) || dev_note="dev not levelled: ${out:-failed}"
+  else
+    out=$(level_dev 2>&1) || dev_note="dev not levelled: ${out:-failed}"
+  fi
+  [ -z "$dev_note" ] && step "dev level with prod" || echo "!! $dev_note" >&2
+fi
+
+record shipped "${dev_note:-ok}"
+step "shipped ${target:0:12} as $tag"

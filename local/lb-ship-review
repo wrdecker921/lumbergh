@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# lb-ship-review TARGET [--base BASE] - the fresh review that gates a ship: one clean-context
+# reviewer over prod..TARGET, at most $1.50 of plan usage, writing a SHIP or HOLD receipt for
+# TARGET's tree (backend/lumbergh/ship_review.py). Exit 0 on SHIP.
+set -euo pipefail
+REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+cd "$REPO/backend"
+exec "$REPO/backend/.venv/bin/python" -m lumbergh.ship_review "$@"

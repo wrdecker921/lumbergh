@@ -1,0 +1,471 @@
+"""local/lb-ship, run for real against a scratch machine: a prod checkout on my-local-changes,
+a bare "fork", a dev checkout, a throwaway ship key, and fakes for lb-update and the Lumbergh
+API. The promise under test: a failure at any step leaves no restart, no stamp and no push
+after it."""
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+LOCAL = Path(__file__).resolve().parents[3] / "local"
+
+
+def _git(cwd, *args):
+    return subprocess.run(
+        ["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def _commit(repo, rel, text, msg):
+    p = repo / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text)
+    _git(repo, "add", rel)
+    _git(repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", msg)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def m(tmp_path):
+    hub = tmp_path / "fork.git"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "my-local-changes", str(hub))
+    prod = tmp_path / "prod"
+    _git(tmp_path, "init", "-q", "-b", "my-local-changes", str(prod))
+    _git(prod, "config", "user.email", "t@t")
+    _git(prod, "config", "user.name", "t")
+    for name in ("lb-ship", "lb-ship-tag"):
+        (prod / "local").mkdir(exist_ok=True)
+        shutil.copy(LOCAL / name, prod / "local" / name)
+    # A fake lb-update: records each run; fails when told to; says it restarted unless told
+    # not to (an unrecognised setup).
+    (prod / "local" / "lb-update").write_text(
+        f'#!/bin/sh\necho "$*" >> "{tmp_path}/updates"\n'
+        f'[ -f "{tmp_path}/break-update" ] && exit 1\n'
+        f'[ -f "{tmp_path}/no-restart" ] && {{ echo "Restart Lumbergh yourself"; exit 0; }}\n'
+        'echo "==> Lumbergh is back on :8420"\nexit 0\n'
+    )
+    for name in ("lb-ship", "lb-ship-tag", "lb-update"):
+        (prod / "local" / name).chmod(0o755)
+    _git(prod, "add", "-A")
+    _git(prod, "commit", "-q", "-m", "base")
+    _git(prod, "remote", "add", "fork", str(hub))
+    _git(prod, "push", "-q", "fork", "my-local-changes")
+    dev = tmp_path / "dev"  # a worktree of prod's repo, as on the desktop
+    _git(prod, "worktree", "add", "-q", "-b", "dev", str(dev))
+    conf = tmp_path / "conf"
+    conf.mkdir()
+    key = conf / "ship-signing"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+    # Fake curl: the Lumbergh API. Idle unless a busy file exists; answers 401 when told to;
+    # the "running" commit is prod's HEAD unless a stale file names another.
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "curl").write_text(
+        "#!/bin/sh\n"
+        'w=0; for a; do [ "$a" = "-w" ] && w=1; case "$a" in http*) url="$a";; esac; done\n'
+        f'code=200; [ -f "{tmp_path}/unauthorized" ] && code=401\n'
+        'case "$url" in\n'
+        f'  */api/ship-watch/busy*) if [ -f "{tmp_path}/busy" ]; then body=\'{{"busy": "1 session(s) mid-turn"}}\'; else body=\'{{"busy": null}}\'; fi ;;\n'
+        f'  */api/ship-watch/running) c=$(cat "{tmp_path}/stale" 2>/dev/null || git -C "{prod}" rev-parse HEAD); body="{{\\"commit\\": \\"$c\\"}}" ;;\n'
+        "  *) body='{}' ;;\n"
+        "esac\n"
+        'if [ "$w" = 1 ]; then printf "%s\\n%s" "$body" "$code"; exit 0; fi\n'
+        '[ "$code" = 200 ] || exit 22\n'
+        'printf "%s" "$body"\n'
+    )
+    (fake / "curl").chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{fake}:{os.environ['PATH']}",
+        "LUMBERGH_SHIP_CONF": str(conf),
+        "LUMBERGH_SHIP_KEY": str(key),
+        "LUMBERGH_DEV_CHECKOUT": str(dev),
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@t",
+        "LB_SHIP_RESTART_WAIT": "4",
+    }
+    w = type("M", (), {})()
+    w.tmp, w.hub, w.prod, w.dev, w.conf, w.env = tmp_path, hub, prod, dev, conf, env
+    return w
+
+
+def _feature(m, text="v2\n", rel="app.txt"):
+    """A reviewed change on a branch in prod's checkout: returns its commit."""
+    _git(m.prod, "checkout", "-q", "-b", "feature")
+    c = _commit(m.prod, rel, text, "feat: a change")
+    _git(m.prod, "checkout", "-q", "my-local-changes")
+    return c
+
+
+def _receipt(m, commit, verdict="SHIP", repo=None, base=None):
+    tree = _git(repo or m.prod, "rev-parse", f"{commit}^{{tree}}")
+    base = base or _git(m.prod, "rev-parse", "my-local-changes")
+    (m.conf / "ship-reviews").mkdir(exist_ok=True)
+    (m.conf / "ship-reviews" / tree).write_text(f"{verdict}\nbase={base}\nreviewed\n")
+
+
+def _ship(m, *args):
+    return subprocess.run(
+        [str(m.prod / "local" / "lb-ship"), *args],
+        env=m.env, capture_output=True, text=True, timeout=120,
+    )  # fmt: skip
+
+
+def _nothing_happened(m, before):
+    assert _git(m.prod, "rev-parse", "HEAD") == before
+    assert _git(m.prod, "tag", "-l", "ship/*") == ""
+    assert _git(m.hub, "rev-parse", "my-local-changes") == before
+    assert _git(m.hub, "tag", "-l") == ""
+    assert not (m.tmp / "updates").exists()
+
+
+def _log(m):
+    return [json.loads(x) for x in (m.conf / "ship-log.jsonl").read_text().splitlines()]
+
+
+def test_a_reviewed_branch_ships_all_the_way(m):
+    before = _git(m.prod, "rev-parse", "HEAD")
+    c = _feature(m)
+    _receipt(m, c)
+    r = _ship(m, "--branch", "feature")
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert _git(m.prod, "rev-parse", "HEAD") == c
+    tag = _git(m.prod, "tag", "-l", "ship/*")
+    assert tag
+    assert _git(m.hub, "rev-parse", "my-local-changes") == c
+    assert _git(m.hub, "rev-parse", f"{tag}^{{commit}}") == c
+    assert _git(m.prod, "rev-parse", _log(m)[-1]["rollback"]) == before
+    assert (m.tmp / "updates").read_text().strip() == "--no-pull"
+    assert _git(m.dev, "show", "dev:app.txt") == "v2"
+    assert _log(m)[-1]["state"] == "shipped"
+
+
+def test_no_review_no_ship(m):
+    before = _git(m.prod, "rev-parse", "HEAD")
+    _feature(m)
+    r = _ship(m, "--branch", "feature")
+    assert r.returncode == 1
+    assert "no passing fresh review" in r.stderr
+    _nothing_happened(m, before)
+    assert _git(m.prod, "branch", "--list", "rollback/*") == ""
+    assert _log(m)[-1]["state"] == "stopped"
+
+
+def test_a_held_review_stops_it(m):
+    before = _git(m.prod, "rev-parse", "HEAD")
+    c = _feature(m)
+    _receipt(m, c, "HOLD")
+    assert _ship(m, "--branch", "feature").returncode == 1
+    _nothing_happened(m, before)
+
+
+def test_a_package_change_waits_for_billy(m):
+    before = _git(m.prod, "rev-parse", "HEAD")
+    c = _feature(m, rel="frontend/package.json", text="{}\n")
+    _receipt(m, c)
+    r = _ship(m, "--branch", "feature")
+    assert r.returncode == 1
+    assert "packages change" in r.stderr
+    _nothing_happened(m, before)
+
+
+def test_busy_means_no_restart(m):
+    before = _git(m.prod, "rev-parse", "HEAD")
+    c = _feature(m)
+    _receipt(m, c)
+    (m.tmp / "busy").touch()
+    r = _ship(m, "--branch", "feature")
+    assert r.returncode == 1
+    assert "mid-turn" in r.stderr
+    _nothing_happened(m, before)
+
+
+def test_a_failed_restart_puts_prod_back_and_stamps_nothing(m):
+    before = _git(m.prod, "rev-parse", "HEAD")
+    c = _feature(m)
+    _receipt(m, c)
+    (m.tmp / "break-update").touch()
+    r = _ship(m, "--branch", "feature")
+    assert r.returncode == 1
+    assert "prod is back on" in r.stderr
+    assert _git(m.prod, "rev-parse", "HEAD") == before
+    assert _git(m.prod, "tag", "-l", "ship/*") == ""
+    assert _git(m.hub, "rev-parse", "my-local-changes") == before
+    assert _git(m.hub, "tag", "-l") == ""
+
+
+def test_not_a_fast_forward_is_refused(m):
+    before = _git(m.prod, "rev-parse", "HEAD")
+    c = _feature(m)
+    _receipt(m, c)
+    _commit(m.prod, "other.txt", "x\n", "a commit only on prod")
+    head = _git(m.prod, "rev-parse", "HEAD")
+    r = _ship(m, "--branch", "feature")
+    assert r.returncode == 1
+    assert "not a fast-forward" in r.stderr
+    assert _git(m.prod, "rev-parse", "HEAD") == head
+    assert _git(m.hub, "rev-parse", "my-local-changes") == before
+
+
+def test_a_failed_push_stops_after_the_stamp(m):
+    c = _feature(m)
+    _receipt(m, c)
+    (m.hub / "hooks" / "pre-receive").write_text("#!/bin/sh\nexit 1\n")
+    (m.hub / "hooks" / "pre-receive").chmod(0o755)
+    r = _ship(m, "--branch", "feature")
+    assert r.returncode == 1
+    assert "the push failed" in r.stderr
+    assert _git(m.hub, "tag", "-l") == ""
+    assert _log(m)[-1]["state"] == "stopped"
+
+
+def test_a_pr_merged_on_github_ships_by_its_tip_pushing_only_the_stamp(m):
+    other = m.tmp / "github"
+    _git(m.tmp, "clone", "-q", "-b", "my-local-changes", str(m.hub), str(other))
+    c = _commit(other, "app.txt", "merged\n", "Merge pull request #7")
+    _git(other, "push", "-q", "origin", "my-local-changes")
+    _receipt(m, c, repo=other)
+    r = _ship(m, "--fork-tip", "--expect", c, "--pr", "7")
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert _git(m.prod, "rev-parse", "HEAD") == c
+    tag = _git(m.prod, "tag", "-l", "ship/*")
+    assert _git(m.hub, "rev-parse", f"{tag}^{{commit}}") == c
+    assert "PR #7 merged on GitHub" in _git(m.prod, "cat-file", "tag", tag)
+    assert _log(m)[-1]["pr"] == 7
+
+
+def test_the_fork_tip_must_be_the_one_approved(m):
+    before = _git(m.prod, "rev-parse", "HEAD")
+    other = m.tmp / "github"
+    _git(m.tmp, "clone", "-q", "-b", "my-local-changes", str(m.hub), str(other))
+    _commit(other, "app.txt", "merged\n", "a merge")
+    _git(other, "push", "-q", "origin", "my-local-changes")
+    r = _ship(m, "--fork-tip", "--expect", "0" * 40)
+    assert r.returncode == 1
+    assert "the fork's tip moved" in r.stderr
+    assert _git(m.prod, "rev-parse", "HEAD") == before
+
+
+def test_rollback_names_never_collide(m):
+    c = _feature(m)
+    _receipt(m, c)
+    name = (
+        f"rollback/prod-before-{c[:7]}-"
+        + subprocess.run(
+            ["date", "+%Y-%m-%d"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+    )
+    _git(m.prod, "branch", name)
+    assert _ship(m, "--branch", "feature").returncode == 0
+    assert _log(m)[-1]["rollback"] == f"{name}-2"
+
+
+def test_no_ship_key_no_ship(m):
+    before = _git(m.prod, "rev-parse", "HEAD")
+    c = _feature(m)
+    _receipt(m, c)
+    env = {**m.env, "LUMBERGH_SHIP_KEY": str(m.tmp / "nope")}
+    r = subprocess.run(
+        [str(m.prod / "local" / "lb-ship"), "--branch", "feature"],
+        env=env, capture_output=True, text=True, timeout=60,
+    )  # fmt: skip
+    assert r.returncode == 1
+    assert "not the machine that ships" in r.stderr
+    _nothing_happened(m, before)
+
+
+def test_dev_keeps_its_own_work_when_levelled(m):
+    _commit(m.dev, "dev-only.txt", "mine\n", "work only on dev")
+    c = _feature(m)
+    _receipt(m, c)
+    assert _ship(m, "--branch", "feature").returncode == 0
+    assert _git(m.dev, "show", "dev:dev-only.txt") == "mine"
+    assert _git(m.dev, "show", "dev:app.txt") == "v2"
+    _git(m.dev, "merge-base", "--is-ancestor", c, "dev")
+
+
+def test_a_dev_that_cannot_be_levelled_is_reported_not_undone(m):
+    (m.dev / "app.txt").write_text("half done")
+    _git(m.dev, "add", "app.txt")
+    c = _feature(m)
+    _receipt(m, c)
+    r = _ship(m, "--branch", "feature")
+    assert r.returncode == 0
+    assert "dev not levelled: dev has uncommitted changes" in r.stderr
+    assert _git(m.hub, "rev-parse", "my-local-changes") == c
+
+
+def test_a_review_of_a_diff_from_somewhere_else_does_not_count(m):
+    before = _git(m.prod, "rev-parse", "HEAD")
+    c = _feature(m)
+    _receipt(m, c, base="0" * 40)
+    r = _ship(m, "--branch", "feature")
+    assert r.returncode == 1
+    assert "not from prod" in r.stderr
+    _nothing_happened(m, before)
+
+
+def test_an_api_that_will_not_say_idle_counts_as_busy(m):
+    before = _git(m.prod, "rev-parse", "HEAD")
+    c = _feature(m)
+    _receipt(m, c)
+    (m.tmp / "unauthorized").touch()
+    r = _ship(m, "--branch", "feature")
+    assert r.returncode == 1
+    assert "answered 401" in r.stderr
+    _nothing_happened(m, before)
+
+
+def test_no_restart_means_no_stamp(m):
+    before = _git(m.prod, "rev-parse", "HEAD")
+    c = _feature(m)
+    _receipt(m, c)
+    (m.tmp / "no-restart").touch()
+    r = _ship(m, "--branch", "feature")
+    assert r.returncode == 1
+    assert "prod is back on" in r.stderr
+    assert _git(m.prod, "rev-parse", "HEAD") == before
+    assert _git(m.prod, "tag", "-l", "ship/*") == ""
+    assert _git(m.hub, "tag", "-l") == ""
+
+
+def test_a_restart_on_old_code_means_no_stamp(m):
+    before = _git(m.prod, "rev-parse", "HEAD")
+    c = _feature(m)
+    _receipt(m, c)
+    (m.tmp / "stale").write_text(before)
+    env = {**m.env}
+    r = subprocess.run(
+        ["timeout", "200", str(m.prod / "local" / "lb-ship"), "--branch", "feature"],
+        env=env, capture_output=True, text=True, timeout=240,
+    )  # fmt: skip
+    assert r.returncode == 1
+    assert "did not bring Lumbergh up" in r.stderr
+    assert _git(m.prod, "tag", "-l", "ship/*") == ""
+
+
+def test_dev_keeps_its_own_edits_in_the_same_file(m):
+    _commit(m.prod, "notes.txt", "a\nb\nc\nd\ne\n", "notes")
+    _git(m.prod, "push", "-q", "fork", "my-local-changes")
+    _git(m.dev, "merge", "-q", "--ff-only", "my-local-changes")
+    _commit(m.dev, "notes.txt", "a\nb\nc\nd\nE (dev)\n", "dev edits the end")
+    c = _feature(m, rel="notes.txt", text="A (shipped)\nb\nc\nd\ne\n")
+    _receipt(m, c)
+    r = _ship(m, "--branch", "feature")
+    assert r.returncode == 0, r.stderr
+    assert _git(m.dev, "show", "dev:notes.txt") == "A (shipped)\nb\nc\nd\nE (dev)"
+
+
+def test_a_conflict_on_dev_is_reported_and_dev_left_as_it_was(m):
+    _commit(m.dev, "app.txt", "dev's own\n", "dev writes app.txt")
+    dev_before = _git(m.dev, "rev-parse", "dev")
+    c = _feature(m, text="shipped\n")
+    _receipt(m, c)
+    r = _ship(m, "--branch", "feature")
+    assert r.returncode == 0
+    assert "conflicts in: app.txt" in r.stderr
+    assert _git(m.dev, "rev-parse", "dev") == dev_before
+    assert _git(m.dev, "status", "--porcelain") == ""
+
+
+def test_a_rename_leaves_no_old_file_on_dev(m):
+    _commit(m.prod, "old.txt", "x\n", "old file")
+    _git(m.prod, "push", "-q", "fork", "my-local-changes")
+    _git(m.dev, "merge", "-q", "--ff-only", "my-local-changes")
+    _git(m.prod, "checkout", "-q", "-b", "feature")
+    _git(m.prod, "mv", "old.txt", "new.txt")
+    _git(m.prod, "commit", "-q", "-m", "rename")
+    c = _git(m.prod, "rev-parse", "HEAD")
+    _git(m.prod, "checkout", "-q", "my-local-changes")
+    _receipt(m, c)
+    assert _ship(m, "--branch", "feature").returncode == 0
+    files = _git(m.dev, "ls-tree", "--name-only", "dev")
+    assert "new.txt" in files
+    assert "old.txt" not in files
+
+
+def test_prod_is_checked_again_after_waiting_for_idle(m):
+    before = _git(m.prod, "rev-parse", "HEAD")
+    c = _feature(m)
+    _receipt(m, c)
+    (m.tmp / "busy").touch()
+    # While the ship waits, a session edits a tracked file in prod and the work finishes.
+    meddle = subprocess.Popen(
+        ["sh", "-c", f'sleep 1; echo meddled > "{m.prod}/local/lb-ship-tag.note"; '
+                     f'printf x >> "{m.prod}/local/lb-ship-tag"; rm "{m.tmp}/busy"'],
+    )  # fmt: skip
+    env = {**m.env, "LB_SHIP_BUSY_POLL": "2"}
+    r = subprocess.run(
+        [str(m.prod / "local" / "lb-ship"), "--branch", "feature", "--wait-busy", "3"],
+        env=env, capture_output=True, text=True, timeout=60,
+    )  # fmt: skip
+    meddle.wait()
+    assert r.returncode == 1
+    assert "uncommitted changes now" in r.stderr
+    assert _git(m.prod, "rev-parse", "HEAD") == before
+    assert _git(m.hub, "tag", "-l") == ""
+
+
+def _merged_on_github(m):
+    other = m.tmp / "github"
+    _git(m.tmp, "clone", "-q", "-b", "my-local-changes", str(m.hub), str(other))
+    c = _commit(other, "app.txt", "merged\n", "Merge pull request #7")
+    _git(other, "push", "-q", "origin", "my-local-changes")
+    _receipt(m, c, repo=other)
+    return c
+
+
+def _checker(m, answer, code=0):
+    (m.prod / "backend").mkdir(exist_ok=True)  # where lb-ship runs the checker from
+    path = m.tmp / "checker"
+    path.write_text(f"#!/bin/sh\necho '{answer}'\nexit {code}\n")
+    path.chmod(0o755)
+    return {**m.env, "LB_SHIP_PR_CHECKER": str(path)}
+
+
+def test_check_pr_runs_the_watchers_check_first(m):
+    c = _merged_on_github(m)
+    env = _checker(m, '{"state": "ready", "pr": 7, "title": "x"}')
+    r = subprocess.run(
+        [str(m.prod / "local" / "lb-ship"), "--fork-tip", "--expect", c, "--pr", "7", "--check-pr"],
+        env=env, capture_output=True, text=True, timeout=60,
+    )  # fmt: skip
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert "PR #7: merged by you" in r.stdout
+
+
+@pytest.mark.parametrize(
+    ("answer", "code", "words"),
+    [
+        ('{"state": "refused", "pr": 7, "reason": "merged by someone"}', 1, "did not pass"),
+        ('{"state": "ready", "pr": 8, "title": "x"}', 0, "not PR #7"),
+    ],
+)
+def test_check_pr_stops_a_merge_that_is_not_billys_pr(m, answer, code, words):
+    before = _git(m.prod, "rev-parse", "HEAD")
+    c = _merged_on_github(m)
+    env = _checker(m, answer, code)
+    r = subprocess.run(
+        [str(m.prod / "local" / "lb-ship"), "--fork-tip", "--expect", c, "--pr", "7", "--check-pr"],
+        env=env, capture_output=True, text=True, timeout=60,
+    )  # fmt: skip
+    assert r.returncode == 1
+    assert words in r.stderr
+    assert _git(m.prod, "rev-parse", "HEAD") == before
+    assert _git(m.hub, "tag", "-l") == ""
+
+
+def test_check_pr_needs_a_real_ready_answer(m):
+    before = _git(m.prod, "rev-parse", "HEAD")
+    c = _merged_on_github(m)
+    env = _checker(m, '{"state": "refused", "pr": 7, garbage', 0)
+    r = subprocess.run(
+        [str(m.prod / "local" / "lb-ship"), "--fork-tip", "--expect", c, "--pr", "7", "--check-pr"],
+        env=env, capture_output=True, text=True, timeout=60,
+    )  # fmt: skip
+    assert r.returncode == 1
+    assert _git(m.prod, "rev-parse", "HEAD") == before

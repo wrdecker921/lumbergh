@@ -22,5 +22,7 @@ n=1
 while git rev-parse -q --verify "refs/tags/ship/$day-$n" >/dev/null; do n=$((n + 1)); done
 tag="ship/$day-$n"
 git -c gpg.format=ssh -c user.signingkey="$KEY" tag -s "$tag" \
-  -m "ship $(git log --oneline -1 "$commit")" "$commit"
+  -m "ship $(git log --oneline -1 "$commit")${LB_SHIP_NOTE:+
+
+$LB_SHIP_NOTE}" "$commit"
 echo "$tag"
