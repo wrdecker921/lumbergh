@@ -284,7 +284,8 @@ START_GUARDS = {"auth.py", "caller.py", "linear.py", "workstation.py", "gripe.py
 DOC_FILES = {"LOCAL-SETUP.md", "README.md", "frontend/README.md"}
 DOC_DIRS = ("docs/", "docs-src/")
 # In a doc's path, these say Claude may take instructions from it: then it is no plain doc.
-# (CLAUDE.md itself sends a session to docs/release-workflow.md.)
+# (Upstream's CLAUDE.md sent a session to docs/release-workflow.md; the fork's now forbids it,
+# but the file still guides a session that reads it.)
 INSTRUCTS = re.compile(
     r"claude|agent|skill|prompt|instruct|memor(y|ies)|template|workflow|persona|preference|hook"
     r"|gemini|copilot|cursor|codex|superpower|brief|rule|polic", re.IGNORECASE)

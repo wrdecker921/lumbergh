@@ -7,8 +7,9 @@
 # Set up once, by hand, outside any repo:
 #   ~/.config/lumbergh/plugin-follow       repo=<git URL>  (and optionally plugin=flow, branch=main)
 #   ~/.config/lumbergh/plugin-signers      the desktop's PUBLIC plugin key (allowed-signers form)
-#   ~/.config/lumbergh/plugin-deploy-key   optional: a read-only deploy key for that repo; when
-#                                          present it is the only key the fetch uses
+#   ~/.config/lumbergh/plugin-deploy-key   a read-only deploy key for that repo, the only key the
+#                                          fetch uses; needed for an SSH address (a local path
+#                                          needs none)
 #
 # Each run fetches the branch and the <plugin>--v* tags into a private store, takes the
 # furthest release whose tag is SSH-signed by the trusted key, on the branch and at or ahead

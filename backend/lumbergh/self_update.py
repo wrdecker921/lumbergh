@@ -9,7 +9,7 @@ ahead of what runs here. Then:
 - a changed package or lock file stops it, and the page says so (the 7-day package rule:
   installing is Billy's call);
 - otherwise it waits until nothing is busy (no session mid-turn, no review running or
-  queued, no gripe being sent) and runs ``local/lb-update --verified`` on its own, detached,
+  queued, no gripe being sent) and runs ``local/lb-update --to <that ship>`` on its own, detached,
   so it survives this backend being restarted by it. lb-update rebuilds, restarts and goes
   back to the old commit if the build or the restart fails. tmux sessions are never touched.
 

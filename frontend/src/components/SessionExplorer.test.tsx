@@ -2,7 +2,7 @@
  * @vitest-environment jsdom
  */
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/react'
+import { render, screen, cleanup, fireEvent, waitFor, within, act } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import SessionExplorer from './SessionExplorer'
 import { setShownSessionOrder, shownSessionOrder } from '../utils/sessionNumbers'
@@ -108,6 +108,19 @@ describe('SessionExplorer scheduled clock', () => {
   })
 })
 
+/** Press Alt and let its 300 ms pass on a fake clock, so a busy machine cannot make it late. */
+const holdAlt = () => {
+  vi.useFakeTimers()
+  try {
+    fireEvent.keyDown(window, { key: 'Alt', code: 'AltLeft', altKey: true })
+    act(() => {
+      vi.advanceTimersByTime(350)
+    })
+  } finally {
+    vi.useRealTimers()
+  }
+}
+
 describe('SessionExplorer Alt+digit numbers', () => {
   const stub = () =>
     vi.stubGlobal(
@@ -129,8 +142,8 @@ describe('SessionExplorer Alt+digit numbers', () => {
     expect(shownSessionOrder()).toEqual(['api', 'docs', 'web'])
     expect(screen.queryAllByTestId('slot-number')).toHaveLength(0)
 
-    fireEvent.keyDown(window, { key: 'Alt', code: 'AltLeft', altKey: true })
-    await waitFor(() => expect(screen.getAllByTestId('slot-number')).toHaveLength(3))
+    holdAlt()
+    expect(screen.getAllByTestId('slot-number')).toHaveLength(3)
     expect(
       within(screen.getByTestId('explorer-row-docs')).getByTestId('slot-number').textContent
     ).toBe('2')
@@ -147,8 +160,8 @@ describe('SessionExplorer Alt+digit numbers', () => {
       </MemoryRouter>
     )
     await screen.findByText('Needs you 1')
-    fireEvent.keyDown(window, { key: 'Alt', code: 'AltLeft', altKey: true })
-    await waitFor(() => expect(screen.getAllByTestId('slot-number')).toHaveLength(3))
+    holdAlt()
+    expect(screen.getAllByTestId('slot-number')).toHaveLength(3)
     fireEvent.keyDown(window, { key: '9', code: 'Numpad9', altKey: true })
     expect(screen.getAllByTestId('slot-number')).toHaveLength(3)
   })

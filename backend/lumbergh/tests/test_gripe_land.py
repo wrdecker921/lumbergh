@@ -1662,7 +1662,7 @@ def test_plain_documentation_merges_by_itself(world, path):
         "CLAUDE.md",
         "docs/CLAUDE.md",
         "docs/agents.md",
-        "docs/release-workflow.md",  # CLAUDE.md sends a session here
+        "docs/release-workflow.md",  # a session can be sent here (upstream's release steps)
         "docs-src/guides/prompt-templates.md",
         "docs/superpowers/plans/x.md",
         "docs/.claude/notes.md",
