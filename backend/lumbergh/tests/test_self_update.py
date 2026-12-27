@@ -242,3 +242,16 @@ def test_already_on_the_newest_signed_ship_does_nothing(monkeypatch):
     asyncio.run(su.run_once())
     assert started == []
     assert su.read_state()["state"] == "current"
+
+
+def test_busy_reason_skips_only_the_shipping_window(monkeypatch):
+    # The ship runs from one window: that window is skipped, its sibling windows are not.
+    from lumbergh.idle_detector import SessionState
+    from lumbergh.idle_monitor import idle_monitor
+
+    monkeypatch.setattr(idle_monitor, "live_targets", lambda: ["proj", "proj:2"])
+    monkeypatch.setattr(idle_monitor, "get_state", lambda _t: SessionState.WORKING)
+    assert su.busy_reason(except_session="proj") == "1 session(s) mid-turn"
+    assert su.busy_reason(except_session="proj:2") == "1 session(s) mid-turn"
+    monkeypatch.setattr(idle_monitor, "live_targets", lambda: ["proj:2"])
+    assert su.busy_reason(except_session="proj:2") is None

@@ -270,6 +270,9 @@ GUARDS = {
     "fork.py", "agent_restart.py", "report.py", "promptResolver.ts",
     # What switches the guards on, and keeps the dev sandbox from acting by itself.
     "main.py", "cli.py", "constants.py", "idle_monitor.py",
+    # What may ship to prod: the pre-ship review and its verdict, the merged-PR checks, and the
+    # busy check a ship waits on.
+    "ship_review.py", "ship_watch.py", "self_update.py",
 }
 # A list of names misses the file nobody thought of. So a change is also guarded by what its
 # lines say: text typed into a session, Claude's permissions and settings, who may call.

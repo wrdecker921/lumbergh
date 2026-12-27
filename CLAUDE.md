@@ -302,10 +302,16 @@ Map, one line per fork feature, with its main files:
 - Usage and telemetry: `backend/lumbergh/usage.py`, `backend/lumbergh/claude_telemetry.py`
 - Machine role (`workstation.env`, desktop or laptop): `backend/lumbergh/workstation.py`
 - Dev sandbox: `local/dev-backend`, `DEV_SANDBOX` in `backend/lumbergh/constants.py`
+- Ship on merge: `local/lb-ship`, `local/lb-ship-review`, `backend/lumbergh/ship_watch.py`,
+  `backend/lumbergh/ship_review.py`
 
 Must follow:
 
-- Changes land by a ship from the desktop on Billy's word. Never the GitHub Merge button.
+- Changes land by a ship on Billy's word, and every ship runs `local/lb-ship` on the desktop
+  (fresh review, rollback branch, restart, signed stamp, push, dev level). A PR merged on
+  GitHub waits for his word: the desktop's page says it is waiting, and "ship" in the chat
+  finishes it (`lb-ship --fork-tip --expect <tip> --pr N --check-pr`). Only if the file
+  `~/.config/lumbergh/ship-on-merge` exists does the desktop finish a merge by itself.
 - The secret check (`.githooks/pre-push`) must run before every push; never skip it. It works
   only once copied into the clone's hooks (the file says how), so check that in a new clone.
 - The fork is public: no work or customer names, machine or tailnet names, emails or keys.

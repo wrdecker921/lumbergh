@@ -56,6 +56,7 @@ from lumbergh.routers import gripe as gripe_router
 from lumbergh.routers import plugin_follow as plugin_follow_router
 from lumbergh.routers import review as review_router
 from lumbergh.routers import self_update as self_update_router
+from lumbergh.routers import ship_watch as ship_watch_router
 from lumbergh.routers import usage as usage_router
 from lumbergh.routers import worktrees as worktrees_router
 
@@ -131,6 +132,9 @@ async def lifespan(app: FastAPI):
     from lumbergh import plugin_follow
 
     _plugin_task = asyncio.create_task(plugin_follow.loop())
+    from lumbergh import ship_watch
+
+    _ship_watch_task = asyncio.create_task(ship_watch.loop())
     _heartbeat_task = None
     if not DEV_SANDBOX:
         backup_scheduler.start()
@@ -152,6 +156,7 @@ async def lifespan(app: FastAPI):
     _gripe_task.cancel()
     _self_update_task.cancel()
     _plugin_task.cancel()
+    _ship_watch_task.cancel()
     _stall_beat.cancel()
 
     # Stop background services
@@ -218,6 +223,7 @@ app.include_router(usage_router.router)
 app.include_router(claude_telemetry_router.router)
 app.include_router(self_update_router.router)
 app.include_router(plugin_follow_router.router)
+app.include_router(ship_watch_router.router)
 
 # Project root (parent of backend/)
 PROJECT_ROOT = Path(__file__).parent.parent.parent

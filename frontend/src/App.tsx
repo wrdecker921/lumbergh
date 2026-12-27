@@ -6,6 +6,7 @@ import SessionDetail from './pages/SessionDetail'
 import TerminalWindow from './pages/TerminalWindow'
 import PWAUpdatePrompt from './components/PWAUpdatePrompt'
 import SelfUpdateNotice from './components/SelfUpdateNotice'
+import ShipWatchNotice from './components/ShipWatchNotice'
 import AttentionNotifier from './components/AttentionNotifier'
 import ErrorBoundary from './components/ErrorBoundary'
 import GripesPanel from './components/GripesPanel'
@@ -41,6 +42,7 @@ function App() {
         </div>
         <PWAUpdatePrompt />
         <SelfUpdateNotice />
+        <ShipWatchNotice />
         <AttentionNotifier />
         <Toaster />
         {import.meta.env.DEV && <DevMemoryReadout />}

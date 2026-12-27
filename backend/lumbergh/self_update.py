@@ -173,14 +173,18 @@ def check() -> dict:
     return {**plan, "state": "ready"}
 
 
-def busy_reason() -> str | None:
-    """What is in flight, if anything: a restart now would cut it off."""
+def busy_reason(except_session: str | None = None) -> str | None:
+    """What is in flight, if anything: a restart now would cut it off. ``except_session``:
+    the session asking (it runs the ship itself, so its own turn does not count)."""
     from lumbergh import gripe, review, review_loop, review_queue
     from lumbergh.idle_detector import SessionState
     from lumbergh.idle_monitor import idle_monitor
 
     working = [
-        t for t in idle_monitor.live_targets() if idle_monitor.get_state(t) is SessionState.WORKING
+        t
+        for t in idle_monitor.live_targets()
+        if idle_monitor.get_state(t) is SessionState.WORKING
+        and (not except_session or t != except_session)
     ]
     if working:
         return f"{len(working)} session(s) mid-turn"

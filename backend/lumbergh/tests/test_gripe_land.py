@@ -1963,6 +1963,10 @@ def test_a_first_version_that_only_needs_his_ok_can_be_merged_too(world):
         "ai/commit_message.py",
         "ai/providers.py",
         "question_detector.py",
+        "ship_review.py",
+        "ship_watch.py",
+        "routers/ship_watch.py",
+        "self_update.py",
     ],
 )
 def test_code_that_holds_what_claude_is_told_or_allowed_waits_for_him(world, name):
