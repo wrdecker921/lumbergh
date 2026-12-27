@@ -9,6 +9,7 @@ site_dir: site
 
 theme:
   name: material
+  font: false  # no Google Fonts: reading the docs locally fetches nothing from Google
   palette:
     - scheme: slate
       primary: custom
@@ -35,8 +36,8 @@ theme:
 extra_css:
   - stylesheets/extra.css
 
-extra_javascript:
-  - javascripts/analytics.js
+# No extra_javascript: upstream's javascripts/analytics.js posts every page view to
+# upstream's server, so the fork's docs do not load it.
 
 markdown_extensions:
   - admonition
