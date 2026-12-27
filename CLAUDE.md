@@ -279,6 +279,47 @@ Never add, remove, or upgrade packages (`uv add`/`uv remove`/`uv lock --upgrade`
 7-day supply-chain cooldown (`[tool.uv] exclude-newer` in `backend/pyproject.toml`,
 `min-release-age` in each `.npmrc`); never remove or bypass it.
 
+## This fork
+
+This checkout is a personal fork of Lumbergh. The desktop is the machine that ships: prod there
+moves forward only on Billy's word, gets a signed `ship/<date>-<n>` tag, and is pushed to the
+fork's `my-local-changes`. The laptop only follows signed ships (and signed plugin releases).
+Upstream's docs (`docs-src/`, the README) do not describe the fork's features; for those, the
+code is the truth.
+
+Map, one line per fork feature, with its main files:
+
+- Review and the PR queue: `backend/lumbergh/review.py`, `review_queue.py`, `review_prs.py`,
+  `frontend/src/components/PrsTab.tsx`
+- Gripes: `backend/lumbergh/gripe.py`, `frontend/src/components/GripeButton.tsx`,
+  `local/friction/lb-gripe-arrived`, `local/friction/lb-gripe-land`, `local/lb-gripe-receive`
+- Ships, signed tags and lb-update: `local/lb-update`, `local/lb-ship-tag`,
+  `local/lb-ship-verify`, `local/lb-signed-tags`, `backend/lumbergh/self_update.py`,
+  plugin releases in `local/lb-plugin-tag`, `local/lb-plugin-sync`, `backend/lumbergh/plugin_follow.py`
+- Needs-you hooks and status line: `local/lb-hook`, `backend/lumbergh/hook_state.py`,
+  `backend/lumbergh/last_reply.py`, `local/statusline`
+- Soak guard: `backend/lumbergh/schedules.py`
+- Usage and telemetry: `backend/lumbergh/usage.py`, `backend/lumbergh/claude_telemetry.py`
+- Machine role (`workstation.env`, desktop or laptop): `backend/lumbergh/workstation.py`
+- Dev sandbox: `local/dev-backend`, `DEV_SANDBOX` in `backend/lumbergh/constants.py`
+
+Must follow:
+
+- Changes land by a ship from the desktop on Billy's word. Never the GitHub Merge button.
+- The secret check (`.githooks/pre-push`) must run before every push; never skip it. It works
+  only once copied into the clone's hooks (the file says how), so check that in a new clone.
+- The fork is public: no work or customer names, machine or tailnet names, emails or keys.
+- npm install scripts stay off (`frontend/.npmrc`).
+- Packages: see "Package policy" above. It applies unchanged.
+
+Commits: `type(scope): subject`, then a body that says what was wrong, what changed, and the
+evidence (tests run and their result). Add a `Linear: QUA-123` trailer when there is a ticket.
+Scopes: review, gripe, ship, sessions, terminal, status, usage, security, dev, ui. A change
+that is only docs uses `docs:` or `docs(<scope>)`.
+
+To answer a question about the fork: read the code first; `git log -- <path>` for its history;
+Linear for why; the code wins on any disagreement. `LOCAL-SETUP.md` is dated history.
+
 ## Conventions
 
 - Keep the backend simple - it's a thin layer over tmux/git subprocesses
@@ -296,7 +337,8 @@ Never add, remove, or upgrade packages (`uv add`/`uv remove`/`uv lock --upgrade`
 
 ## Releasing
 
-When asked to release, read and follow `docs/release-workflow.md`.
+`docs/release-workflow.md` and `release.sh` are upstream's PyPI release. In this fork never run
+`release.sh` or follow that workflow: a release is a ship, see "This fork".
 
 ## Lumbergh Cloud (Sibling Project)
 
