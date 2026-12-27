@@ -1,3 +1,7 @@
+> **Dated history.** This file is a diary of the fork, kept as it was written. Where it and the
+> code disagree, the code wins. For what the fork adds today, start at the "This fork" section of
+> `CLAUDE.md`.
+
 # Laptop Lumbergh setup — run from source with local tweaks + autostart
 
 Written 2026-09-05 on the desktop. This supersedes the old
