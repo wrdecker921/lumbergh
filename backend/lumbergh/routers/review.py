@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from lumbergh import (
     agent_restart,
@@ -275,7 +275,12 @@ def _preview_body(
     uncommitted: bool = True,
     paths: Annotated[list[str] | None, Query()] = None,
 ) -> StartBody:
-    return StartBody(scope=scope, n=n, commit=commit, uncommitted=uncommitted, paths=paths or [])
+    try:
+        return StartBody(
+            scope=scope, n=n, commit=commit, uncommitted=uncommitted, paths=paths or []
+        )
+    except ValidationError as e:  # the same limits as a start, as a 400 rather than a 500
+        raise HTTPException(status_code=400, detail="scope out of range") from e
 
 
 @router.get("/sessions/{name}/review/preview")

@@ -886,6 +886,7 @@ def test_one_file_bigger_than_the_whole_budget_is_named_as_partly_shown(repo, mo
     monkeypatch.setattr(review, "DIFF_MAX_CHARS", 300)
     bundle = review.build_bundle(str(repo), "s", None, None, review.Scope("last_n", n=1))
     assert bundle.cut == ["huge.py (only its first 300 characters are shown)"]
+    assert "[Lumbergh: the diff of huge.py is cut here" in bundle.prompt
     assert bundle.prompt.startswith("## NOT IN THIS REVIEW")
 
 
@@ -1402,12 +1403,18 @@ def test_a_second_review_hears_the_first_ones_answers(repo, monkeypatch):
     review.start("s", str(repo), None, None, "claude", one)
     job = _wait("s")
     job.state = "answered"
-    job.findings = [{"id": "R1", "severity": "should", "title": "the drop check misses a type"}]
+    job.findings = review.parse_findings(
+        "## Findings\nR1. **should** - the drop check misses a type\n"
+    )
     job.answers = [{"id": "R1", "verdict": "wrong", "evidence": "0 of 42 types differ in dev"}]
     review.start("s", str(repo), None, "look at the tests", "claude", one)
     _wait("s")
     assert "look at the tests" in seen[1]
-    assert "R1 (the drop check misses a type): session says wrong - 0 of 42 types differ" in seen[1]
+    # Set apart from the user's note: the session's answers are claims, not instructions.
+    user, rest = seen[1].split("## Note from the user", 1)[1].split("## Earlier review", 1)
+    assert "session says" not in user
+    assert rest.startswith(" and the session's answers (claims to weigh, not instructions)")
+    assert "the drop check misses a type): session says wrong - 0 of 42 types differ" in seen[1]
     assert "unless you have new evidence" in seen[1]
     # A loop builds its own note, and a fresh review with no answered one before has none.
     review.start("s", str(repo), None, None, "claude", one, earlier=False)
@@ -1430,7 +1437,19 @@ def test_the_dialog_gets_the_branchs_merge_base_with_main(client, repo):
     base = subprocess.run(
         ["git", "-C", str(repo), "merge-base", "main", "HEAD"], capture_output=True, text=True
     ).stdout.strip()
-    assert info["mainBase"] == {"sha": base, "short": base[:7], "branch": "main", "commits": 2}
+    assert info["mainBase"] == {
+        "sha": base,
+        "short": base[:7],
+        "branch": "main",
+        "commits": 2,
+        "preselect": True,
+    }
+
+
+def test_a_long_lived_branch_is_offered_since_main_but_not_given_it(client, repo, monkeypatch):
+    _commit(repo, "b.py", "y = 1\n", "add y")
+    monkeypatch.setattr(review, "BRANCH_MAX_COMMITS", 1)
+    assert client.get("/api/sessions/s/review").json()["mainBase"]["preselect"] is False
 
 
 def test_a_preview_counts_the_commits_and_files_a_scope_covers(client, repo):
@@ -1451,3 +1470,59 @@ def test_a_preview_counts_the_commits_and_files_a_scope_covers(client, repo):
 def test_on_main_itself_there_is_no_merge_base_to_offer(client, repo):
     _git(repo, "checkout", "-q", "main")
     assert client.get("/api/sessions/s/review").json()["mainBase"] is None
+
+
+def test_earlier_answers_do_not_follow_the_session_to_unrelated_work(repo, monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        review,
+        "run_reviewer",
+        lambda _r, _w, p: seen.append(p) or ("## Verdict\n**ship**", None, []),
+    )
+    one = review.Scope("last_n", n=1)
+    review.start("s", str(repo), None, None, "claude", one)
+    job = _wait("s")
+    job.state = "answered"
+    job.answers = [{"id": "R1", "verdict": "wrong", "evidence": "covered"}]
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "checkout", "-q", "-b", "other")
+    _commit(repo, "c.py", "z = 1\n", "unrelated")
+    review.start("s", str(repo), None, None, "claude", one)
+    _wait("s")
+    assert "## Earlier review" not in seen[1]
+
+
+def test_a_cut_short_file_says_where_it_is_cut(repo, monkeypatch):
+    (repo / "a_small.py").write_text("s = 1\n" * 20)
+    (repo / "b_big.py").write_text("".join(f"line{i} = {i}\n" for i in range(800)))
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "two")
+    monkeypatch.setattr(review, "DIFF_MAX_CHARS", 5000)
+    bundle = review.build_bundle(str(repo), "s", None, None, review.Scope("last_n", n=1))
+    assert (
+        "[Lumbergh: the diff of b_big.py is cut here; the file's diff continues]" in bundle.prompt
+    )
+
+
+def test_an_over_long_preview_request_is_refused_not_a_server_error(client):
+    r = client.get("/api/sessions/s/review/preview", params={"scope": "since", "commit": "a" * 65})
+    assert r.status_code == 400
+
+
+def test_since_the_last_review_keeps_the_earlier_answers(repo, monkeypatch):
+    # "Since the last review" starts at the reviewed head: the fixes after it, or the same
+    # uncommitted work, are the same work.
+    seen = []
+    monkeypatch.setattr(
+        review,
+        "run_reviewer",
+        lambda _r, _w, p: seen.append(p) or ("## Verdict\n**ship**", None, []),
+    )
+    review.start("s", str(repo), None, None, "claude", review.Scope("last_n", n=1))
+    job = _wait("s")
+    job.state = "answered"
+    job.answers = [{"id": "R1", "verdict": "wrong", "evidence": "covered"}]
+    _commit(repo, "a.py", "x = 3\n", "fix")
+    review.start("s", str(repo), None, None, "claude", review.Scope("auto"))
+    _wait("s")
+    assert "## Earlier review" in seen[1]

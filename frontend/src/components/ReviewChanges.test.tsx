@@ -175,6 +175,23 @@ describe('ReviewChangesButton after the session answered', () => {
 })
 
 describe('ReviewChangesButton start dialog', () => {
+  it('offers since-main on a long-lived branch but does not pick it', async () => {
+    stub(null)
+    const real = globalThis.fetch
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const d = await (await real(url, init)).json()
+        const mainBase = { sha: 'm1', short: 'm1', branch: 'main', commits: 437, preselect: false }
+        return { ok: true, json: async () => ({ ...d, mainBase }) }
+      })
+    )
+    render(<ReviewChangesButton sessionName="api" />)
+    fireEvent.click(await screen.findByText('Review changes'))
+    const main = await screen.findByLabelText(/since this branch left main \(m1\): 437 commits/)
+    expect((main as HTMLInputElement).checked).toBe(false)
+  })
+
   it('starts from where the branch left main and says how much that covers', async () => {
     const calls = stub(null)
     const real = globalThis.fetch
@@ -189,7 +206,7 @@ describe('ReviewChangesButton start dialog', () => {
           ok: true,
           json: async () => ({
             ...d,
-            mainBase: { sha: 'm1', short: 'm1', branch: 'main', commits: 9 },
+            mainBase: { sha: 'm1', short: 'm1', branch: 'main', commits: 9, preselect: true },
           }),
         }
       })

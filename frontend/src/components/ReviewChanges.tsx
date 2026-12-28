@@ -423,7 +423,14 @@ interface ScopeInfo {
   /** The repo's own stated gate (e.g. pre-commit), which Lumbergh does not run. */
   gate: string | null
   /** Where this branch left the main branch, when it has (backend review.main_base). */
-  mainBase: { sha: string; short: string; branch: string; commits: number } | null
+  mainBase: {
+    sha: string
+    short: string
+    branch: string
+    commits: number
+    /** The branch's own work (not a long-lived branch): picked by default. */
+    preselect?: boolean
+  } | null
   pr: PullRequest | null
 }
 
@@ -588,7 +595,8 @@ function ScopeCounts({
   target: Target
   request: { scope: string; n?: number; commit?: string; uncommitted: boolean; paths: string[] }
 }) {
-  const [text, setText] = useState<string | null>(null)
+  // The count with the request it answers: a count for another scope is never shown.
+  const [answer, setAnswer] = useState<{ url: string; text: string | null } | null>(null)
   const query = new URLSearchParams()
   query.set('scope', request.scope)
   if (request.n != null) query.set('n', String(request.n))
@@ -601,21 +609,26 @@ function ScopeCounts({
     : `${base(target.session)}/preview?${query}`
   useEffect(() => {
     let live = true
-    fetch(url)
-      .then((r) => r.json())
-      .then((d) => {
-        if (!live) return
-        setText(
-          typeof d.commits === 'number'
-            ? `This review covers ${d.commits} commit${d.commits === 1 ? '' : 's'} and ${d.files} file${d.files === 1 ? '' : 's'}.`
-            : (d.detail ?? null)
-        )
-      })
-      .catch(() => live && setText(null))
+    const setText = (text: string | null) => setAnswer({ url, text })
+    const t = setTimeout(() => {
+      fetch(url)
+        .then((r) => r.json())
+        .then((d) => {
+          if (!live) return
+          setText(
+            typeof d.commits === 'number'
+              ? `This review covers ${d.commits} commit${d.commits === 1 ? '' : 's'} and ${d.files} file${d.files === 1 ? '' : 's'}.`
+              : (d.detail ?? null)
+          )
+        })
+        .catch(() => live && setText(null))
+    }, 300) // typing in "Only these paths" asks once, not per key
     return () => {
       live = false
+      clearTimeout(t)
     }
   }, [url])
+  const text = answer?.url === url ? answer.text : null
   if (!text) return null
   return (
     <p className="text-xs text-text-primary" data-testid="review-counts">
@@ -633,7 +646,7 @@ function defaultScope(
 ): Choice {
   if (selected) return 'selected'
   if (info?.pr) return 'pr' // the PR's own commits; its text is the review's goal
-  if (info?.mainBase) return 'main' // the whole branch: a stack, not just its newest commit
+  if (info?.mainBase?.preselect) return 'main' // the whole branch: a stack, not one commit
   const lastReviewed = info?.lastReviewed
   // "auto": since the last review, else the branch's own work (backend choose_base).
   return lastReviewed || worktree ? 'auto' : 'last_n'

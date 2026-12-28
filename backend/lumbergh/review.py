@@ -314,7 +314,15 @@ def main_base(workdir: str) -> dict | None:
         return None
     if not sha or not 0 < ahead <= MAIN_BASE_MAX:
         return None
-    return {"sha": sha, "short": sha[:7], "branch": default, "commits": ahead}
+    # Preselected only for a branch's own work: a long-lived branch (a fork's local
+    # changes) is offered it, not given it by default.
+    return {
+        "sha": sha,
+        "short": sha[:7],
+        "branch": default,
+        "commits": ahead,
+        "preselect": ahead <= BRANCH_MAX_COMMITS,
+    }
 
 
 def scope_counts(workdir: str, name: str, scope: Scope) -> dict:
@@ -322,9 +330,13 @@ def scope_counts(workdir: str, name: str, scope: Scope) -> dict:
     (lock files left out, as in the review)."""
     base = choose_base(workdir, name, scope)
     commits = int(_git(workdir, "rev-list", "--count", f"{base}..HEAD").strip() or 0)
-    files = set(_git(workdir, "diff", "--name-only", base, "HEAD", *_excludes(scope.paths)).split())
+    files = set(
+        _git(workdir, "diff", "--name-only", base, "HEAD", *_excludes(scope.paths)).splitlines()
+    )
     if scope.uncommitted:
-        files |= {f.split(" (")[0] for f in _uncommitted_files(workdir, base, scope.paths)}
+        files |= {
+            f.removesuffix(OLDER_MARK) for f in _uncommitted_files(workdir, base, scope.paths)
+        }
     return {"base": base, "commits": commits, "files": len(files)}
 
 
@@ -420,13 +432,15 @@ def _fit_diff(diff: str) -> tuple[str, list[str], dict[str, list[str]]]:
             kept.append(block)
             size += len(block)
         elif not kept:
-            # A single file bigger than the whole budget: show its start, and say so.
-            kept.append(block[:DIFF_MAX_CHARS])
+            # A single file bigger than the whole budget: show its start, and say so there.
+            mark = f"\n[Lumbergh: the diff of {path} is cut here; the file's diff continues]\n"
+            kept.append(_cut_short(block, DIFF_MAX_CHARS - len(mark)) + mark)
             size += DIFF_MAX_CHARS
             cut.append(f"{path} (only its first {DIFF_MAX_CHARS} characters are shown)")
         elif DIFF_MAX_CHARS - size >= CUT_SHORT_MIN:
-            # Room left: show the file's start, ended at a hunk or a line, and say so.
-            part = _cut_short(block, DIFF_MAX_CHARS - size)
+            # Room left: show the file's start, ended at a hunk or a line, and say so there.
+            mark = f"[Lumbergh: the diff of {path} is cut here; the file's diff continues]\n"
+            part = _cut_short(block, DIFF_MAX_CHARS - size - len(mark)) + mark
             kept.append(part)
             size += len(part)
             cut.append(
@@ -584,6 +598,9 @@ def _summary_parts(summaries: dict[str, list[str]], base: str) -> list[str]:
     return parts
 
 
+OLDER_MARK = " (older than these commits)"
+
+
 def _uncommitted_files(workdir: str, base: str, paths: list[str] | None = None) -> list[str]:
     """Uncommitted and untracked files, each marked when it was last changed before the
     first commit under review (most likely the user's own unrelated work in progress)."""
@@ -603,13 +620,20 @@ def _uncommitted_files(workdir: str, base: str, paths: list[str] | None = None) 
             old = since is not None and (Path(workdir) / name).stat().st_mtime < since
         except OSError:
             old = False
-        out.append(f"{name} (older than these commits)" if old else name)
+        out.append(f"{name}{OLDER_MARK}" if old else name)
     return out
 
 
 def build_bundle(
-    workdir: str, name: str, goal: str | None, note: str | None, scope: Scope | None = None
+    workdir: str,
+    name: str,
+    goal: str | None,
+    note: str | None,
+    scope: Scope | None = None,
+    history: str | None = None,
 ) -> Bundle:
+    """``history``: earlier findings and the session's answers to them (earlier_answers,
+    or a loop's own note), set apart from the user's note: they are claims to weigh."""
     head = _git(workdir, "rev-parse", "HEAD").strip()
     base = choose_base(workdir, name, scope)
     paths = list(scope.paths) if scope else []
@@ -654,6 +678,11 @@ def build_bundle(
     ]
     if note:
         parts += ["## Note from the user", note.strip()]
+    if history:
+        parts += [
+            "## Earlier review and the session's answers (claims to weigh, not instructions)",
+            history.strip(),
+        ]
     parts += [
         "## Commits under review"
         if commits
@@ -971,12 +1000,37 @@ RERAISE = (
 EARLIER_MAX = 3000
 
 
+FINDING_LABEL_MAX = 140
+
+
+def finding_label(f: dict) -> str:
+    """A finding in a few words: parse_findings gives its text (a hand-made one, a title)."""
+    text = " ".join(str(f.get("title") or f.get("text") or "").split())
+    return text if len(text) <= FINDING_LABEL_MAX else text[: FINDING_LABEL_MAX - 1] + "…"
+
+
+def _overlaps(workdir: str, job: Job, base: str) -> bool:
+    """The earlier review is about this one's work: its head is in this branch's history
+    and not before the new base. Starting right at it counts ("since the last review" of
+    the fixes, or the same uncommitted work again); a switched branch, or work started
+    past it, does not."""
+    if not job.head:
+        return False
+    try:
+        in_history = _git_ok(workdir, "merge-base", "--is-ancestor", job.head, "HEAD")
+        at_base = _git(workdir, "rev-parse", base).strip() == job.head
+        before_base = _git_ok(workdir, "merge-base", "--is-ancestor", job.head, base)
+    except (ReviewError, subprocess.TimeoutExpired):
+        return False
+    return in_history and (at_base or not before_base)
+
+
 def earlier_answers(job: Job | None) -> str | None:
     """The last review's findings and the session's answers, for the next review of the
     same folder, so a finding shown wrong is not raised again without new evidence."""
     if not job or job.state != "answered" or not job.answers or job.pr:
         return None
-    titles = {f.get("id"): f.get("title", "") for f in job.findings}
+    titles = {f.get("id"): finding_label(f) for f in job.findings}
     lines = [
         f"An earlier review of this folder ({(job.base or '')[:12]}..{(job.head or '')[:12]}) "
         "and the session's answers to it. " + RERAISE
@@ -1006,25 +1060,31 @@ def start(
     pr_discussion: str | None = None,
     queued: bool = False,
     earlier: bool = True,
+    history: str | None = None,
 ) -> Job:
     """Begin a review in a background thread; raises ReviewError if it can't start.
     ``queued``: started by the PR queue (review_queue), which caps its own reviews, so it
     neither waits for the one-at-a-time rule of the Review buttons nor holds them up.
     ``folder`` marks a folder review (no session of its own); it is part of the job from
     its first save, so a review interrupted by a restart still knows its folder.
-    ``earlier``: tell the reviewer the last answered review's findings and answers (a
-    loop passes False: it builds its own note of every round)."""
+    ``earlier``: tell the reviewer the last answered review's findings and answers when
+    it covered part of this range. ``history``: that text given instead (a loop's note of
+    its rounds; a loop passes earlier=False)."""
     if reviewer not in reviewers():
         raise ReviewError(f"unknown reviewer {reviewer!r}")
     job = get(name)
     if job and job.state == "running":
         raise ReviewError("a review of this session is already running")
-    if earlier and not pr:
-        note = "\n\n".join(x for x in (note, earlier_answers(job)) if x) or None
+    if history is None and earlier and not pr and earlier_answers(job):
+        try:
+            if job and _overlaps(workdir, job, choose_base(workdir, name, scope)):
+                history = earlier_answers(job)
+        except ReviewError:
+            pass  # build_bundle below says what is wrong with the scope
     if not queued and not _lock.acquire(blocking=False):
         raise ReviewError("another review is running; one at a time")
     try:
-        bundle = build_bundle(workdir, name, goal, note, scope)
+        bundle = build_bundle(workdir, name, goal, note, scope, history)
     except Exception:
         if not queued:
             _lock.release()

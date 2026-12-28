@@ -183,7 +183,10 @@ def _recheck_note(loop: Loop) -> str:
         for f in r.get("findings", []):
             a = answers.get(f["id"])
             said = f" - session: {a['verdict']}, {a['evidence']}" if a else ""
-            lines.append(f"Round {r['round']} {f['id']} ({f.get('severity')}): {f['title']}{said}")
+            lines.append(
+                f"Round {r['round']} {f['id']} ({f.get('severity')}): "
+                f"{review.finding_label(f)}{said}"
+            )
     lines.append(
         "For each earlier finding say whether it is now fixed, still open or worse, "
         "then list any new issues as usual."
@@ -344,25 +347,40 @@ def _ship_left(loop, ports, job, done, idle_timeout, answer_timeout) -> str:
     left = f"{done}; {n} finding{'s' if n != 1 else ''} left, handed back"
     prompt = shipped_prompt(job.path, loop.workdir)
 
+    not_sent = f"{done}; {n} finding{'s' if n != 1 else ''} left, not handed back"
+    failed: list[str] = []
+
     def try_send():
         try:
             ports.hand_back(loop.key, loop.session, prompt)
             return True
         except NotIdleError:
             return False
+        except LoopError as e:  # closed session, no Claude, review dismissed
+            failed.append(str(e))
+            return True
 
     _waiting(loop, "the session to be idle")
     if not _wait(loop, ports, try_send, idle_timeout):
-        return f"{done}; {n} finding{'s' if n != 1 else ''} left, not handed back: the session never got idle"
+        if loop.stop_requested:
+            return f"{not_sent}: stopped by you"
+        return f"{not_sent}: the session never got idle"
+    if failed:
+        return f"{not_sent}: {failed[0]}"
     _waiting(loop, "the session's answer")
     if not _wait(loop, ports, lambda: ports.job(loop.key).state == "answered", answer_timeout):
+        if loop.stop_requested:
+            return f"{left}; stopped by you before it answered"
         return f"{left}, no answer from the session in time"
-    entry["answers"] = ports.job(loop.key).answers
+    answered = ports.job(loop.key)
+    entry["answers"] = answered.answers
     entry["head_after"] = ports.head(loop.workdir)
     _save(loop)
     if entry["head_after"] != job.head:
         return f"{left}; the session committed while told to change nothing"
-    return f"{left} to confirm or reject"
+    confirmed = sum(1 for a in answered.answers if a.get("verdict") == "confirmed")
+    asks = asks_billy(ports.response(answered))
+    return f"{left}: {confirmed} confirmed{', and it needs your decision (NEEDS FROM BILLY)' if asks else ''}"
 
 
 def _stopped_or(loop: Loop, why: str) -> str:
@@ -397,12 +415,13 @@ class LivePorts:
                     key,
                     workdir,
                     self._goal,
-                    note,
+                    None,
                     self._reviewer,
                     scope,
                     folder=self._folder,
                     owner=self._owner,
                     earlier=False,
+                    history=note,
                 )
             except review.ReviewError as e:
                 if "one at a time" not in str(e) or time.monotonic() > end:

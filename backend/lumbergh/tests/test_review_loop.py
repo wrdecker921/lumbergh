@@ -251,8 +251,8 @@ def test_a_ship_with_findings_left_goes_back_to_confirm_or_reject_changing_nothi
     assert last.startswith("Mode: loop finished, reviewer says ship, confirm or reject only. ")
     assert "Change nothing" in last
     assert "/r/review-2.md" in last
-    assert loop.reason == (
-        "reviewer says ship after 2 rounds; 1 finding left, handed back to confirm or reject"
+    assert (
+        loop.reason == "reviewer says ship after 2 rounds; 1 finding left, handed back: 0 confirmed"
     )
     assert loop.rounds[-1]["answers"] == [
         {"id": "R1", "verdict": "wrong", "evidence": "line 4 covers it"}
@@ -305,3 +305,49 @@ def test_the_loop_says_what_it_is_waiting_for():
     loop = _run(world)
     assert seen[:3] == ["review", "the session to be idle", "the session to be idle"]
     assert loop.waiting is None  # a finished loop waits for nothing
+
+
+def test_round_two_works_with_findings_as_the_review_parses_them():
+    # parse_findings gives id, severity and text, no title: round 2 crashed on it.
+    world = World(reviews=[("fix first", 0.1), ("fix first", 0.1)], answers=[(FIXED, True)])
+    orig = world.start_review
+
+    def start(*a):
+        job = orig(*a)
+        job.findings = review_loop.review.parse_findings(job.review)
+        return job
+
+    world.start_review = start
+    loop = _run(world, max_rounds=2)
+    assert "failed" not in loop.reason
+    assert "thing 1" in world.started[1]["note"]
+
+
+def test_stop_during_the_ship_hand_back_says_so():
+    world = World(reviews=[("ship", 0.1)], busy_for=1000)
+    loop = review_loop.Loop(key="s", workdir="/w", session="s", max_rounds=3, cost_limit=5.0)
+    orig = world.sleep
+
+    def sleep(s):
+        loop.stop_requested = True
+        orig(s)
+
+    world.sleep = sleep
+    review_loop.drive(loop, world, scope=review_loop.review.Scope())
+    assert (
+        loop.reason
+        == "reviewer says ship after 1 round; 1 finding left, not handed back: stopped by you"
+    )
+
+
+def test_a_ship_hand_back_that_cannot_be_sent_keeps_the_verdict():
+    world = World(reviews=[("ship", 0.1)])
+
+    def hand_back(*_a):
+        raise review_loop.LoopError("no live session named s")
+
+    world.hand_back = hand_back
+    loop = _run(world)
+    assert loop.reason == (
+        "reviewer says ship after 1 round; 1 finding left, not handed back: no live session named s"
+    )
