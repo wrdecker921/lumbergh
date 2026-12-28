@@ -171,6 +171,8 @@ def test_the_loop_hand_back_says_fix_confirmed_findings_and_never_push():
     assert "Answer to review review-1" in prompt
     assert "Never push" in prompt
     assert prompt.startswith("Mode: loop, round 1 of 3. ")
+    # Not every fix has a test that fits (a comment, docs, YAML): the check that proves it.
+    assert "where one fits (else the check that proves it" in prompt
 
 
 def test_the_hand_back_names_the_folder_to_fix_in():
