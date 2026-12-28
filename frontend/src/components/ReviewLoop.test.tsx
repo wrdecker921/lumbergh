@@ -140,6 +140,44 @@ describe('A running review loop', () => {
     expect(note.textContent).toContain('a chat in it holds the loop')
   })
 
+  it('shows each round as confirmed, withdrawn and disputed, with what is disputed', async () => {
+    stub(READY, {
+      ...RUNNING_LOOP,
+      state: 'done',
+      reason: 'the session rejected every finding; 1 disputed finding needs you',
+      rounds: [
+        {
+          round: 1,
+          verdict: 'fix first',
+          cost: 0.3,
+          findings: [
+            { id: 'R1', severity: 'should', title: 'x' },
+            { id: 'R2', severity: 'nit', title: 'y' },
+          ],
+          answers: [
+            { id: 'R1', verdict: 'wrong', evidence: 'line 4 covers it' },
+            { id: 'R2', verdict: 'wrong', evidence: 'named so on purpose' },
+          ],
+          outcomes: {
+            R1: { state: 'disputed', why: 'b.py:9 calls it with None' },
+            R2: { state: 'withdrawn', why: 'fair' },
+          },
+          reply_cost: 0.06,
+          path: '/c/r1.md',
+        },
+      ],
+    })
+    render(<ReviewChangesButton sessionName="api" />)
+    fireEvent.click(await screen.findByText('Review ready'))
+    const summary = await screen.findByTestId('review-loop-summary')
+    expect(summary.textContent).toContain(
+      'Round 1: fix first, 2 findings · confirmed 0 · withdrawn 1 · disputed 1 · reply ~$0.06'
+    )
+    expect(screen.getByTestId('review-loop-disputed').textContent).toBe(
+      'R1 disputed, needs you - session: line 4 covers it · reviewer: b.py:9 calls it with None'
+    )
+  })
+
   it('says why a finished loop ended, above the last review', async () => {
     stub(READY, {
       ...RUNNING_LOOP,

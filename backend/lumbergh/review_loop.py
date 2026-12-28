@@ -29,10 +29,13 @@ import time
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
-from lumbergh import review
+from lumbergh import review, review_reply
 from lumbergh.last_reply import asks_billy
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +82,9 @@ class Ports(Protocol):
     def job(self, key: str) -> review.Job | None: ...
     def hand_back(self, key: str, session: str, prompt: str) -> None: ...
     def response(self, job: review.Job) -> str: ...
+    def reply(
+        self, workdir: str, prompt: str, budget: float, should_stop: Callable[[], bool]
+    ) -> tuple[str, float | None]: ...
     def head(self, workdir: str) -> str: ...
     def sleep(self, seconds: float) -> None: ...
     def now(self) -> float: ...
@@ -171,28 +177,67 @@ def shipped_prompt(path: str, folder: str) -> str:
     )
 
 
+def _cap(text: str, n: int) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= n else text[: n - 1] + "…"
+
+
+def _finding_note(r: dict, f: dict, cap: int = 300) -> str:
+    """One earlier finding for the next reviewer: the session's answer, and the reviewer's
+    reply when there was one. ``cap`` shortens each free-text part."""
+    a = {x["id"]: x for x in r.get("answers", [])}.get(f["id"])
+    said = f" - session: {a['verdict']}, {_cap(a['evidence'], cap)}" if a else ""
+    o = r.get("outcomes", {}).get(f["id"])
+    why = _cap(o["why"], cap) if o else ""
+    if o and o["state"] == "withdrawn":
+        said += f"; reviewer withdrew it ({why}): do not raise it again without new evidence"
+    elif o and o.get("stood", True):
+        said += (
+            f"; disputed, now with Billy ({why}): do not raise it again, and do not count it "
+            "against the verdict"
+        )
+    elif o:
+        said += f"; the reviewer did not weigh the session's answer ({why}): judge it afresh"
+    label = _cap(review.finding_label(f), cap)
+    return f"Round {r['round']} {f['id']} ({f.get('severity')}): {label}{said}"
+
+
+NOTE_CAPS = (300, 120, 60, 25)  # shorter and shorter, so every finding of a round fits
+
+
+def _round_note(r: dict, room: int) -> str | None:
+    """A round's findings within ``room``: every id and outcome, shortened as needed;
+    None when even the shortest form does not fit."""
+    for cap in NOTE_CAPS:
+        block = "\n".join(_finding_note(r, f, cap) for f in r.get("findings", []))
+        if len(block) <= room:
+            return block
+    return None
+
+
 def _recheck_note(loop: Loop) -> str:
-    """What round N+1's reviewer is told about the earlier rounds."""
-    lines = [
+    """What round N+1's reviewer is told about the earlier rounds: the instructions
+    first, then the rounds; when it must be cut, the newest rounds are kept whole (every
+    finding and outcome, shortened) and the oldest are left out."""
+    head = (
         f"This is round {len(loop.rounds) + 1} of a review loop. The session was asked to "
-        "fix only the findings it confirmed, with a commit each. Earlier findings and the "
-        "session's answers: " + review.RERAISE
-    ]
-    for r in loop.rounds:
-        answers = {a["id"]: a for a in r.get("answers", [])}
-        for f in r.get("findings", []):
-            a = answers.get(f["id"])
-            said = f" - session: {a['verdict']}, {a['evidence']}" if a else ""
-            lines.append(
-                f"Round {r['round']} {f['id']} ({f.get('severity')}): "
-                f"{review.finding_label(f)}{said}"
-            )
-    lines.append(
-        "For each earlier finding say whether it is now fixed, still open or worse, "
-        "then list any new issues as usual."
+        "fix only the findings it confirmed, with a commit each. For each earlier finding "
+        "below say whether it is now fixed, still open or worse, then list any new issues "
+        "as usual. " + review.RERAISE + ' (A finding marked "judge it afresh" was not '
+        "weighed: judge it on the code.) Earlier findings and the session's answers:"
     )
-    note = "\n".join(lines)
-    return note if len(note) <= NOTE_MAX else note[: NOTE_MAX - 1] + "…"
+    blocks: list[str] = []
+    size = len(head)
+    for r in reversed(loop.rounds):
+        if not r.get("findings"):
+            continue
+        block = _round_note(r, NOTE_MAX - 60 - size - 1)  # room for the "left out" line
+        if block is None:
+            blocks.append(f"(earlier rounds left out: {r['round']} and before)")
+            break
+        blocks.append(block)
+        size += len(block) + 1
+    return "\n".join([head, *reversed(blocks)])
 
 
 def _waiting(loop: Loop, what: str) -> None:
@@ -231,6 +276,13 @@ def drive(
         loop.reason = f"the loop failed: {e}"
     if loop.stop_requested and not loop.reason.startswith("reviewer says ship"):
         loop.reason = "stopped by you"
+    disputed = _disputed(loop)
+    if disputed:
+        n = len(disputed)
+        blockers = sum(1 for sev in disputed.values() if sev == "blocker")
+        loop.reason += f"; {n} disputed finding{'s need' if n != 1 else ' needs'} you" + (
+            f" ({blockers} blocker{'s' if blockers != 1 else ''})" if blockers else ""
+        )
     cut = loop.rounds[-1].get("cut", 0) if loop.rounds else 0
     if cut:  # never let a verdict stand for files the reviewer did not see
         loop.reason += f"; {cut} file{'s' if cut != 1 else ''} not fully reviewed (too big)"
@@ -330,13 +382,71 @@ def _fix(loop, ports, job, idle_timeout, answer_timeout) -> str | None:
     entry["answers"] = job.answers
     entry["head_after"] = ports.head(loop.workdir)
     _save(loop)
+    _reply(loop, ports, job, entry)
+    if loop.stop_requested:
+        return "stopped by you"
     if asks_billy(text):
         return "the session needs your decision (NEEDS FROM BILLY)"
     if job.answers and all(a["verdict"] == "wrong" for a in job.answers):
-        return "the session rejected every finding; nothing to fix"
+        out = list(entry.get("outcomes", {}).values())
+        withdrawn = sum(1 for o in out if o["state"] == "withdrawn")
+        return (
+            "the session rejected every finding; the reviewer withdrew "
+            f"{withdrawn}, disputed {len(out) - withdrawn}"
+        )
     if entry["head_after"] == job.head:
         return "the session made no new commits this round"
+    if loop.cost + (job.cost_usd or 0.0) > loop.cost_limit:  # the reply may have used it
+        return (
+            f"cost limit: ${loop.cost:.2f} used of ${loop.cost_limit:.2f}, and another "
+            "round would pass it"
+        )
     return None
+
+
+def _disputed(loop: Loop) -> dict[str, str | None]:
+    """The disputed findings of every round, once each (by what they say), with severity."""
+    out: dict[str, str | None] = {}
+    for r in loop.rounds:
+        for f in r.get("findings", []):
+            o = r.get("outcomes", {}).get(f["id"])
+            if o and o["state"] == "disputed":
+                out.setdefault(review.finding_label(f), f.get("severity"))
+    return out
+
+
+def _reply(loop: Loop, ports: Ports, job, entry: dict) -> None:
+    """The reviewer's one reply to the findings the session called wrong or unsure:
+    each is withdrawn, or disputed (it stands, or no reply) and goes to Billy."""
+    items = review_reply.contested(job.findings, entry.get("answers") or [])
+    if not items:
+        return
+    ids = [i["id"] for i in items]
+    budget = review_reply.budget_for(loop.cost_limit - loop.cost)
+    if budget < review_reply.REPLY_MIN_USD:
+        entry["reply_skipped"] = "cost limit"
+        entry["outcomes"] = {
+            i: {"state": "disputed", "stood": False, "why": "no reply: cost limit"} for i in ids
+        }
+        _save(loop)
+        return
+    _waiting(loop, "the reviewer's reply")
+    try:
+        text, cost = ports.reply(
+            loop.workdir,
+            review_reply.prompt(job.review or "", items),
+            budget,
+            lambda: loop.stop_requested,
+        )
+        entry["outcomes"] = review_reply.parse(text, ids)
+    except review.ReviewError as e:
+        cost = getattr(e, "cost", None)
+        entry["outcomes"] = {
+            i: {"state": "disputed", "stood": False, "why": f"no reply: {e}"} for i in ids
+        }
+    entry["reply_cost"] = cost
+    loop.cost += cost or 0.0
+    _save(loop)
 
 
 def _ship_left(loop, ports, job, done, idle_timeout, answer_timeout) -> str:
@@ -376,6 +486,7 @@ def _ship_left(loop, ports, job, done, idle_timeout, answer_timeout) -> str:
     entry["answers"] = answered.answers
     entry["head_after"] = ports.head(loop.workdir)
     _save(loop)
+    _reply(loop, ports, job, entry)
     if entry["head_after"] != job.head:
         return f"{left}; the session committed while told to change nothing"
     confirmed = sum(1 for a in answered.answers if a.get("verdict") == "confirmed")
@@ -433,6 +544,9 @@ class LivePorts:
 
     def hand_back(self, key, session, prompt):
         self._hand_back(key, session, prompt)
+
+    def reply(self, workdir, prompt, budget, should_stop):
+        return review_reply.run(workdir, prompt, budget, should_stop)
 
     def response(self, job):
         try:

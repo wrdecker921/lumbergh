@@ -27,6 +27,8 @@ class World:
     busy_for: int = 0  # hand-backs refused as busy before one goes through
     on_round: object = None
     clean_ship: bool = False  # a "ship" review lists no findings
+    replies: list = field(default_factory=list)  # scripted reviewer replies: (text, cost)
+    asked: list = field(default_factory=list)  # (prompt, budget) of each reply asked
 
     # -- the ports the loop uses --
     def start_review(self, key, workdir, note, scope):
@@ -68,6 +70,14 @@ class World:
             job.state = "answered"
             job.answers = review_loop.review.parse_answers(text)[0]
             job.response_text = text
+
+    def reply(self, _workdir, prompt, budget, should_stop):
+        self.asked.append((prompt, budget))
+        self.should_stop = should_stop
+        text, cost = self.replies.pop(0)
+        if isinstance(text, Exception):
+            raise text
+        return text, cost
 
     def response(self, job):
         return getattr(job, "response_text", "")
@@ -141,7 +151,11 @@ def test_a_decision_for_billy_ends_the_loop():
 
 def test_a_session_that_rejects_every_finding_ends_the_loop():
     wrong = FIXED.replace("confirmed - fixed in abc", "wrong - the guard on line 4 covers it")
-    world = World(reviews=[("fix first", 0.1)] * 3, answers=[(wrong, False)])
+    world = World(
+        reviews=[("fix first", 0.1)] * 3,
+        answers=[(wrong, False)],
+        replies=[("R1: withdrawn - right, line 4", 0.05)],
+    )
     loop = _run(world)
     assert "rejected every finding" in loop.reason
 
@@ -243,7 +257,9 @@ CHECKED = "Answer to review x\nR1: wrong - line 4 covers it\nReview feedback: no
 
 def test_a_ship_with_findings_left_goes_back_to_confirm_or_reject_changing_nothing():
     world = World(
-        reviews=[("fix first", 0.1), ("ship", 0.1)], answers=[(FIXED, True), (CHECKED, False)]
+        reviews=[("fix first", 0.1), ("ship", 0.1)],
+        answers=[(FIXED, True), (CHECKED, False)],
+        replies=[("R1: withdrawn - line 4 covers it", 0.05)],
     )
     loop = _run(world)
     assert len(world.handed) == 2
@@ -351,3 +367,213 @@ def test_a_ship_hand_back_that_cannot_be_sent_keeps_the_verdict():
     assert loop.reason == (
         "reviewer says ship after 1 round; 1 finding left, not handed back: no live session named s"
     )
+
+
+WRONG = FIXED.replace("confirmed - fixed in abc", "wrong - the guard on line 4 covers it")
+
+
+def test_the_reviewer_replies_once_to_a_finding_the_session_called_wrong():
+    world = World(
+        reviews=[("fix first", 0.3)] * 3,
+        answers=[(WRONG, False)],
+        replies=[("R1: withdrawn - line 4 does cover it", 0.05)],
+    )
+    loop = _run(world)
+    assert len(world.asked) == 1
+    prompt, budget = world.asked[0]
+    assert "session says wrong - the guard on line 4 covers it" in prompt
+    assert budget == pytest.approx(1.0)  # the reply cap: plenty of the limit left
+    assert loop.rounds[0]["outcomes"] == {
+        "R1": {"state": "withdrawn", "why": "line 4 does cover it"}
+    }
+    assert loop.rounds[0]["reply_cost"] == pytest.approx(0.05)
+    assert loop.cost == pytest.approx(0.35)
+    assert loop.reason == "the session rejected every finding; the reviewer withdrew 1, disputed 0"
+
+
+def test_a_finding_that_stands_is_disputed_and_goes_to_billy_without_another_turn():
+    world = World(
+        reviews=[("fix first", 0.3)] * 3,
+        answers=[(WRONG, False)],
+        replies=[("R1: stands - b.py:9 calls it with None", 0.05)],
+    )
+    loop = _run(world)
+    assert len(world.handed) == 1  # nothing more typed into the session
+    assert loop.rounds[0]["outcomes"]["R1"]["state"] == "disputed"
+    assert loop.reason.endswith("; 1 disputed finding needs you")
+
+
+def test_the_next_round_is_told_what_was_withdrawn_and_disputed():
+    two = (
+        "Answer to review x\nR1: wrong - covered at a.py:4\nR2: confirmed - fixed in abc\n"
+        "Review feedback: none\nNEEDS FROM BILLY: none"
+    )
+    world = World(
+        reviews=[("fix first", 0.1), ("ship", 0.1)],
+        answers=[(two, True)],
+        replies=[("R1: withdrawn - a.py:4 covers it", 0.05)],
+        clean_ship=True,
+    )
+    orig = world.start_review
+
+    def start(*a):
+        job = orig(*a)
+        if len(world.started) == 1:
+            job.findings = [
+                {"id": "R1", "severity": "should", "text": "the guard"},
+                {"id": "R2", "severity": "nit", "text": "a name"},
+            ]
+        return job
+
+    world.start_review = start
+    _run(world)
+    note = world.started[1]["note"]
+    assert (
+        "R1 (should): the guard - session: wrong, covered at a.py:4; reviewer withdrew it" in note
+    )
+    assert "do not raise it again without new evidence" in note
+    assert note.index("say whether it is now fixed") < note.index("Round 1 R1")
+
+
+def test_no_reply_when_the_cost_limit_has_too_little_left():
+    world = World(reviews=[("fix first", 0.05)] * 3, answers=[(WRONG, False)])
+    loop = _run(world, cost_limit=0.12)
+    assert world.asked == []
+    assert loop.rounds[0]["reply_skipped"] == "cost limit"
+    assert loop.rounds[0]["outcomes"]["R1"]["state"] == "disputed"
+
+
+def test_a_reply_never_gets_more_budget_than_the_limit_leaves():
+    world = World(
+        reviews=[("fix first", 0.2)] * 3,
+        answers=[(WRONG, False)],
+        replies=[("R1: withdrawn - fine", 0.1)],
+    )
+    _run(world, cost_limit=0.5)
+    # What is left (0.30) less a reserve, as a run can overshoot its cap by a turn.
+    assert world.asked[0][1] == pytest.approx(0.2)
+
+
+def test_a_failed_reply_leaves_the_findings_disputed_and_counts_what_it_cost():
+    from lumbergh import review_reply
+
+    world = World(
+        reviews=[("fix first", 0.2)] * 3,
+        answers=[(WRONG, False)],
+        replies=[(review_reply.ReplyFailed("budget reached", 0.3), None)],
+    )
+    loop = _run(world)
+    assert loop.rounds[0]["outcomes"]["R1"] == {
+        "state": "disputed",
+        "stood": False,
+        "why": "no reply: budget reached",
+    }
+    assert loop.cost == pytest.approx(0.5)
+
+
+def test_confirmed_findings_need_no_reply():
+    world = World(
+        reviews=[("fix first", 0.1), ("ship", 0.1)], answers=[(FIXED, True)], clean_ship=True
+    )
+    loop = _run(world)
+    assert world.asked == []
+    assert "outcomes" not in loop.rounds[0]
+
+
+def test_a_standing_finding_is_left_alone_next_round_and_an_unweighed_one_is_not():
+    two = (
+        "Answer to review x\nR1: wrong - covered at a.py:4\nR2: unsure - maybe\n"
+        "Review feedback: none\nNEEDS FROM BILLY: none"
+    )
+    world = World(
+        reviews=[("fix first", 0.1), ("ship", 0.1)],
+        answers=[(two, True)],
+        replies=[("R1: stands - b.py:9 passes None", 0.05)],
+        clean_ship=True,
+    )
+    orig = world.start_review
+
+    def start(*a):
+        job = orig(*a)
+        if len(world.started) == 1:
+            job.findings = [
+                {"id": "R1", "severity": "blocker", "text": "the guard"},
+                {"id": "R2", "severity": "should", "text": "a cache"},
+            ]
+        return job
+
+    world.start_review = start
+    loop = _run(world)
+    note = world.started[1]["note"]
+    assert (
+        "R1 (blocker): the guard - session: wrong, covered at a.py:4; disputed, now with Billy"
+        in note
+    )
+    assert "R2 (should): a cache - session: unsure, maybe; the reviewer did not weigh" in note
+    assert "judge it afresh" in note
+    assert loop.reason.endswith("; 2 disputed findings need you (1 blocker)")
+
+
+def test_stop_during_the_reply_ends_the_loop():
+    world = World(
+        reviews=[("fix first", 0.1)] * 3,
+        answers=[(FIXED.replace("confirmed - fixed in abc", "wrong - no"), True)],
+        replies=[("R1: withdrawn - fine", 0.05)],
+    )
+    loop = review_loop.Loop(key="s", workdir="/w", session="s", max_rounds=3, cost_limit=5.0)
+    orig = world.reply
+
+    def reply(*a):
+        out = orig(*a)
+        loop.stop_requested = True
+        assert world.should_stop() is True  # the reply is handed the loop's Stop
+        return out
+
+    world.reply = reply
+    review_loop.drive(loop, world, scope=review_loop.review.Scope())
+    assert loop.reason == "stopped by you"
+    assert len(world.started) == 1
+
+
+def test_the_next_round_note_keeps_its_instructions_and_newest_rounds_when_cut():
+    loop = review_loop.Loop(key="s", workdir="/w", session="s", max_rounds=5, cost_limit=5.0)
+    for n in (1, 2, 3):
+        loop.rounds.append(
+            {
+                "round": n,
+                "findings": [
+                    {
+                        "id": f"R{i}",
+                        "severity": "should",
+                        "text": f"round {n} thing {i} " + "x" * 120,
+                    }
+                    for i in range(1, 8)
+                ],
+            }
+        )
+    note = review_loop._recheck_note(loop)
+    assert len(note) <= review_loop.NOTE_MAX
+    assert note.startswith("This is round 4 of a review loop.")
+    assert "Round 3 R7" in note
+    assert "earlier rounds left out" in note
+
+
+def test_a_long_newest_round_keeps_every_finding_and_outcome_when_cut():
+    loop = review_loop.Loop(key="s", workdir="/w", session="s", max_rounds=5, cost_limit=5.0)
+    findings = [{"id": f"R{i}", "severity": "should", "text": "y" * 140} for i in range(1, 7)]
+    loop.rounds.append(
+        {
+            "round": 1,
+            "findings": findings,
+            "answers": [
+                {"id": f["id"], "verdict": "wrong", "evidence": "e" * 300} for f in findings
+            ],
+            "outcomes": {f["id"]: {"state": "withdrawn", "why": "w" * 300} for f in findings},
+        }
+    )
+    note = review_loop._recheck_note(loop)
+    assert len(note) <= review_loop.NOTE_MAX
+    for i in range(1, 7):
+        assert f"Round 1 R{i}" in note
+    assert note.count("reviewer withdrew it") == 6
+    assert "left out" not in note

@@ -46,10 +46,14 @@ export interface ReviewLoop {
     verdict: string | null
     cost: number | null
     findings: { id: string }[]
-    answers?: { id: string; verdict: string }[]
+    answers?: { id: string; verdict: string; evidence?: string }[]
     path: string | null
     /** Files that review did not see in full (too big). */
     cut?: number
+    /** The reviewer's one reply to findings the session called wrong or unsure. */
+    outcomes?: Record<string, { state: 'withdrawn' | 'disputed'; why: string }>
+    reply_cost?: number | null
+    reply_skipped?: string
   }[]
 }
 
@@ -1171,6 +1175,34 @@ function LoopSummary({ loop }: { loop?: ReviewLoop | null }) {
   )
 }
 
+type LoopRound = ReviewLoop['rounds'][number]
+
+/** A round's outcome after the reviewer's reply: withdrawn · disputed, and its cost. */
+function replyLine(r: LoopRound): string {
+  if (!r.outcomes) return ''
+  const out = Object.values(r.outcomes)
+  const withdrawn = out.filter((o) => o.state === 'withdrawn').length
+  const cost = r.reply_cost != null ? ` · reply ~$${r.reply_cost.toFixed(2)}` : ''
+  const skipped = r.reply_skipped ? ` (no reply: ${r.reply_skipped})` : ''
+  return ` · withdrawn ${withdrawn} · disputed ${out.length - withdrawn}${skipped}${cost}`
+}
+
+/** The findings still disputed after the reviewer's reply: they go to Billy. */
+function Disputed({ r }: { r: LoopRound }) {
+  const disputed = Object.entries(r.outcomes ?? {}).filter(([, o]) => o.state === 'disputed')
+  if (!disputed.length) return null
+  const said = Object.fromEntries((r.answers ?? []).map((a) => [a.id, a.evidence ?? a.verdict]))
+  return (
+    <ul className="ml-4 mt-0.5 space-y-0.5" data-testid="review-loop-disputed">
+      {disputed.map(([id, o]) => (
+        <li key={id} className="text-warning">
+          {id} disputed, needs you - session: {said[id] ?? 'no answer'} · reviewer: {o.why}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 function LoopTrail({ loop }: { loop: ReviewLoop }) {
   return (
     <>
@@ -1181,9 +1213,11 @@ function LoopTrail({ loop }: { loop: ReviewLoop }) {
             <li key={r.round}>
               Round {r.round}: {r.verdict ?? 'no verdict'}, {r.findings.length} finding
               {r.findings.length === 1 ? '' : 's'}
-              {r.answers ? `, ${confirmed} confirmed by the session` : ''}
+              {r.answers ? ` · confirmed ${confirmed}` : ''}
+              {replyLine(r)}
               {r.cut ? `, ${r.cut} file${r.cut === 1 ? '' : 's'} not fully reviewed` : ''}
-              {r.cost != null ? ` · ~$${r.cost.toFixed(2)}` : ''}
+              {r.cost != null ? ` · review ~$${r.cost.toFixed(2)}` : ''}
+              <Disputed r={r} />
             </li>
           )
         })}
