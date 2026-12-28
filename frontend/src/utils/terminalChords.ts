@@ -20,6 +20,53 @@ export function isSessionCycleChord(event: KeyboardEvent): boolean {
   return altOnly && (event.code === 'KeyZ' || event.code === 'KeyV')
 }
 
+/** How long after Alt comes up a Windows Alt-code glyph is still expected. */
+export const ALT_CODE_GRACE_MS = 300
+/** Alt held this long after the last number-pad digit without a keyup (the window lost
+ * focus, say) no longer counts, so a missed keyup cannot eat typing for good. */
+const ALT_CODE_HELD_MAX_MS = 5000
+
+let altCodeUntil = 0
+let altCodeHeld = false
+
+/** Windows types the CP437 glyph for Alt + number-pad digits when Alt comes up: Alt+1 is
+ * ☺, Alt+6 ♠, Alt+6 4 "@". Alt+Numpad digits are also session switches, and the glyph
+ * arrives as its own character after the keydowns were claimed, with altKey false, so it
+ * slips through isSessionCycleChord and lands in the prompt of the session switched to.
+ * This marks the window in which that glyph is expected: from an Alt+Numpad digit until
+ * ALT_CODE_GRACE_MS after Alt is released. Module-level, so it outlives the terminal
+ * being remounted by the switch itself. Top-row digits never type a glyph and never mark. */
+export function noteAltCodeKey(event: KeyboardEvent, now = Date.now()): void {
+  if (event.type === 'keydown' && event.altKey && /^Numpad[0-9]$/.test(event.code)) {
+    altCodeHeld = true
+    altCodeUntil = now + ALT_CODE_HELD_MAX_MS
+  } else if (event.type === 'keyup' && event.key === 'Alt' && altCodeHeld) {
+    altCodeHeld = false
+    altCodeUntil = now + ALT_CODE_GRACE_MS
+  }
+}
+
+/** True for terminal input that is the Alt-code glyph of a session switch: one character
+ * (not an escape sequence or a paste) while the mark is set. Consumes the mark, so only
+ * the one glyph a hold produces is dropped. */
+export function isAltCodeGlyph(data: string, now = Date.now()): boolean {
+  if (now >= altCodeUntil || Array.from(data).length !== 1) return false
+  altCodeUntil = 0
+  altCodeHeld = false
+  return true
+}
+
+let altCodeWatching = false
+/** Watch Alt-code keys on the window, once for the page's life (capture, so nothing
+ * that stops propagation hides them). */
+export function watchAltCodes(): void {
+  if (altCodeWatching || typeof window === 'undefined') return
+  altCodeWatching = true
+  const note = (e: KeyboardEvent) => noteAltCodeKey(e)
+  window.addEventListener('keydown', note, true)
+  window.addEventListener('keyup', note, true)
+}
+
 /** Keys that should first take the pane out of tmux copy-mode, because copy-mode
  * would otherwise spend them on itself instead of passing them to the agent.
  *

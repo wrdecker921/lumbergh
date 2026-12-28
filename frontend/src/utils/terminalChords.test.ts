@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest'
-import { isSessionCycleChord, exitsScrollMode, isPasteChord } from './terminalChords'
+import {
+  ALT_CODE_GRACE_MS,
+  isSessionCycleChord,
+  exitsScrollMode,
+  isPasteChord,
+  isAltCodeGlyph,
+  noteAltCodeKey,
+} from './terminalChords'
 
 const chord = (over: Partial<KeyboardEvent>) =>
   ({
@@ -136,5 +143,58 @@ describe('Ctrl+V as paste', () => {
 
   it('matches the physical V key, not the produced character', () => {
     expect(isPasteChord(chord({ code: 'KeyB', key: 'v', ctrlKey: true }))).toBe(false)
+  })
+})
+
+describe('Alt-code glyphs after an Alt+Numpad session switch (Windows)', () => {
+  // Each test starts far past the last one, so the module-level mark has expired.
+  let t = 0
+  const start = () => (t += 1_000_000)
+  const altNumpad = (d: string, now: number) =>
+    noteAltCodeKey(chord({ altKey: true, key: d, code: `Numpad${d}` }), now)
+  const altUp = (now: number) => noteAltCodeKey(chord({ type: 'keyup', key: 'Alt' }), now)
+
+  it('drops the ☺ or "@" Windows types when Alt comes up after Alt+Numpad digits', () => {
+    const t0 = start()
+    altNumpad('6', t0)
+    altNumpad('4', t0 + 50)
+    altUp(t0 + 100)
+    expect(isAltCodeGlyph('@', t0 + 120)).toBe(true)
+    // Only the one glyph: the next character is the user's.
+    expect(isAltCodeGlyph('a', t0 + 130)).toBe(false)
+  })
+
+  it('also drops a glyph that arrives before the Alt keyup is seen', () => {
+    const t0 = start()
+    altNumpad('1', t0)
+    expect(isAltCodeGlyph('☺', t0 + 10)).toBe(true)
+  })
+
+  it('is not set by the top-row digits, which type no glyph', () => {
+    const t0 = start()
+    noteAltCodeKey(chord({ altKey: true, key: '1', code: 'Digit1' }), t0)
+    altUp(t0 + 50)
+    expect(isAltCodeGlyph('x', t0 + 60)).toBe(false)
+  })
+
+  it('expires shortly after Alt is released', () => {
+    const t0 = start()
+    altNumpad('6', t0)
+    altUp(t0 + 50)
+    expect(isAltCodeGlyph('♠', t0 + 50 + ALT_CODE_GRACE_MS)).toBe(false)
+  })
+
+  it('never drops an escape sequence or a paste', () => {
+    const t0 = start()
+    altNumpad('2', t0)
+    altUp(t0 + 10)
+    expect(isAltCodeGlyph('\x1b[A', t0 + 20)).toBe(false)
+    expect(isAltCodeGlyph('hello', t0 + 20)).toBe(false)
+  })
+
+  it('does not stay set for good when the Alt keyup is never seen', () => {
+    const t0 = start()
+    altNumpad('3', t0)
+    expect(isAltCodeGlyph('x', t0 + 10_000)).toBe(false)
   })
 })

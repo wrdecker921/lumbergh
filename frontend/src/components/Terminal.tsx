@@ -9,7 +9,13 @@ import { isTouchDevice as detectTouchDevice } from '../utils/touchDevice'
 import type { PaneState } from '../hooks/useTerminalSocket'
 import { createWheelPager } from '../utils/wheelScroll'
 import { reflowCopy } from '../utils/reflowCopy'
-import { exitsScrollMode, isPasteChord, isSessionCycleChord } from '../utils/terminalChords'
+import {
+  exitsScrollMode,
+  isAltCodeGlyph,
+  isPasteChord,
+  isSessionCycleChord,
+  watchAltCodes,
+} from '../utils/terminalChords'
 import { createPictureSender, onPicturePaste } from '../utils/terminalPicturePaste'
 import { getApiBase } from '../config'
 import { fileLinks } from '../utils/fileLinks'
@@ -603,7 +609,10 @@ export default memo(function Terminal({
 
     initialFitObserver.observe(containerRef.current)
 
+    watchAltCodes()
     term.onData((data) => {
+      // The glyph Windows types for an Alt+Numpad session switch (terminalChords.ts).
+      if (isAltCodeGlyph(data)) return
       sendRef.current(data)
     })
 
