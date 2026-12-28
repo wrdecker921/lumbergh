@@ -26,6 +26,7 @@ class World:
     clock: float = 0.0
     busy_for: int = 0  # hand-backs refused as busy before one goes through
     on_round: object = None
+    clean_ship: bool = False  # a "ship" review lists no findings
 
     # -- the ports the loop uses --
     def start_review(self, key, workdir, note, scope):
@@ -41,7 +42,9 @@ class World:
             cost_usd=cost,
             head=self.head(workdir),
             base="base0",
-            findings=[{"id": "R1", "severity": "should", "title": f"thing {n}"}],
+            findings=[]
+            if verdict == "ship" and self.clean_ship
+            else [{"id": "R1", "severity": "should", "title": f"thing {n}"}],
         )
         self.jobs[key] = job
         if self.on_round:
@@ -230,3 +233,36 @@ def test_limits_are_kept_in_range():
     with pytest.raises(review_loop.LoopError):
         review_loop.check_limits(2, 21)
     review_loop.check_limits(1, 0.5)
+
+
+CHECKED = "Answer to review x\nR1: wrong - line 4 covers it\nReview feedback: none\nNEEDS FROM BILLY: none"
+
+
+def test_a_ship_with_findings_left_goes_back_to_confirm_or_reject_changing_nothing():
+    world = World(reviews=[("fix first", 0.1), ("ship", 0.1)], answers=[(FIXED, True), (CHECKED, False)])
+    loop = _run(world)
+    assert len(world.handed) == 2
+    last = world.handed[1]
+    assert last.startswith("Mode: loop finished, reviewer says ship, confirm or reject only. ")
+    assert "Change nothing" in last
+    assert "/r/review-2.md" in last
+    assert loop.reason == (
+        "reviewer says ship after 2 rounds; 1 finding left, handed back to confirm or reject"
+    )
+    assert loop.rounds[-1]["answers"] == [{"id": "R1", "verdict": "wrong", "evidence": "line 4 covers it"}]
+
+
+def test_a_ship_with_no_findings_ends_quietly():
+    world = World(reviews=[("ship", 0.1)], clean_ship=True)
+    loop = _run(world)
+    assert world.handed == []
+    assert loop.reason == "reviewer says ship after 1 round"
+
+
+def test_a_ship_whose_findings_get_no_answer_still_ends_and_says_so():
+    world = World(reviews=[("ship", 0.1)])
+    loop = _run(world, answer_timeout=5)
+    assert len(world.handed) == 1
+    assert loop.reason == (
+        "reviewer says ship after 1 round; 1 finding left, handed back, no answer from the session in time"
+    )

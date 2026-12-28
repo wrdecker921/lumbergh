@@ -8,7 +8,8 @@ findings, so the same review is also the re-check (fixed, still open or worse) -
 separate re-check run, which would double the reviewer cost.
 
 Every way out ends the loop with a plain reason, and nothing here ever pushes or ships:
-the reviewer says ship; the round limit; the cost limit (or the next round would pass
+the reviewer says ship (a ship that still lists findings first hands them back to confirm or
+reject, changing nothing, so they are not lost); the round limit; the cost limit (or the next round would pass
 it); the session asks for Billy's decision (NEEDS FROM BILLY), rejects every finding,
 commits nothing, or does not answer in time; the review fails; Stop. A loop running
 when the server stops comes back as interrupted.
@@ -152,6 +153,19 @@ def handback_prompt(path: str, round_no: int, max_rounds: int, folder: str) -> s
     )
 
 
+MODE_SHIPPED = "Mode: loop finished, reviewer says ship, confirm or reject only"
+
+
+def shipped_prompt(path: str, folder: str) -> str:
+    """The hand-back of a ship verdict that still lists findings: check them, change nothing."""
+    text = " ".join(review.template("loop_shipped.md").split())
+    return f"{MODE_SHIPPED}. " + (
+        text.replace("{path}", path)
+        .replace("{folder}", folder)
+        .replace("{id}", review.review_id(path))
+    )
+
+
 def _recheck_note(loop: Loop) -> str:
     """What round N+1's reviewer is told about the earlier rounds."""
     lines = [
@@ -219,6 +233,8 @@ def _rounds(loop, ports, scope, review_timeout, idle_timeout, answer_timeout) ->
         if loop.stop_requested:
             return "stopped by you"
         job, why = _review(loop, ports, scope, review_timeout)
+        if why and job is not None:  # a ship that still lists findings
+            return _ship_left(loop, ports, job, why, idle_timeout, answer_timeout)
         if why:
             return why
         why = _fix(loop, ports, job, idle_timeout, answer_timeout)
@@ -258,7 +274,8 @@ def _review(loop, ports, scope, timeout) -> tuple[review.Job | None, str | None]
     )
     _save(loop)
     if verdict == "ship":
-        return None, f"reviewer says ship after {n} round{'s' if n > 1 else ''}"
+        done = f"reviewer says ship after {n} round{'s' if n > 1 else ''}"
+        return (job if job.findings else None), done
     if loop.stop_requested:
         return None, "stopped by you"
     if n >= loop.max_rounds:
@@ -299,6 +316,33 @@ def _fix(loop, ports, job, idle_timeout, answer_timeout) -> str | None:
     if entry["head_after"] == job.head:
         return "the session made no new commits this round"
     return None
+
+
+def _ship_left(loop, ports, job, done, idle_timeout, answer_timeout) -> str:
+    """A ship verdict with findings left: hand them back to confirm or reject, changing
+    nothing, so they are not lost when the loop ends. Returns why the loop ended."""
+    entry = loop.rounds[-1]
+    n = len(job.findings)
+    left = f"{done}; {n} finding{'s' if n != 1 else ''} left, handed back"
+    prompt = shipped_prompt(job.path, loop.workdir)
+
+    def try_send():
+        try:
+            ports.hand_back(loop.key, loop.session, prompt)
+            return True
+        except NotIdleError:
+            return False
+
+    if not _wait(loop, ports, try_send, idle_timeout):
+        return f"{done}; {n} finding{'s' if n != 1 else ''} left, not handed back: the session never got idle"
+    if not _wait(loop, ports, lambda: ports.job(loop.key).state == "answered", answer_timeout):
+        return f"{left}, no answer from the session in time"
+    entry["answers"] = ports.job(loop.key).answers
+    entry["head_after"] = ports.head(loop.workdir)
+    _save(loop)
+    if entry["head_after"] != job.head:
+        return f"{left}; the session committed while told to change nothing"
+    return f"{left} to confirm or reject"
 
 
 def _stopped_or(loop: Loop, why: str) -> str:
