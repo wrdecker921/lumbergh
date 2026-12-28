@@ -260,3 +260,31 @@ def test_a_pr_copys_test_run_names_installed_packages_its_lock_no_longer_lists(t
     assert results[0]["result"] == "passed"  # not skipped for this alone
     assert "Installed but not in this PR's lock: httpx2, old_thing" in text
     assert "pip" not in text.split("Installed but not in this PR's lock:")[1].split("\n")[0]
+
+
+def test_a_repo_whose_gate_is_pre_commit_gets_no_guessed_pytest(tmp_path):
+    # A bare pytest outside the repo's gate reported collection errors in files the change
+    # never touched; the gate (pre-commit) supplies the test dependencies.
+    _python_project(tmp_path)
+    (tmp_path / ".pre-commit-config.yaml").write_text("repos: []\n")
+    assert review_checks.stated_gate(str(tmp_path)) == "pre-commit"
+    assert review_checks.detect(str(tmp_path)) == []
+    text, results = review_checks.run(str(tmp_path))
+    assert "pre-commit" in text
+    assert 'say "no gate run" in your Verdict line' in text
+    assert results == [{"check": "gate", "result": "not run: pre-commit, the repo's own gate"}]
+
+
+def test_configured_checks_still_run_next_to_a_stated_gate(tmp_path, monkeypatch):
+    repo = tmp_path / "work"
+    repo.mkdir()
+    _python_project(repo)
+    (repo / ".pre-commit-config.yaml").write_text("repos: []\n")
+    _stub(repo / "bin" / "parse", 'echo "parsed"')
+    _config(tmp_path, monkeypatch, {str(repo): [{"label": "parse", "argv": ["bin/parse"]}]})
+    assert [c.label for c in review_checks.detect(str(repo))] == ["parse"]
+    text, results = review_checks.run(str(repo))
+    assert (results[0]["check"], results[0]["result"]) == ("parse", "passed")
+    assert results[-1]["check"] == "gate"
+    assert "parsed" in text
+    assert "pre-commit" in text

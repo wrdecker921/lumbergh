@@ -10,6 +10,8 @@ Only fixed, non-writing forms run, found by looking at the folder:
 - Python with a ``.venv``: ``pytest -q -p no:cacheprovider`` and ``ruff check --no-cache``
   through that venv's own executables, so nothing is synced or installed.
 - A frontend whose package.json lists vitest: ``npx --no-install vitest run``.
+- Neither of those where the repo states its own gate (a .pre-commit-config.yaml): Lumbergh
+  does not run that gate, and tells the reviewer no gate was run.
 Bytecode writing is off. Each check has a time limit and the output kept is capped.
 
 A repo can add its own checks (anki-card-manager's offline ``ankicards validate``) in
@@ -145,10 +147,31 @@ def failing_names(output: str) -> list[str]:
     return seen[:FAILED_NAMES_MAX]
 
 
+# A repo's own stated gate, which Lumbergh does not run: pre-commit's hooks can rewrite
+# files and fetch tools. Where one is stated, a guessed bare pytest/ruff is not run in its
+# place either: outside the gate's environment it reports errors the gate would not.
+GATE_FILES = {".pre-commit-config.yaml": "pre-commit"}
+
+
+def stated_gate(workdir: str) -> str | None:
+    root = Path(_repo_root(workdir))
+    return next((name for f, name in GATE_FILES.items() if (root / f).is_file()), None)
+
+
+def gate_text(gate: str) -> str:
+    return (
+        f"This repo's own gate is {gate}. Lumbergh does not run it (its hooks can rewrite "
+        "files and fetch tools), and runs no guessed pytest or linter in its place. No gate "
+        'was run: say "no gate run" in your Verdict line, list the gate under Not checked, '
+        "and use the commit messages for any gate result they record."
+    )
+
+
 def detect(workdir: str) -> list[Check]:
-    """The checks a review of this folder would run: found ones, then configured ones."""
+    """The checks a review of this folder would run: found ones, then configured ones.
+    A repo with a stated gate (GATE_FILES) gets only its configured ones."""
     root = _repo_root(workdir)
-    return _found(root) + configured(root)
+    return ([] if stated_gate(root) else _found(root)) + configured(root)
 
 
 def _npx() -> str:
@@ -367,7 +390,18 @@ def run(workdir: str, pr_copy: bool = False) -> tuple[str, list[dict]]:
     """Run the detected checks; returns (markdown for the reviewer, one result per check).
     ``pr_copy``: a pull request's throwaway copy with a borrowed environment (see
     borrow_environment) - its own code goes first on PYTHONPATH."""
+    gate = stated_gate(workdir)
+    if not gate:
+        return _run_checks(detect(workdir), pr_copy)
+    gate_result = [{"check": "gate", "result": f"not run: {gate}, the repo's own gate"}]
     checks = detect(workdir)
+    if not checks:
+        return gate_text(gate), gate_result
+    text, results = _run_checks(checks, pr_copy)
+    return text + "\n\n" + gate_text(gate), results + gate_result
+
+
+def _run_checks(checks: list[Check], pr_copy: bool) -> tuple[str, list[dict]]:
     if not checks:
         if pr_copy:
             return (

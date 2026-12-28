@@ -46,6 +46,7 @@ def review_status(name: str):
         folder = job.folder
     return {
         "checks": checks,
+        "gate": review_checks.stated_gate(workdir) if workdir else None,
         "recentCommits": commits,
         "job": review.as_dict(job),
         "folder": folder,
@@ -232,6 +233,7 @@ def folder_status(path: str):
         "job": review.as_dict(review.get(key)),
         "busy": review.busy(),
         "checks": [c.label for c in review_checks.detect(folder)],
+        "gate": review_checks.stated_gate(folder),
         "recentCommits": review.recent_commits(folder),
         "lastReviewed": review.last_reviewed(key),
         "loop": review_loop.as_dict(review_loop.get(key)),

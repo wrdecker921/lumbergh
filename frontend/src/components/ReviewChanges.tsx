@@ -413,6 +413,8 @@ interface ScopeInfo {
   commits: Commit[]
   lastReviewed: string | null
   checks: string[]
+  /** The repo's own stated gate (e.g. pre-commit), which Lumbergh does not run. */
+  gate: string | null
   pr: PullRequest | null
 }
 
@@ -426,10 +428,11 @@ function useScopeInfo(target: Target) {
           commits: d.recentCommits ?? [],
           lastReviewed: d.lastReviewed ?? null,
           checks: d.checks ?? [],
+          gate: d.gate ?? null,
           pr: d.pr ?? null,
         })
       )
-      .catch(() => setInfo({ commits: [], lastReviewed: null, checks: [], pr: null }))
+      .catch(() => setInfo({ commits: [], lastReviewed: null, checks: [], gate: null, pr: null }))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [targetLabel(target)])
   return info
@@ -639,7 +642,11 @@ function NoteDialog({
           <p className="-mt-2 ml-6 text-xs text-text-tertiary" data-testid="review-checks-list">
             {info.checks.length
               ? `Will run: ${info.checks.join(' · ')}`
-              : 'No tests or checks found for this repo.'}
+              : info.gate
+                ? ''
+                : 'No tests or checks found for this repo.'}
+            {info.gate &&
+              ` This repo's gate is ${info.gate}: Lumbergh does not run it, and the reviewer is told no gate was run.`}
           </p>
         )}
         <input

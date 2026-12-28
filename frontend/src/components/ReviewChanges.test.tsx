@@ -175,6 +175,24 @@ describe('ReviewChangesButton after the session answered', () => {
 })
 
 describe('ReviewChangesButton start dialog', () => {
+  it("says a repo's own gate is not run", async () => {
+    stub(null)
+    const real = globalThis.fetch
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const r = await real(url, init)
+        const d = await r.json()
+        return { ok: true, json: async () => ({ ...d, checks: [], gate: 'pre-commit' }) }
+      })
+    )
+    render(<ReviewChangesButton sessionName="api" />)
+    fireEvent.click(await screen.findByText('Review changes'))
+    const list = await screen.findByTestId('review-checks-list')
+    expect(list.textContent).toContain("This repo's gate is pre-commit")
+    expect(list.textContent).not.toContain('No tests or checks found')
+  })
+
   it('says plainly whether it starts a loop or a single review', async () => {
     stub(null)
     render(<ReviewChangesButton sessionName="api" />)
