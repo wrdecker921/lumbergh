@@ -122,6 +122,22 @@ def test_a_big_change_leaves_whole_files_out_tests_first_and_says_so(repo, monke
     assert "+t = 1" not in bundle.prompt
 
 
+def test_a_file_that_does_not_fit_is_cut_short_at_a_hunk_not_dropped(repo, monkeypatch):
+    # A big change left 9 new files out whole and the verdict never said so.
+    (repo / "a_small.py").write_text("s = 1\n" * 20)
+    (repo / "b_big.py").write_text("".join(f"line{i} = {i}\n" for i in range(800)))
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "two")
+    monkeypatch.setattr(review, "DIFF_MAX_CHARS", 5000)
+    bundle = review.build_bundle(str(repo), "s", None, None, review.Scope("last_n", n=1))
+    assert len(bundle.cut) == 1
+    assert bundle.cut[0].startswith("b_big.py (cut short: the first ")
+    assert "+line0 = 0" in bundle.prompt
+    assert "+line799 = 799" not in bundle.prompt
+    assert "left out whole or cut short" in bundle.prompt
+    assert "say in your verdict sentence" in bundle.prompt
+
+
 def test_a_review_can_be_limited_to_paths(repo):
     (repo / "frontend").mkdir()
     (repo / "frontend" / "app.ts").write_text("let a = 1\n")

@@ -46,6 +46,8 @@ export interface ReviewLoop {
     findings: { id: string }[]
     answers?: { id: string; verdict: string }[]
     path: string | null
+    /** Files that review did not see in full (too big). */
+    cut?: number
   }[]
 }
 
@@ -727,6 +729,7 @@ function ReviewPanel({
         </button>
       </div>
       <div className="flex-1 overflow-y-auto px-4 py-3 text-sm" data-testid="review-panel">
+        <CutNote job={job} />
         <LoopSummary loop={loop} />
         <PrMovedNote moved={prMoved} />
         {job.state === 'error' ? (
@@ -781,20 +784,26 @@ function ErrorToast({ text, onClose }: { text: string; onClose: () => void }) {
   )
 }
 
+/** Files the reviewer did not see in full: at the top, next to the verdict they qualify. */
+function CutNote({ job }: { job: ReviewJob }) {
+  const cut = job.cut_files ?? []
+  if (!cut.length) return null
+  return (
+    <p className="mb-3 text-xs text-warning" data-testid="review-cut">
+      Not reviewed in full (the change was too big, so the verdict does not cover them):{' '}
+      {cut.join(', ')}.{' '}
+      {job.pr
+        ? 'A pull request review takes the whole PR, so ask the session you send this to about them: it can read them in the PR checkout.'
+        : `Review them separately with "Only these paths", e.g. ${areas(cut.map((c) => c.split(' (')[0]))}.`}
+    </p>
+  )
+}
+
 function ReviewFooterNotes({ job }: { job: ReviewJob }) {
   const checks = job.checks ?? []
   const stray = job.left_behind ?? []
-  const cut = job.cut_files ?? []
   return (
     <>
-      {cut.length > 0 && (
-        <p className="mt-3 text-xs text-warning" data-testid="review-cut">
-          Not reviewed (the change was too big, left out whole): {cut.join(', ')}.{' '}
-          {job.pr
-            ? 'A pull request review takes the whole PR, so ask the session you send this to about them: it can read them in the PR checkout.'
-            : `Review them separately with "Only these paths", e.g. ${areas(cut)}.`}
-        </p>
-      )}
       {checks.length > 0 && (
         <p className="mt-3 text-xs text-text-tertiary">
           Checks run first: {checks.map((c) => `${c.check} ${c.result}`).join(' · ')}
@@ -1056,6 +1065,7 @@ function LoopTrail({ loop }: { loop: ReviewLoop }) {
               Round {r.round}: {r.verdict ?? 'no verdict'}, {r.findings.length} finding
               {r.findings.length === 1 ? '' : 's'}
               {r.answers ? `, ${confirmed} confirmed by the session` : ''}
+              {r.cut ? `, ${r.cut} file${r.cut === 1 ? '' : 's'} not fully reviewed` : ''}
               {r.cost != null ? ` · ~$${r.cost.toFixed(2)}` : ''}
             </li>
           )

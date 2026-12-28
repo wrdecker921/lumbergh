@@ -239,7 +239,9 @@ CHECKED = "Answer to review x\nR1: wrong - line 4 covers it\nReview feedback: no
 
 
 def test_a_ship_with_findings_left_goes_back_to_confirm_or_reject_changing_nothing():
-    world = World(reviews=[("fix first", 0.1), ("ship", 0.1)], answers=[(FIXED, True), (CHECKED, False)])
+    world = World(
+        reviews=[("fix first", 0.1), ("ship", 0.1)], answers=[(FIXED, True), (CHECKED, False)]
+    )
     loop = _run(world)
     assert len(world.handed) == 2
     last = world.handed[1]
@@ -249,7 +251,9 @@ def test_a_ship_with_findings_left_goes_back_to_confirm_or_reject_changing_nothi
     assert loop.reason == (
         "reviewer says ship after 2 rounds; 1 finding left, handed back to confirm or reject"
     )
-    assert loop.rounds[-1]["answers"] == [{"id": "R1", "verdict": "wrong", "evidence": "line 4 covers it"}]
+    assert loop.rounds[-1]["answers"] == [
+        {"id": "R1", "verdict": "wrong", "evidence": "line 4 covers it"}
+    ]
 
 
 def test_a_ship_with_no_findings_ends_quietly():
@@ -266,3 +270,18 @@ def test_a_ship_whose_findings_get_no_answer_still_ends_and_says_so():
     assert loop.reason == (
         "reviewer says ship after 1 round; 1 finding left, handed back, no answer from the session in time"
     )
+
+
+def test_the_loop_says_when_its_last_review_did_not_see_every_file():
+    world = World(reviews=[("ship", 0.1)], clean_ship=True)
+    orig = world.start_review
+
+    def start(*a):
+        job = orig(*a)
+        job.cut_files = ["big.sql", "notes.md (cut short: the first 10 of 99 characters are shown)"]
+        return job
+
+    world.start_review = start
+    loop = _run(world)
+    assert loop.reason == "reviewer says ship after 1 round; 2 files not fully reviewed (too big)"
+    assert loop.rounds[0]["cut"] == 2

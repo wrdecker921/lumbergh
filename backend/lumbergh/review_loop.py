@@ -218,6 +218,9 @@ def drive(
         loop.reason = f"the loop failed: {e}"
     if loop.stop_requested and not loop.reason.startswith("reviewer says ship"):
         loop.reason = "stopped by you"
+    cut = loop.rounds[-1].get("cut", 0) if loop.rounds else 0
+    if cut:  # never let a verdict stand for files the reviewer did not see
+        loop.reason += f"; {cut} file{'s' if cut != 1 else ''} not fully reviewed (too big)"
     loop.state = "done"
     loop.finished_at = datetime.now(tz=UTC).isoformat()
     _save(loop)
@@ -270,6 +273,7 @@ def _review(loop, ports, scope, timeout) -> tuple[review.Job | None, str | None]
             "cost": job.cost_usd,
             "findings": job.findings,
             "head": job.head,
+            "cut": len(job.cut_files),
         }
     )
     _save(loop)

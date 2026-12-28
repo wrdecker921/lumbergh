@@ -244,6 +244,10 @@ describe('ReviewChangesButton for a big change', () => {
     const note = await screen.findByTestId('review-cut')
     expect(note.textContent).toContain('frontend/src/a.tsx, backend/tests/test_x.py')
     expect(note.textContent).toContain('e.g. frontend/ backend/')
+    expect(note.textContent).toContain('Not reviewed in full')
+    // Above the review, where the verdict is, not under it.
+    const panel = screen.getByTestId('review-panel')
+    expect(panel.firstElementChild?.getAttribute('data-testid')).toBe('review-cut')
   })
 
   it('does not point a pull request review at the paths box, which it has no use for', async () => {

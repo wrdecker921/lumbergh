@@ -39,8 +39,12 @@ from lumbergh.db_utils import get_session_data_db
 
 logger = logging.getLogger(__name__)
 
-# The diff handed to the reviewer is cut here, and the request says so.
-DIFF_MAX_CHARS = 80_000
+# The diff handed to the reviewer is cut here, and the request says so. (80k left a
+# 52-file change with 9 new files out; 200k is about 50k tokens, a few cents more.)
+DIFF_MAX_CHARS = 200_000
+# A file that does not fit is shown cut short when at least this much room is left,
+# rather than left out whole.
+CUT_SHORT_MIN = 2_000
 # More unreviewed branch commits than this and the first review covers only the last
 # FALLBACK_COMMITS (a long-lived branch such as a fork's local-changes branch).
 BRANCH_MAX_COMMITS = 30
@@ -390,9 +394,27 @@ def _fit_diff(diff: str) -> tuple[str, list[str], dict[str, list[str]]]:
             kept.append(block[:DIFF_MAX_CHARS])
             size += DIFF_MAX_CHARS
             cut.append(f"{path} (only its first {DIFF_MAX_CHARS} characters are shown)")
+        elif DIFF_MAX_CHARS - size >= CUT_SHORT_MIN:
+            # Room left: show the file's start, ended at a hunk or a line, and say so.
+            part = _cut_short(block, DIFF_MAX_CHARS - size)
+            kept.append(part)
+            size += len(part)
+            cut.append(
+                f"{path} (cut short: the first {len(part)} of {len(block)} characters are shown)"
+            )
         else:
             cut.append(path)
     return "".join(kept), cut, summaries
+
+
+def _cut_short(block: str, room: int) -> str:
+    """The start of a file's diff within ``room`` characters, ended at its last whole hunk
+    when one fits, else at its last whole line."""
+    head = block[:room]
+    end = head.rfind("\n@@")
+    if end <= 0 or end < room // 2:
+        end = head.rfind("\n")
+    return head[: end + 1] if end > 0 else head
 
 
 def _where(workdir: str, sha: str) -> str:
@@ -498,10 +520,11 @@ def _lead_parts(cut: list[str], paths: list[str]) -> list[str]:
     parts: list[str] = []
     if cut:
         parts += [
-            f"## NOT IN THIS REVIEW: {len(cut)} file(s) did not fit and are left out whole",
+            f"## NOT IN THIS REVIEW: {len(cut)} file(s) did not fit, left out whole or cut short",
             "\n".join(cut),
-            "Their changes are not shown below. Do not review them from guesses; list them "
-            "under Not checked. (Code and config go in first, then tests, docs, data.)",
+            "What is not shown below is not reviewed: do not review it from guesses; list it "
+            "under Not checked, and say in your verdict sentence how many files you could "
+            "not review in full. (Code and config go in first, then tests, docs, data.)",
         ]
     if paths:
         parts += ["## Scope", "Only these paths: " + ", ".join(paths)]
@@ -638,7 +661,7 @@ def build_bundle(
     parts += [f"## Diff (git diff {base[:12]})", "```diff\n" + diff + "\n```"]
     if truncated:
         parts.append(
-            f"NOTE: {len(cut)} file(s) were left out to stay under {DIFF_MAX_CHARS} "
+            f"NOTE: {len(cut)} file(s) were left out or cut short to stay under {DIFF_MAX_CHARS} "
             "characters (listed at the top). You may read one with "
             f"`git diff {base[:12]} -- <file>` if a finding depends on it; otherwise list "
             "them under Not checked."
@@ -851,7 +874,7 @@ def _save(workdir: str, name: str, job: Job, bundle: Bundle) -> Path:
         + f"- Reviewer: {reviewers()[job.reviewer]['label']}\n"
         f"- Range: {bundle.base[:12]}..{bundle.head[:12]} (plus uncommitted work)\n"
         f"- Files: {len(bundle.files)}"
-        f"{f'; NOT REVIEWED (too big, left out whole): {len(bundle.cut)} - ' + ', '.join(bundle.cut) if bundle.cut else ''}"
+        f"{f'; NOT REVIEWED IN FULL (too big): {len(bundle.cut)} - ' + ', '.join(bundle.cut) if bundle.cut else ''}"
         f"{'; only paths: ' + ', '.join(job.paths) if job.paths else ''}"
         f"{f'; lock files left out: {len(bundle.omitted)}' if bundle.omitted else ''}\n"
         f"- Took: {job.duration_s:.0f}s, cost {cost}\n\n"
