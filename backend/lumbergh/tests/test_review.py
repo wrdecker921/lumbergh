@@ -1387,3 +1387,29 @@ def test_review_busy_says_when_any_review_or_loop_is_in_flight(client, monkeypat
     assert client.get("/api/review/busy").json()["busy"] is True
     monkeypatch.setattr(review_loop, "_loops", {"pr": SimpleNamespace(state="running")})
     assert client.get("/api/review/busy").json()["loop"] is True
+
+
+def test_a_second_review_hears_the_first_ones_answers(repo, monkeypatch):
+    # Two single reviews of one change: the second re-raised a finding the session had
+    # shown wrong, because nothing carried over.
+    seen = []
+    monkeypatch.setattr(
+        review,
+        "run_reviewer",
+        lambda _r, _w, p: seen.append(p) or ("## Verdict\n**ship**", None, []),
+    )
+    one = review.Scope("last_n", n=1)
+    review.start("s", str(repo), None, None, "claude", one)
+    job = _wait("s")
+    job.state = "answered"
+    job.findings = [{"id": "R1", "severity": "should", "title": "the drop check misses a type"}]
+    job.answers = [{"id": "R1", "verdict": "wrong", "evidence": "0 of 42 types differ in dev"}]
+    review.start("s", str(repo), None, "look at the tests", "claude", one)
+    _wait("s")
+    assert "look at the tests" in seen[1]
+    assert "R1 (the drop check misses a type): session says wrong - 0 of 42 types differ" in seen[1]
+    assert "unless you have new evidence" in seen[1]
+    # A loop builds its own note, and a fresh review with no answered one before has none.
+    review.start("s", str(repo), None, None, "claude", one, earlier=False)
+    _wait("s")
+    assert "session says" not in seen[2]

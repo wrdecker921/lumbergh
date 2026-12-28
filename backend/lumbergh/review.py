@@ -933,6 +933,32 @@ def busy() -> bool:
     return _lock.locked()
 
 
+# Told to every review that hears earlier answers (a loop's later rounds, a second review).
+RERAISE = (
+    "Do not raise again a finding the session answered wrong with evidence unless you have "
+    "new evidence; if you raise it, say what is new."
+)
+EARLIER_MAX = 3000
+
+
+def earlier_answers(job: Job | None) -> str | None:
+    """The last review's findings and the session's answers, for the next review of the
+    same folder, so a finding shown wrong is not raised again without new evidence."""
+    if not job or job.state != "answered" or not job.answers or job.pr:
+        return None
+    titles = {f.get("id"): f.get("title", "") for f in job.findings}
+    lines = [
+        f"An earlier review of this folder ({(job.base or '')[:12]}..{(job.head or '')[:12]}) "
+        "and the session's answers to it. " + RERAISE
+    ]
+    lines += [
+        f"{a['id']} ({titles.get(a['id'], '')}): session says {a['verdict']} - {a['evidence']}"
+        for a in job.answers
+    ]
+    text = "\n".join(lines)
+    return text if len(text) <= EARLIER_MAX else text[: EARLIER_MAX - 1] + "…"
+
+
 def start(
     name: str,
     workdir: str,
@@ -949,17 +975,22 @@ def start(
     pr_url: str | None = None,
     pr_discussion: str | None = None,
     queued: bool = False,
+    earlier: bool = True,
 ) -> Job:
     """Begin a review in a background thread; raises ReviewError if it can't start.
     ``queued``: started by the PR queue (review_queue), which caps its own reviews, so it
     neither waits for the one-at-a-time rule of the Review buttons nor holds them up.
     ``folder`` marks a folder review (no session of its own); it is part of the job from
-    its first save, so a review interrupted by a restart still knows its folder."""
+    its first save, so a review interrupted by a restart still knows its folder.
+    ``earlier``: tell the reviewer the last answered review's findings and answers (a
+    loop passes False: it builds its own note of every round)."""
     if reviewer not in reviewers():
         raise ReviewError(f"unknown reviewer {reviewer!r}")
     job = get(name)
     if job and job.state == "running":
         raise ReviewError("a review of this session is already running")
+    if earlier and not pr:
+        note = "\n\n".join(x for x in (note, earlier_answers(job)) if x) or None
     if not queued and not _lock.acquire(blocking=False):
         raise ReviewError("another review is running; one at a time")
     try:

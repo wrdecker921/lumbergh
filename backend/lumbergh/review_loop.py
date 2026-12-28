@@ -171,7 +171,7 @@ def _recheck_note(loop: Loop) -> str:
     lines = [
         f"This is round {len(loop.rounds) + 1} of a review loop. The session was asked to "
         "fix only the findings it confirmed, with a commit each. Earlier findings and the "
-        "session's answers:"
+        "session's answers: " + review.RERAISE
     ]
     for r in loop.rounds:
         answers = {a["id"]: a for a in r.get("answers", [])}
@@ -386,6 +386,7 @@ class LivePorts:
                     scope,
                     folder=self._folder,
                     owner=self._owner,
+                    earlier=False,
                 )
             except review.ReviewError as e:
                 if "one at a time" not in str(e) or time.monotonic() > end:

@@ -160,6 +160,7 @@ def test_later_rounds_review_the_whole_change_and_recheck_earlier_findings():
     assert second["scope"].commit == "base0"
     assert "thing 1" in second["note"]
     assert "fixed, still open or worse" in second["note"]
+    assert "unless you have new evidence" in second["note"]
 
 
 def test_the_loop_hand_back_says_fix_confirmed_findings_and_never_push():
