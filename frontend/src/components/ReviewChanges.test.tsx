@@ -163,6 +163,29 @@ describe('ReviewChangesButton after the session answered', () => {
     expect(box.textContent).toContain('Feedback on the review: R2 missed a test')
     expect(screen.queryByTestId('review-send')).toBeNull()
   })
+
+  it('says which mode the hand-back was sent in', async () => {
+    stub({ ...READY, state: 'answered', answers: [], sent_mode: 'Mode: loop, round 1 of 2' })
+    render(<ReviewChangesButton sessionName="api" />)
+    fireEvent.click(await screen.findByText('Review answered'))
+    expect((await screen.findByTestId('review-sent-mode')).textContent).toContain(
+      'Mode: loop, round 1 of 2'
+    )
+  })
+})
+
+describe('ReviewChangesButton start dialog', () => {
+  it('says plainly whether it starts a loop or a single review', async () => {
+    stub(null)
+    render(<ReviewChangesButton sessionName="api" />)
+    fireEvent.click(await screen.findByText('Review changes'))
+    await screen.findByLabelText('Number of commits')
+    expect(screen.getByTestId('review-start-mode').textContent).toContain(
+      'Mode: single review, ask first'
+    )
+    fireEvent.click(screen.getByTestId('review-loop'))
+    expect(screen.getByTestId('review-start-mode').textContent).toContain('Mode: loop, 2 rounds')
+  })
 })
 
 describe('ReviewChangesButton committed only', () => {

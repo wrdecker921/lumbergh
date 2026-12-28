@@ -138,6 +138,7 @@ def _hand_back(key: str, session: str, prompt: str | None = None):
     if not send_text(tmux_ref(session), line):
         raise HTTPException(status_code=500, detail=f"could not type into {session}")
     idle_monitor.note_input(session)
+    job.sent_mode = review.mode_of(line)
     if key != session:
         job.sent_to = session
     review.mark(key, "sent", by_hand=prompt is None)

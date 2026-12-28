@@ -177,6 +177,8 @@ class Job:
     response_path: str | None = None
     # A folder review (no session of its own) names the session it was handed to.
     sent_to: str | None = None
+    # The mode line of the hand-back typed into the session (see mode_of), shown on the page.
+    sent_mode: str | None = None
     folder: str | None = None
     # A worktree review started from a session's row: that session reviews it, gets it
     # back, and shows it on its row.
@@ -1265,11 +1267,24 @@ def review_id(path: str) -> str:
     return Path(path).stem
 
 
+# The first words of every hand-back, so the session (and the page) can tell which kind of
+# hand-back it got: asked first, or a loop round that fixes. Kept out of the editable
+# templates so an override cannot drop it.
+MODE_SINGLE = "Mode: single review, ask first"
+MODE_PR = "Mode: pull request opinion, ask first"
+
+
+def mode_of(line: str) -> str | None:
+    """The mode a hand-back line starts with ("Mode: ..."), without its full stop."""
+    return line.split(". ", 1)[0] if line.startswith("Mode: ") else None
+
+
 def handback_prompt(path: str, pr: int | None = None, folder: str | None = None) -> str:
     """The one line typed into the session: where the review is and what to do with it.
     For someone else's pull request: an opinion, not fixes."""
     text = " ".join(template("pr_opinion.md" if pr else "handback.md").split())
-    return (
+    mode = MODE_PR if pr else MODE_SINGLE
+    return f"{mode}. " + (
         text.replace("{path}", path)
         .replace("{id}", review_id(path))
         .replace("{pr}", str(pr or ""))

@@ -579,7 +579,7 @@ def _second_opinion(item: Item) -> None:
     _make_desk(item.repo, Path(item.desk))
     name = _open_session(item)
     line = review.handback_prompt(job.path, pr=job.pr, folder=job.folder)
-    job.sent_to = name
+    job.sent_to, job.sent_mode = name, review.mode_of(line)
     review.mark(item.key or "", "sent", by_hand=False, queued=True)
     why = _deliver(item, name, line)
     if why:

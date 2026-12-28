@@ -259,6 +259,8 @@ def test_send_hands_back_one_line_only_when_idle(client, monkeypatch):
     assert typed == [review.handback_prompt(job.path)]
     assert "\n" not in typed[0]
     assert "NEEDS FROM BILLY" in typed[0]
+    assert typed[0].startswith("Mode: single review, ask first. ")
+    assert r.json()["job"]["sent_mode"] == "Mode: single review, ask first"
 
 
 def test_starting_with_nothing_to_review_is_a_409(client, repo):
@@ -277,7 +279,10 @@ def test_texts_are_files_the_user_can_override(tmp_path):
     custom = tmp_path / "config" / "review"
     custom.mkdir(parents=True)
     (custom / "handback.md").write_text("See {path} please.\n")
-    assert review.handback_prompt("/r.md") == "See /r.md please."
+    assert review.handback_prompt("/r.md") == "Mode: single review, ask first. See /r.md please."
+    assert review.handback_prompt("/r.md", pr=3).startswith(
+        "Mode: pull request opinion, ask first. "
+    )
 
 
 def test_reviewers_come_from_config_when_present(tmp_path):
@@ -987,7 +992,11 @@ def test_a_loop_hands_back_its_own_line_and_holds_manual_reviews_off(client, mon
             break
         time.sleep(0.01)
     assert typed
-    assert "Review loop, round 1 of at most 3" in typed[0]
+    assert typed[0].startswith("Mode: loop, round 1 of 3. ")
+    assert (
+        client.get("/api/sessions/s/review").json()["job"]["sent_mode"]
+        == "Mode: loop, round 1 of 3"
+    )
     assert "Never push" in typed[0]
     # While the loop waits for the answer, a manual review or send is refused.
     assert client.post("/api/sessions/s/review").status_code == 409

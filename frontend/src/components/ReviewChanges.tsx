@@ -26,6 +26,8 @@ export interface ReviewJob {
   /** Someone else's pull request: its number and GitHub link. */
   pr?: number | null
   pr_url?: string | null
+  /** The mode line the hand-back began with, e.g. "Mode: single review, ask first". */
+  sent_mode?: string | null
 }
 
 /** A review loop (backend lumbergh.review_loop): review, the session fixes what it
@@ -652,6 +654,11 @@ function NoteDialog({
           placeholder="Optional: anything the reviewer should focus on"
           className="w-full h-20 p-2 rounded bg-bg-sunken border border-border-default text-text-primary"
         />
+        <p className="text-xs text-text-secondary" data-testid="review-start-mode">
+          {loopOpts.props.on
+            ? `Mode: loop, ${loopOpts.props.rounds} rounds: the session fixes what it confirms, then a fresh review`
+            : 'Mode: single review, ask first: the session answers each finding and changes nothing yet'}
+        </p>
         <div className="flex justify-end gap-2">
           <button
             onClick={onCancel}
@@ -812,32 +819,46 @@ const VERDICT_STYLE: Record<string, string> = {
 /** What the reviewed session said about each finding, once it has answered. */
 function SessionAnswer({ job }: { job: ReviewJob }) {
   const answers = job.answers ?? []
+  const mode = job.sent_mode ? (
+    <p className="mt-3 text-xs text-text-secondary" data-testid="review-sent-mode">
+      Sent as: {job.sent_mode}
+    </p>
+  ) : null
   if (job.state === 'sent')
     return (
-      <p className="mt-3 text-xs text-text-tertiary">
-        Sent to Claude; its answer shows here when it finishes.
-      </p>
+      <>
+        {mode}
+        <p className="mt-3 text-xs text-text-tertiary">
+          Sent to Claude; its answer shows here when it finishes.
+        </p>
+      </>
     )
-  if (!answers.length) return null
+  if (!answers.length) return mode
   return (
-    <div className="mt-4 border-t border-border-default pt-3 text-xs" data-testid="review-answers">
-      <p className="font-semibold text-text-primary mb-1">The session's answer</p>
-      <ul className="space-y-1">
-        {answers.map((a) => (
-          <li key={a.id}>
-            <span className="font-mono">{a.id}</span>{' '}
-            <span className={VERDICT_STYLE[a.verdict] ?? ''}>{a.verdict}</span>
-            {a.evidence && <span className="text-text-tertiary"> - {a.evidence}</span>}
-          </li>
-        ))}
-      </ul>
-      {job.feedback && (
-        <p className="mt-2 text-text-secondary">Feedback on the review: {job.feedback}</p>
-      )}
-      {job.response_path && (
-        <p className="mt-1 text-text-muted break-all">Full answer: {job.response_path}</p>
-      )}
-    </div>
+    <>
+      {mode}
+      <div
+        className="mt-4 border-t border-border-default pt-3 text-xs"
+        data-testid="review-answers"
+      >
+        <p className="font-semibold text-text-primary mb-1">The session's answer</p>
+        <ul className="space-y-1">
+          {answers.map((a) => (
+            <li key={a.id}>
+              <span className="font-mono">{a.id}</span>{' '}
+              <span className={VERDICT_STYLE[a.verdict] ?? ''}>{a.verdict}</span>
+              {a.evidence && <span className="text-text-tertiary"> - {a.evidence}</span>}
+            </li>
+          ))}
+        </ul>
+        {job.feedback && (
+          <p className="mt-2 text-text-secondary">Feedback on the review: {job.feedback}</p>
+        )}
+        {job.response_path && (
+          <p className="mt-1 text-text-muted break-all">Full answer: {job.response_path}</p>
+        )}
+      </div>
+    </>
   )
 }
 

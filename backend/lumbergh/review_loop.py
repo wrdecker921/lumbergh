@@ -143,7 +143,7 @@ def check_limits(max_rounds: int, cost_limit: float) -> None:
 
 def handback_prompt(path: str, round_no: int, max_rounds: int, folder: str) -> str:
     text = " ".join(review.template("loop_handback.md").split())
-    return (
+    return f"Mode: loop, round {round_no} of {max_rounds}. " + (
         text.replace("{path}", path)
         .replace("{folder}", folder)
         .replace("{id}", review.review_id(path))

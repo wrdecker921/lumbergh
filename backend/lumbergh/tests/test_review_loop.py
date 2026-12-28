@@ -166,7 +166,7 @@ def test_the_loop_hand_back_says_fix_confirmed_findings_and_never_push():
     assert "/r/review-1.md" in prompt
     assert "Answer to review review-1" in prompt
     assert "Never push" in prompt
-    assert "round 1 of at most 3" in prompt
+    assert prompt.startswith("Mode: loop, round 1 of 3. ")
 
 
 def test_the_hand_back_names_the_folder_to_fix_in():
