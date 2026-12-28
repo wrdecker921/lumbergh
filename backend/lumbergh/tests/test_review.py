@@ -1413,3 +1413,12 @@ def test_a_second_review_hears_the_first_ones_answers(repo, monkeypatch):
     review.start("s", str(repo), None, None, "claude", one, earlier=False)
     _wait("s")
     assert "session says" not in seen[2]
+
+
+def test_the_reviewer_is_shown_how_to_read_installed_packages_without_more_permissions():
+    text = review.template("reviewer.md")
+    assert ".venv/lib/python*/site-packages/<package>/" in text
+    assert "there is no shell search" in text
+    # Nothing new is allowed: the same read-only tools as before.
+    assert review.READ_ONLY_TOOLS.startswith("Read,Grep,Glob,Bash(git diff:*)")
+    assert "find" not in review.READ_ONLY_TOOLS
