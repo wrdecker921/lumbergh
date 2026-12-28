@@ -39,6 +39,8 @@ export interface ReviewLoop {
   state: string // running | done | interrupted
   reason: string | null
   cost: number
+  /** What a running loop waits for now: "the review", "the session to be idle", ... */
+  waiting?: string | null
   rounds: {
     round: number
     verdict: string | null
@@ -152,8 +154,13 @@ function loopLook(loop: ReviewLoop) {
   return {
     running: true,
     ready: true,
-    label: `Loop: round ${Math.max(1, loop.rounds.length)} of ${loop.max_rounds}…`,
-    title: 'A review loop is running: open it to see the rounds or stop it',
+    label:
+      loop.waiting === 'the session to be idle'
+        ? `Loop: round ${Math.max(1, loop.rounds.length)} of ${loop.max_rounds}, waiting for idle…`
+        : `Loop: round ${Math.max(1, loop.rounds.length)} of ${loop.max_rounds}…`,
+    title: loop.waiting
+      ? `A review loop is running, waiting for ${loop.waiting}: open it to see the rounds or stop it`
+      : 'A review loop is running: open it to see the rounds or stop it',
   }
 }
 
@@ -1196,6 +1203,13 @@ function LoopPanel({
           Review loop on {targetLabel(target)}: round {Math.max(1, loop.rounds.length)} of{' '}
           {loop.max_rounds}
         </h2>
+        {loop.waiting && (
+          <p className="text-xs text-text-primary" data-testid="review-loop-waiting">
+            Now waiting for {loop.waiting}.
+            {loop.waiting === 'the session to be idle' &&
+              ' It takes the review only when idle, so a chat in it holds the loop (up to 10 minutes).'}
+          </p>
+        )}
         <div className="text-xs">
           <LoopTrail loop={loop} />
         </div>

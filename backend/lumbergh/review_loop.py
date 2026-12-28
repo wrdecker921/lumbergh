@@ -68,6 +68,10 @@ class Loop:
     started_at: str = field(default_factory=lambda: datetime.now(tz=UTC).isoformat())
     finished_at: str | None = None
     stop_requested: bool = False
+    # What a running loop waits for now, shown on the page and the session's row: "the
+    # review", "the session to be idle" (it takes the hand-back only then), "the
+    # session's answer"; None once it ends.
+    waiting: str | None = None
 
 
 class Ports(Protocol):
@@ -108,6 +112,7 @@ def get(key: str) -> Loop | None:
             return None
         if loop.state == "running":  # the server stopped mid-loop
             loop.state, loop.reason = "interrupted", "the server restarted during the loop"
+            loop.waiting = None
             loop.finished_at = loop.finished_at or datetime.now(tz=UTC).isoformat()
         _loops[key] = loop
     return loop
@@ -187,6 +192,11 @@ def _recheck_note(loop: Loop) -> str:
     return note if len(note) <= NOTE_MAX else note[: NOTE_MAX - 1] + "…"
 
 
+def _waiting(loop: Loop, what: str) -> None:
+    loop.waiting = what
+    _save(loop)
+
+
 def _wait(loop: Loop, ports: Ports, done, timeout: float) -> bool:
     """Poll until done() or the timeout; False on timeout or a stop request."""
     end = ports.now() + timeout
@@ -222,6 +232,7 @@ def drive(
     if cut:  # never let a verdict stand for files the reviewer did not see
         loop.reason += f"; {cut} file{'s' if cut != 1 else ''} not fully reviewed (too big)"
     loop.state = "done"
+    loop.waiting = None
     loop.finished_at = datetime.now(tz=UTC).isoformat()
     _save(loop)
     logger.info(
@@ -255,6 +266,7 @@ def _review(loop, ports, scope, timeout) -> tuple[review.Job | None, str | None]
         this_scope = review.Scope(
             kind="since", commit=loop.base, uncommitted=scope.uncommitted, paths=scope.paths
         )
+    _waiting(loop, "the review")
     ports.start_review(loop.key, loop.workdir, note, this_scope)
     if not _wait(loop, ports, lambda: ports.job(loop.key).state != "running", timeout):
         return None, _stopped_or(loop, "the review did not finish in time")
@@ -304,8 +316,10 @@ def _fix(loop, ports, job, idle_timeout, answer_timeout) -> str | None:
         except NotIdleError:
             return False
 
+    _waiting(loop, "the session to be idle")
     if not _wait(loop, ports, try_send, idle_timeout):
         return _stopped_or(loop, "the session never got idle to take the review")
+    _waiting(loop, "the session's answer")
     if not _wait(loop, ports, lambda: ports.job(loop.key).state == "answered", answer_timeout):
         return _stopped_or(loop, "no answer from the session in time")
     job = ports.job(loop.key)
@@ -337,8 +351,10 @@ def _ship_left(loop, ports, job, done, idle_timeout, answer_timeout) -> str:
         except NotIdleError:
             return False
 
+    _waiting(loop, "the session to be idle")
     if not _wait(loop, ports, try_send, idle_timeout):
         return f"{done}; {n} finding{'s' if n != 1 else ''} left, not handed back: the session never got idle"
+    _waiting(loop, "the session's answer")
     if not _wait(loop, ports, lambda: ports.job(loop.key).state == "answered", answer_timeout):
         return f"{left}, no answer from the session in time"
     entry["answers"] = ports.job(loop.key).answers

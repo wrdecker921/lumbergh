@@ -131,6 +131,15 @@ describe('A running review loop', () => {
     )
   })
 
+  it('says on the row and in the panel when it waits for the session to be idle', async () => {
+    stub({ ...READY, state: 'ready' }, { ...RUNNING_LOOP, waiting: 'the session to be idle' })
+    render(<ReviewChangesButton sessionName="api" />)
+    fireEvent.click(await screen.findByText('Loop: round 1 of 3, waiting for idle…'))
+    const note = await screen.findByTestId('review-loop-waiting')
+    expect(note.textContent).toContain('Now waiting for the session to be idle.')
+    expect(note.textContent).toContain('a chat in it holds the loop')
+  })
+
   it('says why a finished loop ended, above the last review', async () => {
     stub(READY, {
       ...RUNNING_LOOP,

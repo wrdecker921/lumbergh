@@ -286,3 +286,20 @@ def test_the_loop_says_when_its_last_review_did_not_see_every_file():
     loop = _run(world)
     assert loop.reason == "reviewer says ship after 1 round; 2 files not fully reviewed (too big)"
     assert loop.rounds[0]["cut"] == 2
+
+
+def test_the_loop_says_what_it_is_waiting_for():
+    # A hand-back blocked by a busy session showed no sign of it.
+    world = World(reviews=[("fix first", 0.1), ("ship", 0.1)], answers=[(FIXED, True)], busy_for=2)
+    seen = []
+    orig = world.hand_back
+
+    def hand_back(key, session, prompt):
+        seen.append(review_loop.get(key).waiting)
+        return orig(key, session, prompt)
+
+    world.hand_back = hand_back
+    world.on_round = lambda _n: seen.append("review")
+    loop = _run(world)
+    assert seen[:3] == ["review", "the session to be idle", "the session to be idle"]
+    assert loop.waiting is None  # a finished loop waits for nothing
