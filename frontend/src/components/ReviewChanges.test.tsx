@@ -175,6 +175,42 @@ describe('ReviewChangesButton after the session answered', () => {
 })
 
 describe('ReviewChangesButton start dialog', () => {
+  it('starts from where the branch left main and says how much that covers', async () => {
+    const calls = stub(null)
+    const real = globalThis.fetch
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const r = await real(url, init)
+        const d = await r.json()
+        if (String(url).includes('/preview?'))
+          return { ok: true, json: async () => ({ base: 'm1', commits: 9, files: 52 }) }
+        return {
+          ok: true,
+          json: async () => ({
+            ...d,
+            mainBase: { sha: 'm1', short: 'm1', branch: 'main', commits: 9 },
+          }),
+        }
+      })
+    )
+    render(<ReviewChangesButton sessionName="api" />)
+    fireEvent.click(await screen.findByText('Review changes'))
+    expect((await screen.findByTestId('review-counts')).textContent).toBe(
+      'This review covers 9 commits and 52 files.'
+    )
+    const main = screen.getByLabelText(/since this branch left main \(m1\): 9 commits/)
+    expect((main as HTMLInputElement).checked).toBe(true)
+    const preview = calls.find((c) => c.url.includes('/preview?'))
+    expect(preview?.url).toContain('scope=since&commit=m1')
+    fireEvent.click(screen.getByTestId('review-start'))
+    await waitFor(() =>
+      expect(calls.filter((c) => c.method === 'POST').map((c) => c.body)).toEqual([
+        { note: null, run_checks: true, uncommitted: true, scope: 'since', commit: 'm1' },
+      ])
+    )
+  })
+
   it("says a repo's own gate is not run", async () => {
     stub(null)
     const real = globalThis.fetch

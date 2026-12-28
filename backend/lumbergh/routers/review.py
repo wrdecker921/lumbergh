@@ -3,9 +3,9 @@ lumbergh.review). Every endpoint is a sync def: they run git and tmux."""
 
 import subprocess
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from lumbergh import (
@@ -44,9 +44,14 @@ def review_status(name: str):
     if mine and (job is None or mine[1].started_at > job.started_at):
         key, job = mine
         folder = job.folder
+    try:
+        main = review.main_base(workdir) if workdir else None
+    except review.ReviewError:
+        main = None
     return {
         "checks": checks,
         "gate": review_checks.stated_gate(workdir) if workdir else None,
+        "mainBase": main,
         "recentCommits": commits,
         "job": review.as_dict(job),
         "folder": folder,
@@ -234,6 +239,7 @@ def folder_status(path: str):
         "busy": review.busy(),
         "checks": [c.label for c in review_checks.detect(folder)],
         "gate": review_checks.stated_gate(folder),
+        "mainBase": review.main_base(folder),
         "recentCommits": review.recent_commits(folder),
         "lastReviewed": review.last_reviewed(key),
         "loop": review_loop.as_dict(review_loop.get(key)),
@@ -253,6 +259,29 @@ def _scope(body: StartBody) -> review.Scope:
         uncommitted=body.uncommitted,
         paths=paths,
     )
+
+
+def _preview(workdir: str, key: str, body: StartBody) -> dict:
+    try:
+        return review.scope_counts(workdir, key, _scope(body))
+    except review.ReviewError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+
+
+def _preview_body(
+    scope: str = "auto",
+    n: int | None = None,
+    commit: str | None = None,
+    uncommitted: bool = True,
+    paths: Annotated[list[str] | None, Query()] = None,
+) -> StartBody:
+    return StartBody(scope=scope, n=n, commit=commit, uncommitted=uncommitted, paths=paths or [])
+
+
+@router.get("/sessions/{name}/review/preview")
+def preview_review(name: str, body: Annotated[StartBody, Depends(_preview_body)]):
+    """How many commits and files a review with this scope covers, before it starts."""
+    return _preview(str(get_session_workdir(name)), name, body)
 
 
 class FolderStartBody(StartBody):
@@ -298,6 +327,12 @@ def send_folder_review(body: FolderSendBody):
 
 class FolderBody(BaseModel):
     path: str
+
+
+@router.get("/review/folder/preview")
+def preview_folder_review(path: str, body: Annotated[StartBody, Depends(_preview_body)]):
+    folder = _folder(path)
+    return _preview(folder, review.folder_key(folder), body)
 
 
 @router.post("/review/folder/dismiss")

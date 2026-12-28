@@ -415,6 +415,8 @@ interface ScopeInfo {
   checks: string[]
   /** The repo's own stated gate (e.g. pre-commit), which Lumbergh does not run. */
   gate: string | null
+  /** Where this branch left the main branch, when it has (backend review.main_base). */
+  mainBase: { sha: string; short: string; branch: string; commits: number } | null
   pr: PullRequest | null
 }
 
@@ -429,10 +431,20 @@ function useScopeInfo(target: Target) {
           lastReviewed: d.lastReviewed ?? null,
           checks: d.checks ?? [],
           gate: d.gate ?? null,
+          mainBase: d.mainBase ?? null,
           pr: d.pr ?? null,
         })
       )
-      .catch(() => setInfo({ commits: [], lastReviewed: null, checks: [], gate: null, pr: null }))
+      .catch(() =>
+        setInfo({
+          commits: [],
+          lastReviewed: null,
+          checks: [],
+          gate: null,
+          mainBase: null,
+          pr: null,
+        })
+      )
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [targetLabel(target)])
   return info
@@ -481,6 +493,11 @@ function ScopePicker({
             This PR's commits - PR #{info.pr.number}: {info.pr.title}
           </span>
         )}
+      {info.mainBase &&
+        radio(
+          'main',
+          `Everything since this branch left ${info.mainBase.branch} (${info.mainBase.short}): ${info.mainBase.commits} commit${info.mainBase.commits === 1 ? '' : 's'}`
+        )}
       {info.lastReviewed && radio('auto', 'Since the last review')}
       {!info.lastReviewed && branchWork && radio('auto', "The branch's own commits")}
       {radio(
@@ -527,7 +544,80 @@ function ScopePicker({
   )
 }
 
-type Choice = StartRequest['scope'] | 'selected' | 'pr'
+const splitPaths = (text: string) => (text.trim() ? text.trim().split(/[\s,]+/) : [])
+
+/** Which checks run first, or that the repo's own gate is not run. */
+function ChecksList({ info }: { info: ScopeInfo }) {
+  const found = info.checks.length
+    ? `Will run: ${info.checks.join(' · ')}`
+    : info.gate
+      ? ''
+      : 'No tests or checks found for this repo.'
+  return (
+    <p className="-mt-2 ml-6 text-xs text-text-tertiary" data-testid="review-checks-list">
+      {found}
+      {info.gate &&
+        ` This repo's gate is ${info.gate}: Lumbergh does not run it, and the reviewer is told no gate was run.`}
+    </p>
+  )
+}
+
+/** The mode the start button begins, in the same words as the hand-back's first line. */
+function StartMode({ loop, rounds }: { loop: boolean; rounds: number }) {
+  return (
+    <p className="text-xs text-text-secondary" data-testid="review-start-mode">
+      {loop
+        ? `Mode: loop, ${rounds} rounds: the session fixes what it confirms, then a fresh review`
+        : 'Mode: single review, ask first: the session answers each finding and changes nothing yet'}
+    </p>
+  )
+}
+
+/** How many commits and files the chosen scope covers, asked before the review starts. */
+function ScopeCounts({
+  target,
+  request,
+}: {
+  target: Target
+  request: { scope: string; n?: number; commit?: string; uncommitted: boolean; paths: string[] }
+}) {
+  const [text, setText] = useState<string | null>(null)
+  const query = new URLSearchParams()
+  query.set('scope', request.scope)
+  if (request.n != null) query.set('n', String(request.n))
+  if (request.commit) query.set('commit', request.commit)
+  query.set('uncommitted', String(request.uncommitted))
+  request.paths.forEach((p) => query.append('paths', p))
+  if (isFolder(target)) query.set('path', target.folder)
+  const url = isFolder(target)
+    ? `${getApiBase()}/review/folder/preview?${query}`
+    : `${base(target.session)}/preview?${query}`
+  useEffect(() => {
+    let live = true
+    fetch(url)
+      .then((r) => r.json())
+      .then((d) => {
+        if (!live) return
+        setText(
+          typeof d.commits === 'number'
+            ? `This review covers ${d.commits} commit${d.commits === 1 ? '' : 's'} and ${d.files} file${d.files === 1 ? '' : 's'}.`
+            : (d.detail ?? null)
+        )
+      })
+      .catch(() => live && setText(null))
+    return () => {
+      live = false
+    }
+  }, [url])
+  if (!text) return null
+  return (
+    <p className="text-xs text-text-primary" data-testid="review-counts">
+      {text}
+    </p>
+  )
+}
+
+type Choice = StartRequest['scope'] | 'selected' | 'pr' | 'main'
 
 function defaultScope(
   selected: ReviewTarget | undefined,
@@ -536,6 +626,7 @@ function defaultScope(
 ): Choice {
   if (selected) return 'selected'
   if (info?.pr) return 'pr' // the PR's own commits; its text is the review's goal
+  if (info?.mainBase) return 'main' // the whole branch: a stack, not just its newest commit
   const lastReviewed = info?.lastReviewed
   // "auto": since the last review, else the branch's own work (backend choose_base).
   return lastReviewed || worktree ? 'auto' : 'last_n'
@@ -546,9 +637,11 @@ function scopeRequest(
   n: number,
   commit: string,
   selected?: ReviewTarget,
-  pr?: PullRequest | null
+  pr?: PullRequest | null,
+  mainBase?: ScopeInfo['mainBase']
 ) {
   if (scope === 'selected') return { scope: 'since' as const, commit: selected?.rev }
+  if (scope === 'main') return { scope: 'since' as const, commit: mainBase?.sha }
   if (scope === 'pr') return { scope: 'since' as const, commit: pr?.base_sha }
   if (scope === 'last_n') return { scope, n }
   if (scope === 'since') return { scope, commit }
@@ -569,7 +662,8 @@ function NoteDialog({
   worktrees?: Worktree[]
 }) {
   const [where, setWhere] = useState('')
-  const info = useScopeInfo(where ? { folder: where } : target)
+  const reviewed: Target = where ? { folder: where } : target
+  const info = useScopeInfo(reviewed)
   const [note, setNote] = useState('')
   const [picked, setScope] = useState<Choice | null>(null)
   const [n, setN] = useState(5)
@@ -585,8 +679,8 @@ function NoteDialog({
       note: note.trim() || null,
       run_checks: runChecks,
       uncommitted: includeWip,
-      ...(onlyPaths.trim() ? { paths: onlyPaths.trim().split(/[\s,]+/) } : {}),
-      ...scopeRequest(scope, n, commit, selected, info?.pr),
+      ...(onlyPaths.trim() ? { paths: splitPaths(onlyPaths) } : {}),
+      ...scopeRequest(scope, n, commit, selected, info?.pr, info?.mainBase),
       ...loopOpts.request,
       ...(where ? { where } : {}),
     })
@@ -619,6 +713,16 @@ function NoteDialog({
         ) : (
           <p className="text-xs text-text-tertiary">Loading commits…</p>
         )}
+        {info && (
+          <ScopeCounts
+            target={reviewed}
+            request={{
+              ...scopeRequest(scope, n, commit, selected, info.pr, info.mainBase),
+              uncommitted: includeWip,
+              paths: splitPaths(onlyPaths),
+            }}
+          />
+        )}
         <label className="flex items-center gap-2 text-text-secondary">
           <input
             type="checkbox"
@@ -638,17 +742,7 @@ function NoteDialog({
           Run the project's tests and linters first, for the review started below (slower; the
           reviewer gets the results)
         </label>
-        {runChecks && info && (
-          <p className="-mt-2 ml-6 text-xs text-text-tertiary" data-testid="review-checks-list">
-            {info.checks.length
-              ? `Will run: ${info.checks.join(' · ')}`
-              : info.gate
-                ? ''
-                : 'No tests or checks found for this repo.'}
-            {info.gate &&
-              ` This repo's gate is ${info.gate}: Lumbergh does not run it, and the reviewer is told no gate was run.`}
-          </p>
-        )}
+        {runChecks && info && <ChecksList info={info} />}
         <input
           value={onlyPaths}
           onChange={(e) => setOnlyPaths(e.target.value)}
@@ -663,11 +757,7 @@ function NoteDialog({
           placeholder="Optional: anything the reviewer should focus on"
           className="w-full h-20 p-2 rounded bg-bg-sunken border border-border-default text-text-primary"
         />
-        <p className="text-xs text-text-secondary" data-testid="review-start-mode">
-          {loopOpts.props.on
-            ? `Mode: loop, ${loopOpts.props.rounds} rounds: the session fixes what it confirms, then a fresh review`
-            : 'Mode: single review, ask first: the session answers each finding and changes nothing yet'}
-        </p>
+        <StartMode loop={loopOpts.props.on} rounds={loopOpts.props.rounds} />
         <div className="flex justify-end gap-2">
           <button
             onClick={onCancel}

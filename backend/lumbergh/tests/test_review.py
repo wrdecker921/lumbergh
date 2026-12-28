@@ -1422,3 +1422,32 @@ def test_the_reviewer_is_shown_how_to_read_installed_packages_without_more_permi
     # Nothing new is allowed: the same read-only tools as before.
     assert review.READ_ONLY_TOOLS.startswith("Read,Grep,Glob,Bash(git diff:*)")
     assert "find" not in review.READ_ONLY_TOOLS
+
+
+def test_the_dialog_gets_the_branchs_merge_base_with_main(client, repo):
+    _commit(repo, "b.py", "y = 1\n", "add y")
+    info = client.get("/api/sessions/s/review").json()
+    base = subprocess.run(
+        ["git", "-C", str(repo), "merge-base", "main", "HEAD"], capture_output=True, text=True
+    ).stdout.strip()
+    assert info["mainBase"] == {"sha": base, "short": base[:7], "branch": "main", "commits": 2}
+
+
+def test_a_preview_counts_the_commits_and_files_a_scope_covers(client, repo):
+    _commit(repo, "b.py", "y = 1\n", "add y")
+    r = client.get("/api/sessions/s/review/preview", params={"scope": "last_n", "n": 1})
+    assert r.status_code == 200, r.text
+    assert r.json()["commits"] == 1
+    assert r.json()["files"] == 1
+    whole = client.get(
+        "/api/sessions/s/review/preview", params={"scope": "since", "commit": "main"}
+    )
+    assert whole.json()["commits"] == 2
+    assert whole.json()["files"] == 2
+    bad = client.get("/api/sessions/s/review/preview", params={"scope": "since", "commit": "nope"})
+    assert bad.status_code == 409
+
+
+def test_on_main_itself_there_is_no_merge_base_to_offer(client, repo):
+    _git(repo, "checkout", "-q", "main")
+    assert client.get("/api/sessions/s/review").json()["mainBase"] is None

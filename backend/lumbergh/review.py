@@ -298,6 +298,36 @@ def choose_base(workdir: str, name: str, scope: Scope | None = None) -> str:
     return _last_n_base(workdir, FALLBACK_COMMITS)
 
 
+MAIN_BASE_MAX = 500  # a branch further ahead than this is not offered "since main"
+
+
+def main_base(workdir: str) -> dict | None:
+    """Where this branch left the main branch (merge-base), for the dialog's default
+    scope: None on the main branch itself, with no main branch, or far ahead of it."""
+    default = _default_branch(workdir)
+    if not default:
+        return None
+    try:
+        sha = _git(workdir, "merge-base", default, "HEAD").strip()
+        ahead = int(_git(workdir, "rev-list", "--count", f"{sha}..HEAD").strip() or 0)
+    except (ReviewError, ValueError):
+        return None
+    if not sha or not 0 < ahead <= MAIN_BASE_MAX:
+        return None
+    return {"sha": sha, "short": sha[:7], "branch": default, "commits": ahead}
+
+
+def scope_counts(workdir: str, name: str, scope: Scope) -> dict:
+    """How many commits and files a review with this scope would cover, before it starts
+    (lock files left out, as in the review)."""
+    base = choose_base(workdir, name, scope)
+    commits = int(_git(workdir, "rev-list", "--count", f"{base}..HEAD").strip() or 0)
+    files = set(_git(workdir, "diff", "--name-only", base, "HEAD", *_excludes(scope.paths)).split())
+    if scope.uncommitted:
+        files |= {f.split(" (")[0] for f in _uncommitted_files(workdir, base, scope.paths)}
+    return {"base": base, "commits": commits, "files": len(files)}
+
+
 def recent_commits(workdir: str, count: int = 20) -> list[dict]:
     """The last commits, for the dialog's "since commit" picker."""
     out = _git(workdir, "log", f"-{count}", "--format=%H%x09%h%x09%s")
