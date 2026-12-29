@@ -17,6 +17,12 @@
 #      (local/lb-ship-review writes it);
 #   3. nothing in flight (no session mid-turn, no review running): waits up to --wait-busy
 #      minutes, then stops;
+#   3a. early checks, with prod untouched, before the wait and again after it: the fork
+#      answers and the push would be a fast-forward; the stamp's name is free on the fork;
+#      the secret check is installed and is the repo's; a trial push of exactly what the
+#      door will push (git push --dry-run, which runs that check over exactly the commits
+#      that would land); the stamp can be signed; the target's lb-update and lb-ship-tag
+#      are executable;
 #   4. a rollback branch for the commit prod ran, under a name not taken yet;
 #   5. prod fast-forwarded, rebuilt and restarted (lb-update --no-pull), and the restarted
 #      Lumbergh must say it runs the new commit; if not, prod goes back to the old commit
@@ -144,22 +150,107 @@ busy() {  # prints why, or nothing; anything but a clear "idle" counts as busy
   grep -q '"idleState": *"working"' <<<"$s" && echo "a session is mid-turn"
   return 0
 }
-for ((i = 0; ; i++)); do
-  why=$(busy)
-  [ -z "$why" ] && break
-  [ "$i" -lt "$WAIT" ] || fail "not restarting: $why"
-  sleep "${LB_SHIP_BUSY_POLL:-60}"
-done
+# -- 3a. early checks: what could fail after the restart, tried before anything moves -----
+# A ship that stopped after the restart left prod running a commit the fork never got. So
+# everything the stamp and the push need is tried first, with prod untouched, before the
+# wait (a bad commit is refused at once) and again after it; each failure says in one line
+# what to fix. What cannot be tried early: the restart itself (step 5 puts prod back if it
+# fails), a network drop between here and the push, and the fork's own server-side checks
+# (pre-receive), which only a real push meets.
+early() {
+  # The fork answers, and the branch door's push would be a fast-forward of its tip.
+  local tip
+  tip=$(git ls-remote "$REMOTE" "refs/heads/$BRANCH") || { echo "the fork ($REMOTE) cannot be reached: check the network and the ssh key"; return 0; }
+  tip=${tip%%$'\t'*}
+  if [ "$DOOR" = branch ] && [ -n "$tip" ]; then
+    git cat-file -e "$tip^{commit}" 2>/dev/null || git fetch --quiet "$REMOTE" "$BRANCH" 2>/dev/null ||
+      { echo "could not fetch the fork's $BRANCH"; return 0; }
+    git merge-base --is-ancestor "$tip" "$target" ||
+      { echo "the fork's $BRANCH (${tip:0:12}) is not behind ${target:0:12}: bring the fork and prod together first"; return 0; }
+  fi
+  # The stamp's name: lb-ship-tag takes the next one free here, and it must be free on the
+  # fork too.
+  local day n name out
+  day=$(date -u +%Y-%m-%d)
+  n=1
+  while git rev-parse -q --verify "refs/tags/ship/$day-$n" >/dev/null; do n=$((n + 1)); done
+  name="ship/$day-$n"
+  out=$(git ls-remote --tags "$REMOTE" "refs/tags/$name") || { echo "could not ask the fork for its stamps"; return 0; }
+  [ -z "$out" ] || { echo "the stamp name $name is taken on the fork: git fetch $REMOTE 'refs/tags/ship/*:refs/tags/ship/*', then ship again"; return 0; }
+  # The secret check must be installed: git skips a hook that is missing, and the fork is public.
+  local hook
+  hook=$(git rev-parse --git-path hooks/pre-push)
+  hook=$(cd "$(dirname "$hook")" 2>/dev/null && pwd)/$(basename "$hook")
+  local fix="git -C '$PWD' show ${target:0:12}:.githooks/pre-push > '$hook' && chmod 755 '$hook'"
+  if git cat-file -e "$target:.githooks/pre-push" 2>/dev/null; then
+    [ -x "$hook" ] || { echo "the secret check is not installed: $fix"; return 0; }
+    git show "$target:.githooks/pre-push" | cmp -s - "$hook" ||
+      { echo "the installed secret check is not the one this ship brings: $fix"; return 0; }
+  else
+    [ -x "$hook" ] || { echo "the secret check is not installed: install -m755 .githooks/pre-push '$hook'"; return 0; }
+  fi
+  # Exactly what each door will push, without sending: reachability, rights, the
+  # fast-forward, and the pre-push hook (the secret check) over the commits that would land.
+  if [ "$DOOR" = branch ]; then
+    out=$(git push --dry-run --atomic "$REMOTE" "$target:refs/heads/$BRANCH" "$target:refs/tags/$name" 2>&1)
+  else
+    out=$(git push --dry-run "$REMOTE" "$target:refs/tags/$name" 2>&1)
+  fi || {
+    printf '%s\n' "$out" >&2  # the hook's own report: which file, line and rule
+    echo "a trial push was refused (the secret check, rights or the fork; its output is above)"
+    return 0
+  }
+  # The stamp can be made: a committer to sign as, and the ship key signing a throwaway
+  # file with the program git would use, never waiting at a prompt.
+  git var GIT_COMMITTER_IDENT >/dev/null 2>&1 || { echo "git has no committer name and email to sign the stamp with"; return 0; }
+  local prog scratch
+  prog=$(git config --type=path gpg.ssh.program || echo ssh-keygen)
+  scratch=$(mktemp -d) || { echo "no room for a trial signature"; return 0; }
+  echo "lb-ship trial $target" > "$scratch/trial"
+  if ! out=$(SSH_ASKPASS_REQUIRE=never setsid -w "$prog" -q -Y sign -f "$KEY" -n lb-ship-trial "$scratch/trial" </dev/null 2>&1); then
+    rm -rf -- "$scratch"
+    echo "the ship key cannot sign with $prog (a passphrase, a damaged key or no program): $(tail -n 1 <<<"$out")"
+    return 0
+  fi
+  rm -rf -- "$scratch"
+  # The scripts steps 5 and 6 run come from the target, after the fast-forward.
+  local f mode
+  for f in local/lb-update local/lb-ship-tag; do
+    mode=$(git ls-tree "$target" -- "$f" | cut -d' ' -f1)
+    [ "$mode" = 100755 ] || { echo "$f is missing or not executable in ${target:0:12}"; return 0; }
+  done
+}
+run_early() {
+  local why
+  why=$(early) || fail "nothing moved: the early checks did not finish"
+  [ -z "$why" ] || fail "nothing moved: $why"
+}
+run_early
+step "early checks: the fork, the stamp name, the secret check and a trial push, the key, the scripts"
 
-# The wait can be long: what was checked in step 1 must still hold before anything moves.
-[ "$(git branch --show-current)" = "$BRANCH" ] || fail "prod is no longer on $BRANCH"
-dirty=$(git status --porcelain --untracked-files=no) || fail "git status failed in prod"
-[ -z "$dirty" ] || fail "prod has uncommitted changes now"
-[ "$(git rev-parse HEAD)" = "$before" ] || fail "prod moved while waiting"
-if [ "$DOOR" = fork ]; then
-  now=$(git ls-remote "$REMOTE" "refs/heads/$BRANCH" | cut -f1)
-  [ "$now" = "$target" ] || fail "the fork's tip moved while waiting (now ${now:0:12})"
-fi
+# Wait for quiet, check again, and if something started during the checks, go back to
+# waiting while the --wait-busy minutes last.
+i=0
+while :; do
+  while why=$(busy); [ -n "$why" ]; do
+    [ "$i" -lt "$WAIT" ] || fail "not restarting: $why"
+    i=$((i + 1))
+    sleep "${LB_SHIP_BUSY_POLL:-60}"
+  done
+  # The wait can be long: what was checked in step 1 must still hold before anything moves.
+  [ "$(git branch --show-current)" = "$BRANCH" ] || fail "prod is no longer on $BRANCH"
+  dirty=$(git status --porcelain --untracked-files=no) || fail "git status failed in prod"
+  [ -z "$dirty" ] || fail "prod has uncommitted changes now"
+  [ "$(git rev-parse HEAD)" = "$before" ] || fail "prod moved while waiting"
+  if [ "$DOOR" = fork ]; then
+    now=$(git ls-remote "$REMOTE" "refs/heads/$BRANCH" | cut -f1)
+    [ "$now" = "$target" ] || fail "the fork's tip moved while waiting (now ${now:0:12})"
+  fi
+  # Once more after the wait: the fork, the stamps or the key may have changed meanwhile.
+  run_early
+  why=$(busy)  # and nothing may have started during the checks
+  [ -n "$why" ] || break
+done
 
 # -- 4. rollback branch ------------------------------------------------------------------------
 rb="rollback/prod-before-${target:0:7}-$(date +%Y-%m-%d)"

@@ -53,6 +53,9 @@ def m(tmp_path):
     _git(prod, "add", "-A")
     _git(prod, "commit", "-q", "-m", "base")
     _git(prod, "remote", "add", "fork", str(hub))
+    # The secret check lb-ship needs installed: here a stand-in that passes.
+    (prod / ".git" / "hooks" / "pre-push").write_text("#!/bin/sh\ncat >/dev/null\nexit 0\n")
+    (prod / ".git" / "hooks" / "pre-push").chmod(0o755)
     _git(prod, "push", "-q", "fork", "my-local-changes")
     dev = tmp_path / "dev"  # a worktree of prod's repo, as on the desktop
     _git(prod, "worktree", "add", "-q", "-b", "dev", str(dev))
@@ -121,6 +124,7 @@ def _nothing_happened(m, before):
     assert _git(m.hub, "rev-parse", "my-local-changes") == before
     assert _git(m.hub, "tag", "-l") == ""
     assert not (m.tmp / "updates").exists()
+    assert not _git(m.prod, "branch", "--list", "rollback/*")
 
 
 def _log(m):
@@ -469,3 +473,183 @@ def test_check_pr_needs_a_real_ready_answer(m):
     )  # fmt: skip
     assert r.returncode == 1
     assert _git(m.prod, "rev-parse", "HEAD") == before
+
+
+# -- early checks: what could fail after the restart is tried before anything moves ----------
+
+
+def test_the_secret_check_runs_before_anything_moves(m):
+    c = _feature(m)
+    _receipt(m, c)
+    before = _git(m.prod, "rev-parse", "HEAD")
+    hook = m.prod / ".git" / "hooks" / "pre-push"
+    hook.write_text("#!/bin/sh\necho 'possible secret found' >&2\nexit 1\n")
+    hook.chmod(0o755)
+    r = _ship(m, "--branch", "feature")
+    assert r.returncode == 1
+    assert "nothing moved: a trial push was refused" in r.stderr
+    assert "possible secret found" in r.stderr  # the hook's own report is shown
+    _nothing_happened(m, before)
+    assert not _git(m.prod, "branch", "--list", "rollback/*")
+
+
+def test_a_fork_that_cannot_be_reached_stops_it_before_the_restart(m):
+    c = _feature(m)
+    _receipt(m, c)
+    before = _git(m.prod, "rev-parse", "HEAD")
+    _git(m.prod, "remote", "set-url", "fork", str(m.tmp / "gone.git"))
+    r = _ship(m, "--branch", "feature")
+    assert r.returncode == 1
+    assert "nothing moved: the fork (fork) cannot be reached" in r.stderr
+    assert _git(m.prod, "rev-parse", "HEAD") == before
+    assert not (m.tmp / "updates").exists()
+    assert _git(m.prod, "tag", "-l", "ship/*") == ""
+    assert not _git(m.prod, "branch", "--list", "rollback/*")
+
+
+def test_a_stamp_name_taken_on_the_fork_stops_it_before_the_restart(m):
+    c = _feature(m)
+    _receipt(m, c)
+    before = _git(m.prod, "rev-parse", "HEAD")
+    day = subprocess.run(["date", "-u", "+%Y-%m-%d"], capture_output=True, text=True).stdout.strip()
+    _git(m.hub, "tag", f"ship/{day}-1", before)  # on the fork only
+    r = _ship(m, "--branch", "feature")
+    assert r.returncode == 1
+    assert f"the stamp name ship/{day}-1 is taken on the fork" in r.stderr
+    assert _git(m.prod, "rev-parse", "HEAD") == before
+    assert not (m.tmp / "updates").exists()
+    assert _git(m.prod, "tag", "-l", "ship/*") == ""
+    assert not _git(m.prod, "branch", "--list", "rollback/*")
+
+
+def test_a_key_that_cannot_sign_stops_it_before_the_restart(m):
+    c = _feature(m)
+    _receipt(m, c)
+    before = _git(m.prod, "rev-parse", "HEAD")
+    key = m.conf / "ship-signing"
+    key.unlink()
+    subprocess.run(
+        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "a-passphrase", "-f", str(key)], check=True
+    )  # fmt: skip
+    r = _ship(m, "--branch", "feature")
+    assert r.returncode == 1
+    assert "nothing moved: the ship key cannot sign" in r.stderr
+    _nothing_happened(m, before)
+
+
+def test_a_fork_ahead_of_prod_stops_it_before_the_restart(m):
+    c = _feature(m)
+    _receipt(m, c)
+    before = _git(m.prod, "rev-parse", "HEAD")
+    other = m.tmp / "elsewhere"
+    _git(m.tmp, "clone", "-q", "-b", "my-local-changes", str(m.hub), str(other))
+    _commit(other, "other.txt", "x\n", "pushed from elsewhere")
+    _git(other, "push", "-q", "origin", "my-local-changes")
+    r = _ship(m, "--branch", "feature")
+    assert r.returncode == 1
+    assert "is not behind" in r.stderr
+    assert _git(m.prod, "rev-parse", "HEAD") == before
+    assert not (m.tmp / "updates").exists()
+    assert _git(m.prod, "tag", "-l", "ship/*") == ""
+    assert not _git(m.prod, "branch", "--list", "rollback/*")
+
+
+def test_a_merged_pr_gets_a_trial_push_of_its_stamp_before_the_restart(m):
+    other = m.tmp / "github"
+    _git(m.tmp, "clone", "-q", "-b", "my-local-changes", str(m.hub), str(other))
+    c = _commit(other, "app.txt", "merged\n", "Merge pull request #7")
+    _git(other, "push", "-q", "origin", "my-local-changes")
+    _receipt(m, c, repo=other)
+    before = _git(m.prod, "rev-parse", "HEAD")
+    hook = m.prod / ".git" / "hooks" / "pre-push"
+    hook.write_text("#!/bin/sh\necho 'the scanner is not the reviewed build' >&2\nexit 1\n")
+    r = _ship(m, "--fork-tip", "--expect", c)
+    assert r.returncode == 1
+    assert "nothing moved: a trial push was refused" in r.stderr
+    assert _git(m.prod, "rev-parse", "HEAD") == before
+    assert not (m.tmp / "updates").exists()
+    assert _git(m.prod, "tag", "-l", "ship/*") == ""
+    assert not _git(m.prod, "branch", "--list", "rollback/*")
+
+
+def test_a_secret_check_that_is_not_installed_stops_it(m):
+    c = _feature(m)
+    _receipt(m, c)
+    before = _git(m.prod, "rev-parse", "HEAD")
+    (m.prod / ".git" / "hooks" / "pre-push").unlink()
+    r = _ship(m, "--branch", "feature")
+    assert r.returncode == 1
+    assert "nothing moved: the secret check is not installed" in r.stderr
+    _nothing_happened(m, before)
+
+
+def test_a_secret_check_that_is_not_the_repos_stops_it(m):
+    _git(m.prod, "checkout", "-q", "-b", "feature")
+    (m.prod / ".githooks").mkdir()
+    (m.prod / ".githooks" / "pre-push").write_text("#!/bin/sh\nexit 0\n")
+    c = _commit(m.prod, ".githooks/pre-push", "#!/bin/sh\nexit 0\n", "feat: the repo's check")
+    _git(m.prod, "checkout", "-q", "my-local-changes")
+    _receipt(m, c)
+    before = _git(m.prod, "rev-parse", "HEAD")
+    r = _ship(m, "--branch", "feature")
+    assert r.returncode == 1
+    assert "the installed secret check is not the one this ship brings" in r.stderr
+    _nothing_happened(m, before)
+    # Following the line it gives installs the ship's own copy, and the ship goes through.
+    fix = r.stderr.split("brings: ", 1)[1].splitlines()[0]
+    subprocess.run(["sh", "-c", fix], check=True)
+    assert _ship(m, "--branch", "feature").returncode == 0
+
+
+def test_a_target_without_an_executable_stamp_script_stops_it(m):
+    _git(m.prod, "checkout", "-q", "-b", "feature")
+    (m.prod / "local" / "lb-ship-tag").chmod(0o644)
+    _git(m.prod, "commit", "-q", "-am", "feat: lose the bit")
+    c = _git(m.prod, "rev-parse", "HEAD")
+    _git(m.prod, "checkout", "-q", "my-local-changes")
+    _receipt(m, c)
+    before = _git(m.prod, "rev-parse", "HEAD")
+    r = _ship(m, "--branch", "feature")
+    assert r.returncode == 1
+    assert "local/lb-ship-tag is missing or not executable" in r.stderr
+    _nothing_happened(m, before)
+
+
+def test_git_without_a_committer_stops_it_before_the_restart(m):
+    c = _feature(m)
+    _receipt(m, c)
+    before = _git(m.prod, "rev-parse", "HEAD")
+    env = {k: v for k, v in m.env.items() if not k.startswith("GIT_COMMITTER")}
+    env.update({"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "EMAIL": ""})
+    _git(m.prod, "config", "--unset", "user.email")
+    _git(m.prod, "config", "--unset", "user.name")
+    _git(m.prod, "config", "user.useConfigOnly", "true")
+    r = subprocess.run(
+        [str(m.prod / "local" / "lb-ship"), "--branch", "feature"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert r.returncode == 1
+    assert "no committer name and email" in r.stderr
+    _nothing_happened(m, before)
+
+
+def test_something_that_breaks_during_the_wait_is_caught_after_it(m):
+    c = _feature(m)
+    _receipt(m, c)
+    before = _git(m.prod, "rev-parse", "HEAD")
+    (m.tmp / "busy").write_text("x")
+    m.env["LB_SHIP_BUSY_POLL"] = "1"
+    day = subprocess.run(["date", "-u", "+%Y-%m-%d"], capture_output=True, text=True).stdout.strip()
+    # While it waits, the stamp name it will need is taken on the fork, and the wait ends.
+    stamp = subprocess.Popen(
+        ["sh", "-c", f'sleep 2; git -C "{m.hub}" tag ship/{day}-1 {before}; rm "{m.tmp}/busy"'],
+    )  # fmt: skip
+    r = _ship(m, "--branch", "feature", "--wait-busy", "10")
+    stamp.wait()
+    assert r.returncode == 1
+    assert "is taken on the fork" in r.stderr
+    assert _git(m.prod, "rev-parse", "HEAD") == before
+    assert not (m.tmp / "updates").exists()
