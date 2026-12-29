@@ -511,7 +511,8 @@ def test_a_standing_finding_is_left_alone_next_round_and_an_unweighed_one_is_not
     )
     assert "R2 (should): a cache - session: unsure, maybe; the reviewer did not weigh" in note
     assert "judge it afresh" in note
-    assert loop.reason.endswith("; 2 disputed findings need you (1 blocker)")
+    # R2 was judged afresh by round 2, so only the one the reviewer stood by is left.
+    assert loop.reason.endswith("; 1 disputed finding needs you (1 blocker)")
 
 
 def test_stop_during_the_reply_ends_the_loop():
@@ -577,3 +578,27 @@ def test_a_long_newest_round_keeps_every_finding_and_outcome_when_cut():
         assert f"Round 1 R{i}" in note
     assert note.count("reviewer withdrew it") == 6
     assert "left out" not in note
+
+
+def test_an_unweighed_finding_a_later_round_judged_no_longer_needs_billy():
+    # Round 1's reply failed, so R1 was "judge it afresh"; round 2 judged it and said ship.
+    world = World(
+        reviews=[("fix first", 0.1), ("ship", 0.1)],
+        answers=[(FIXED.replace("confirmed - fixed in abc", "unsure - maybe"), True)],
+        replies=[(review_loop.review_reply.ReplyFailed("budget reached", 0.1), None)],
+        clean_ship=True,
+    )
+    loop = _run(world)
+    assert loop.rounds[0]["outcomes"]["R1"]["stood"] is False
+    assert "disputed" not in loop.reason
+
+
+def test_a_finding_the_reviewer_stood_by_still_needs_billy_after_later_rounds():
+    world = World(
+        reviews=[("fix first", 0.1), ("ship", 0.1)],
+        answers=[(FIXED.replace("confirmed - fixed in abc", "unsure - maybe"), True)],
+        replies=[("R1: stands - a.py:3 still fails", 0.05)],
+        clean_ship=True,
+    )
+    loop = _run(world)
+    assert loop.reason.endswith("; 1 disputed finding needs you")

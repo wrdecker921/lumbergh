@@ -405,12 +405,16 @@ def _fix(loop, ports, job, idle_timeout, answer_timeout) -> str | None:
 
 
 def _disputed(loop: Loop) -> dict[str, str | None]:
-    """The disputed findings of every round, once each (by what they say), with severity."""
+    """The disputed findings that still need Billy, once each (by what they say), with
+    severity: every one the reviewer stood by, and the unweighed ones of the last round
+    only (an earlier round's were judged afresh by the rounds after it)."""
     out: dict[str, str | None] = {}
-    for r in loop.rounds:
+    for n, r in enumerate(loop.rounds, 1):
         for f in r.get("findings", []):
             o = r.get("outcomes", {}).get(f["id"])
-            if o and o["state"] == "disputed":
+            if not o or o["state"] != "disputed":
+                continue
+            if o.get("stood", True) or n == len(loop.rounds):
                 out.setdefault(review.finding_label(f), f.get("severity"))
     return out
 
