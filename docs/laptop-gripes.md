@@ -213,8 +213,9 @@ local/lb-logs-send discard    # set aside a batch the desktop refused, and go on
 local/lb-logs-send restart worklog   # after rotating a log: send it from its start
 ```
 
-- **What goes:** the new lines of `~/.claude/worklog/worklog.jsonl` and `questions.jsonl`, and the
-  finished days of `~/.config/lumbergh/claude-telemetry/`. Nothing else is read: no transcripts.
+- **What goes:** the new lines of `~/.claude/worklog/worklog.jsonl` and `questions.jsonl`, the
+  finished days of `~/.config/lumbergh/claude-telemetry/`, and numbers built from Claude's own
+  session files (below). No session file itself is ever sent.
 - **Held back:** a worklog or question line that looks like a key, token or password, or that has
   an email address or a phone, card or account number, stays on the laptop until released or
   dropped. Words of your own (customer or project names) go one per line in
@@ -224,8 +225,18 @@ local/lb-logs-send restart worklog   # after rotating a log: send it from its st
   somewhere else is left alone: change nothing in its Claude settings; it simply carries no
   telemetry, and the send says so. What does go loses the email, account and organization ids
   first.
+- **Numbers from Claude's own session files:** before each send, `local/lb-session-numbers` reads
+  every recently changed file under `~/.claude/projects/` (Claude Code's own session files, which
+  hold prompts, replies and tool input) and writes only numbers and fixed names to
+  `~/.config/lumbergh/session-numbers/`: tokens, cost worked out from
+  `backend/lumbergh/model_prices.json` or marked unknown, tool names (every MCP tool as
+  "mcp_tool") and skill names. A skill name goes only if `hold-words.txt` exists and the name
+  passes it, together with the secret and customer-data check; otherwise it is "held_skill".
+  No prompt, reply, other tool input or output, path, repo or branch name is in them. Their
+  finished days go along, into a folder of their own, never mixed with real telemetry. It works
+  on the desktop too.
 - **On the desktop** it lands under `~/lb-logs/<laptop>/` (`worklog/`, `questions/`,
-  `claude-telemetry/`), kept apart from the desktop's own logs and out of `~/lb-inbox`, which the
+  `claude-telemetry/`, `session-numbers/`), kept apart from the desktop's own logs and out of `~/lb-inbox`, which the
   gripe-reading session can read. A send that did not get an answer
   is sent again as the same batch, and the desktop files it once.
 

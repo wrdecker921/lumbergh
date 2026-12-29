@@ -8,7 +8,7 @@ question log, run by hand on the laptop ("send what's new").
     python -m lumbergh.log_carry discard          # set aside a batch the desktop refused
     python -m lumbergh.log_carry restart KIND     # send a rotated worklog/questions anew
 
-It reads only three named places and nothing else (no transcripts, no /insights):
+It reads only these places (no /insights, and no session file is ever sent):
 
 - ``CONFIG_DIR/claude-telemetry/<YYYY-MM-DD>.jsonl``, finished days only (before today,
   both by UTC and by the local clock). Every record loses its identity fields (email,
@@ -19,6 +19,10 @@ It reads only three named places and nothing else (no transcripts, no /insights)
   card, account or social security number, or a word from the laptop's own
   ``CONFIG_DIR/log-carry/hold-words.txt``). A flagged line is held back with its reason; the
   rest still goes.
+- ``CONFIG_DIR/session-numbers/<YYYY-MM-DD>.jsonl``, the finished days built whole. To build
+  them, each send first runs session_numbers.py, which reads Claude Code's own session files
+  (``~/.claude/projects/``) and keeps numbers and fixed names only, skill names among them
+  (only with a hold-words list, and only if they pass it).
 
 A path that is a link, or not a plain file in its folder, is refused. Every line sent is one
 JSON object re-written in plain ASCII, under MAX_LINE. The batch goes as one tar through the
@@ -173,7 +177,13 @@ def load_state() -> dict:
         raise CarryError(f"{_state_file()} cannot be read ({e}); nothing was sent") from None
     if not isinstance(st, dict):
         raise CarryError(f"{_state_file()} is not what this wrote; nothing was sent")
-    for key, empty in (("offsets", {}), ("tails", {}), ("days", []), ("too_big", [])):
+    for key, empty in (
+        ("offsets", {}),
+        ("tails", {}),
+        ("days", []),
+        ("too_big", []),
+        ("derived_days", []),
+    ):
         st.setdefault(key, empty)
     return st
 
@@ -182,7 +192,7 @@ def _write(path: Path, data: bytes | str) -> None:
     """Whole, on disk, and readable by this user only (held lines hold what was flagged)."""
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     path.parent.chmod(0o700)
-    tmp = path.with_name(f".{path.name}.tmp")
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")  # two writers never share one
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "wb") as f:
         f.write(data if isinstance(data, bytes) else data.encode())
@@ -253,7 +263,8 @@ def flag(line: str, words: list[str]) -> str | None:
 
 def _plain(text: str) -> str:
     """For comparing hold words: one Unicode form, one case, single spaces."""
-    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+    text = unicodedata.normalize("NFKC", text).casefold()
+    return " ".join(re.sub(r"[-_./]+", " ", text).split())  # "acme-corp" is "acme corp"
 
 
 def _hold_words() -> list[str]:
@@ -263,7 +274,8 @@ def _hold_words() -> list[str]:
         return []
     except (OSError, UnicodeDecodeError) as e:  # never "no words" by accident
         raise CarryError(f"hold-words.txt cannot be read ({e}); nothing was sent") from None
-    return [w.strip() for w in lines if w.strip() and not w.startswith("#")]
+    words = [w.strip() for w in lines if w.strip() and not w.startswith("#")]
+    return [w for w in words if _plain(w)]  # a word of separators only would hold everything
 
 
 def _tail(data: bytes, offset: int) -> str:
@@ -389,6 +401,80 @@ def _free_text(
     return keep
 
 
+def _day_parts(
+    src: Path, st: dict, new: dict, size: int, parts: dict, counts: dict, notes: list
+) -> int:
+    """Telemetry days, then session-number days, into ``parts``; returns the new size."""
+    try:
+        days, size, day_notes = _telemetry_parts(src, st, new, size)
+    except CarryError as e:  # telemetry is held up; the worklog and questions still go
+        days, day_notes = {}, [str(e)]
+    try:
+        derived, size, derived_notes = _derived_parts(st, new, size)
+    except (CarryError, OSError) as e:  # held up alone; the logs and telemetry still go
+        derived, derived_notes = {}, [f"session numbers stay here ({e})"]
+    notes += day_notes + derived_notes
+    parts.update(days)
+    parts.update(derived)
+    if days:
+        counts["telemetry"] = len(days)
+    if derived:
+        counts["session_numbers"] = len(derived)
+    return size
+
+
+def _derived_parts(st: dict, new: dict, size: int) -> tuple[dict, int, list[str]]:
+    """Finished days of numbers derived from Claude's session files (session_numbers.py),
+    carried into a folder of their own, never mixed with real telemetry."""
+    from lumbergh import session_numbers
+
+    folder = session_numbers.out_dir()
+    parts: dict[str, bytes] = {}
+    notes: list[str] = []
+    if folder.is_symlink() or not folder.is_dir():
+        return parts, size, notes
+    local = datetime.now(UTC).astimezone()
+    today = min(datetime.now(UTC).date().isoformat(), local.date().isoformat())
+    words = _hold_words()
+    whole = session_numbers.built_through() or ""  # only days built whole go
+    for day in sorted(folder.iterdir()):
+        if not TELEMETRY_NAME.fullmatch(day.name) or day.name[:10] >= today:
+            continue
+        if day.name[:10] > whole:
+            continue
+        if day.name in st["derived_days"]:
+            continue
+        try:  # one bad day is held up alone, and is not marked as carried
+            body = _recheck_skills(_telemetry(_named(day, folder), notes), words)
+        except (CarryError, OSError) as e:
+            notes.append(f"session numbers for {day.name[:10]} stay here ({e})")
+            continue
+        if len(body) > MAX_BATCH - 64 * 1024:
+            notes.append(f"session numbers for {day.name[:10]} are over the size cap and stay here")
+            new["derived_days"].append(day.name)  # said once, not read again every send
+            continue
+        if size + len(body) > MAX_BATCH or len(parts) >= MAX_DAYS:
+            break
+        if body:
+            parts[f"session-numbers/{day.name}"] = body
+            size += len(body)
+        new["derived_days"].append(day.name)
+    return parts, size, notes
+
+
+def _recheck_skills(body: bytes, words: list[str]) -> bytes:
+    """Skill names checked again at send time, against today's hold words."""
+    from lumbergh import session_numbers
+
+    out = []
+    for line in body.decode().splitlines():
+        doc = json.loads(line)
+        if doc.get("kind") == "skill" and doc.get("skill") != "held_skill":
+            doc["skill"] = session_numbers._skill(doc.get("skill"), words)
+        out.append(json.dumps(doc, ensure_ascii=True, separators=(",", ":")))
+    return ("\n".join(out) + "\n").encode() if out else b""
+
+
 def _telemetry_parts(src: Path, st: dict, new: dict, size: int) -> tuple[dict, int, list[str]]:
     parts: dict[str, bytes] = {}
     notes: list[str] = []
@@ -440,16 +526,9 @@ def build() -> dict | None:
             parts[f"{kind}.jsonl"] = ("\n".join(keep) + "\n").encode()
             counts[kind] = len(keep)
             size += len(parts[f"{kind}.jsonl"])
-    try:
-        days, size, day_notes = _telemetry_parts(src["telemetry"], st, new, size)
-    except CarryError as e:  # telemetry is held up; the worklog and questions still go
-        days, day_notes = {}, [str(e)]
-    notes += day_notes
-    parts.update(days)
-    if days:
-        counts["telemetry"] = len(days)
+    size = _day_parts(src["telemetry"], st, new, size, parts, counts, notes)
     notes += ["more lines wait: send again"] * bool(new.pop("more", False))
-    unchanged = all(new[k] == st[k] for k in ("offsets", "days", "too_big"))
+    unchanged = all(new[k] == st[k] for k in ("offsets", "days", "too_big", "derived_days"))
     if not parts and unchanged and not new["release"]:
         problems = [n for n in notes if n != NO_TELEMETRY]
         if problems:
@@ -500,20 +579,39 @@ def _finish(note: dict) -> None:
     _pending_note().unlink(missing_ok=True)
 
 
+def _refresh_numbers() -> str:
+    """Rebuild the session-file numbers first, so the finished days go with this send. A
+    failure there is said, and holds up nothing else."""
+    from lumbergh import session_numbers
+
+    try:
+        said = session_numbers.run()
+    except Exception as e:  # whatever it is, the logs still go
+        return f"session numbers not rebuilt ({type(e).__name__})"
+    if said.startswith("session numbers: none"):
+        return said
+    return said.split("; ", 1)[1] if "; " in said else ""
+
+
 def send(cfg: dict | None = None) -> str:
     """Send what is new. Returns one line for the person at the laptop."""
     cfg = cfg if cfg is not None else gripe.config()
     if not cfg or cfg.get("mode") != "ssh":
         raise CarryError("no gripe door here: set up laptop gripes first (LOCAL-SETUP.md)")
     with _locked():
+        derived_note = _refresh_numbers()
         if _pending().exists():  # one the desktop never answered: the same batch, same id
             note = json.loads(_pending_note().read_text())
             data = _pending().read_bytes()
         else:
-            batch = build()
+            try:
+                batch = build()
+            except CarryError as e:  # say the numbers' note too, whatever stopped the send
+                raise CarryError(f"{e}; {derived_note}" if derived_note else str(e)) from None
             if not batch:
                 tele = sources()["telemetry"]
-                return "nothing new to send" + ("" if tele.is_dir() else f"; {NO_TELEMETRY}")
+                said = "nothing new to send" + ("" if tele.is_dir() else f"; {NO_TELEMETRY}")
+                return said + (f"; {derived_note}" if derived_note else "")
             note = {k: batch[k] for k in ("id", "state", "sent", "note")}
             data = batch["tar"]
             _write(_pending_note(), json.dumps(note))
@@ -524,12 +622,18 @@ def send(cfg: dict | None = None) -> str:
             return (
                 f"the desktop refused it ({said}); it is kept. lb-logs-send discard sets it "
                 "aside (in log-carry/refused/) and goes on"
-            )
+            ) + (f"; {derived_note}" if derived_note else "")
         if outcome != "stored":
-            return f"not sent (kept to send again): {said}"
+            return f"not sent (kept to send again): {said}" + (
+                f"; {derived_note}" if derived_note else ""
+            )
         _finish(note)
     kept = len(held())
-    extra = [note.get("note") or "", f"{kept} line(s) held back here (see: held)" if kept else ""]
+    extra = [
+        note.get("note") or "",
+        derived_note,
+        f"{kept} line(s) held back here (see: held)" if kept else "",
+    ]
     return f"sent {said}" + "".join(f"; {x}" for x in extra if x)
 
 

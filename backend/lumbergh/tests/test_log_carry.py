@@ -28,6 +28,11 @@ def laptop(tmp_path, monkeypatch):
     (cfg / "claude-telemetry").mkdir(parents=True)
     monkeypatch.setattr(log_carry, "CONFIG_DIR", cfg)
     monkeypatch.setattr(log_carry, "_home", lambda: home)
+    # The session-file numbers read only the made-up laptop's files and write in its config.
+    from lumbergh import session_numbers
+
+    monkeypatch.setattr(session_numbers, "source", lambda: home / ".claude" / "projects")
+    monkeypatch.setattr(session_numbers, "CONFIG_DIR", cfg)
     cmds = [[sys.executable, str(RECEIVER), "--inbox", str(inbox), "--from", SENDER]]
     monkeypatch.setattr(log_carry.gripe, "_commands", lambda _cfg: cmds)
     return {
@@ -554,9 +559,8 @@ def test_a_machine_with_no_telemetry_folder_still_sends_and_says_so(laptop):
     assert [d["n"] for d in _desk_lines(laptop, "worklog")] == [1]
     assert _desk_lines(laptop, "questions") == [{"q": "why"}]
     assert not (laptop["cfg"] / "claude-telemetry").exists()  # nothing made for it
-    assert (
-        log_carry.send(CFG)
-        == "nothing new to send; no Claude telemetry kept here (its settings are left as they are)"
+    assert log_carry.send(CFG).startswith(
+        "nothing new to send; no Claude telemetry kept here (its settings are left as they are)"
     )
 
 

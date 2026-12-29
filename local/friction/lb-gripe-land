@@ -261,7 +261,7 @@ GUARDS = {
     # Who may call Lumbergh or send a gripe, what uses the Linear key, whether this machine has
     # gripes, what may be counted.
     "auth.py", "agent_token.py", "caller.py", "linear.py", "workstation.py", "gripe.py",
-    "log_carry.py",  # what leaves the laptop, and what is held back
+    "log_carry.py", "session_numbers.py",  # what leaves the laptop, and what is held back
     "usage.py", "track.ts",
     # What Claude is told or allowed, written in code: the brief of a gripe's worker, the
     # reviewer's prompt and permissions, the line in ~/.claude/CLAUDE.md, other prompts.

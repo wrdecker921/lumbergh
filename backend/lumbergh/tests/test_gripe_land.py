@@ -1965,6 +1965,7 @@ def test_a_first_version_that_only_needs_his_ok_can_be_merged_too(world):
         "question_detector.py",
         "ship_review.py",
         "log_carry.py",
+        "session_numbers.py",
         "review_reply.py",
         "ship_watch.py",
         "routers/ship_watch.py",

@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# lb-session-numbers - numbers only (tokens, derived cost, tool and skill counts) from Claude
+# Code's own session files, written to ~/.config/lumbergh/session-numbers/ for this machine
+# (backend/lumbergh/session_numbers.py). lb-logs-send runs it first and carries the finished
+# days to the desktop. On the desktop it writes locally only, to compare with real telemetry.
+set -euo pipefail
+REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+cd "$REPO/backend"
+exec "$REPO/backend/.venv/bin/python" -m lumbergh.session_numbers "$@"

@@ -1,0 +1,12 @@
+{
+  "about": "US dollars per million tokens, for session_numbers.py's derived cost. A model missing any price is reported as cost unknown, never guessed; only models whose derived cost has been checked against real Claude telemetry are listed. Source: Anthropic's model price list as cached in Claude Code's API reference (2026-11-03); cache writes at the standard 1.25x (5-minute) and 2x (1-hour) of input. Opus 5.5: checked against telemetry, equal to the cent. To add a model: put all five prices here and check them against telemetry first.",
+  "models": {
+    "claude-opus-5-5": {
+      "input": 4.0,
+      "output": 20.0,
+      "cache_read": 0.2,
+      "cache_write_5m": 5.0,
+      "cache_write_1h": 8.0
+    }
+  }
+}

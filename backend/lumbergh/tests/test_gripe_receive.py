@@ -432,3 +432,28 @@ def test_a_telemetry_day_that_is_not_a_finished_day_is_refused(day, inbox):
     )
     assert r.returncode == 1
     assert b"not a finished day" in r.stderr
+
+
+def test_session_numbers_keep_only_their_own_fields_with_short_values(inbox):
+    line = json.dumps({"kind": "skill", "skill": "x" * 200, "prompt": "PROMPT", "at": 1}).encode()
+    r = _run(
+        _logs([("session-numbers/2026-12-25.jsonl", line + b"\n")]), inbox, "--from", "laptop-test"
+    )
+    assert r.returncode == 0, r.stderr
+    text = (
+        inbox.parent.parent / "lb-logs" / "laptop-test" / "session-numbers" / "2026-12-25.jsonl"
+    ).read_text()
+    assert json.loads(text) == {"kind": "skill", "at": 1}
+
+
+def test_session_numbers_are_filed_apart_from_telemetry(inbox):
+    data = _logs(
+        [("session-numbers/2026-12-26.jsonl", b'{"kind": "request", "input_tokens": 1}\n')]
+    )
+    r = _run(data, inbox, "--from", "laptop-test")
+    assert r.returncode == 0, r.stderr
+    root = inbox.parent.parent / "lb-logs" / "laptop-test"
+    assert (
+        root / "session-numbers" / "2026-12-26.jsonl"
+    ).read_text() == '{"kind":"request","input_tokens":1}\n'
+    assert not (root / "claude-telemetry").exists()
