@@ -412,7 +412,8 @@ def _summary(path: str, block: str) -> tuple[str, str] | None:
 
 def _fit_diff(diff: str) -> tuple[str, list[str], dict[str, list[str]]]:
     """Whole files' diffs, source before tests, up to DIFF_MAX_CHARS; returns the diff,
-    the files that did not fit (left out whole, never cut mid-file), and the files
+    the files that did not fit (left out whole, or cut short at a hunk or a line with a
+    mark where they stop, when enough room is left), and the files
     summarised in one line instead (deleted files; notebooks and data)."""
     blocks: list[tuple[str, str]] = []
     summaries: dict[str, list[str]] = {"deleted": [], "data": []}
