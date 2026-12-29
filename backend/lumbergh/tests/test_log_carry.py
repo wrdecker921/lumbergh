@@ -87,7 +87,7 @@ def test_all_three_go_and_telemetry_identity_never_crosses(laptop):
 def test_only_new_lines_go_and_nothing_new_sends_nothing(laptop):
     _worklog(laptop, {"n": 1})
     log_carry.send(CFG)
-    assert log_carry.send(CFG) == "nothing new to send"
+    assert log_carry.send(CFG).startswith("nothing new to send")
     _worklog(laptop, {"n": 2})
     log_carry.send(CFG)
     assert sorted(d["n"] for d in _desk_lines(laptop, "worklog")) == [1, 2]
@@ -105,7 +105,7 @@ def test_a_resend_after_a_lost_answer_never_duplicates(laptop):
     assert [d["n"] for d in _desk_lines(laptop, "worklog")] == [1]
     assert len(list((laptop["desk"] / "worklog").iterdir())) == 1
     assert len(_desk_lines(laptop, "claude-telemetry")) == 1
-    assert log_carry.send(CFG) == "nothing new to send"
+    assert log_carry.send(CFG).startswith("nothing new to send")
 
 
 def test_a_flagged_line_is_held_and_the_rest_goes(laptop):
@@ -300,7 +300,7 @@ def test_a_missing_file_keeps_its_place(laptop):
     path = laptop["home"] / ".claude" / "worklog" / "worklog.jsonl"
     keep = path.read_text()
     path.unlink()
-    assert log_carry.send(CFG) == "nothing new to send"
+    assert log_carry.send(CFG).startswith("nothing new to send")
     path.write_text(keep + json.dumps({"n": 2}) + "\n")
     log_carry.send(CFG)
     assert sorted(d["n"] for d in _desk_lines(laptop, "worklog")) == [1, 2]
@@ -313,7 +313,7 @@ def test_a_refused_batch_can_be_set_aside_and_sending_goes_on(laptop):
     assert "refused" in log_carry.send(CFG)  # kept, not lost
     assert log_carry.discard().startswith("set aside logs-")
     assert list((laptop["cfg"] / "log-carry" / "refused").glob("logs-*.tar"))
-    assert log_carry.send(CFG) == "nothing new to send"
+    assert log_carry.send(CFG).startswith("nothing new to send")
 
 
 def test_a_stored_answer_for_another_batch_does_not_count(laptop):
@@ -540,3 +540,27 @@ def test_a_day_the_desktop_already_had_is_named_in_the_result(laptop):
     st["days"] = []  # as if the laptop forgot it sent that day
     (laptop["cfg"] / "log-carry" / "state.json").write_text(json.dumps(st))
     assert f"desktop kept: {_day(2)} was filed before" in log_carry.send(CFG)
+
+
+def test_a_machine_with_no_telemetry_folder_still_sends_and_says_so(laptop):
+    # A machine whose Claude telemetry goes somewhere else has no folder here: it carries
+    # no telemetry, changes nothing about it, and still sends the worklog and questions.
+    (laptop["cfg"] / "claude-telemetry").rmdir()
+    _worklog(laptop, {"n": 1})
+    _worklog(laptop, {"q": "why"}, name="questions.jsonl")
+    out = log_carry.send(CFG)
+    assert out.startswith("sent logs-")
+    assert "no Claude telemetry kept here" in out
+    assert [d["n"] for d in _desk_lines(laptop, "worklog")] == [1]
+    assert _desk_lines(laptop, "questions") == [{"q": "why"}]
+    assert not (laptop["cfg"] / "claude-telemetry").exists()  # nothing made for it
+    assert (
+        log_carry.send(CFG)
+        == "nothing new to send; no Claude telemetry kept here (its settings are left as they are)"
+    )
+
+
+def test_missing_worklog_and_question_files_are_not_an_error(laptop):
+    _telemetry(laptop, _day(2), {"v": 1})
+    assert log_carry.send(CFG).startswith("sent logs-")
+    assert _desk_lines(laptop, "claude-telemetry") == [{"v": 1}]

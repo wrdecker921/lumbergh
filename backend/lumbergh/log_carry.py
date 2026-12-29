@@ -108,6 +108,9 @@ class CarryError(Exception):
     pass
 
 
+NO_TELEMETRY = "no Claude telemetry kept here (its settings are left as they are)"
+
+
 def _home() -> Path:
     return Path.home()
 
@@ -307,7 +310,7 @@ def _finished_days(folder: Path, st: dict) -> list[Path]:
     if folder.is_symlink():
         raise CarryError(f"refused: {folder.name} is not a plain folder; telemetry stays here")
     if not folder.is_dir():
-        return []
+        return []  # this machine's Claude telemetry is not kept here (or goes elsewhere)
     local = datetime.now(UTC).astimezone()  # the laptop's own clock may be a day behind UTC
     today = min(datetime.now(UTC).date().isoformat(), local.date().isoformat())
     done = set(st["days"]) | set(st["too_big"])
@@ -389,6 +392,8 @@ def _free_text(
 def _telemetry_parts(src: Path, st: dict, new: dict, size: int) -> tuple[dict, int, list[str]]:
     parts: dict[str, bytes] = {}
     notes: list[str] = []
+    if not src.is_dir() and not src.is_symlink():
+        notes.append(NO_TELEMETRY)
     for day in _finished_days(src, st):
         body = _telemetry(day, notes)
         if len(body) > MAX_BATCH - 64 * 1024:
@@ -446,8 +451,9 @@ def build() -> dict | None:
     notes += ["more lines wait: send again"] * bool(new.pop("more", False))
     unchanged = all(new[k] == st[k] for k in ("offsets", "days", "too_big"))
     if not parts and unchanged and not new["release"]:
-        if notes:
-            raise CarryError("; ".join(notes))
+        problems = [n for n in notes if n != NO_TELEMETRY]
+        if problems:
+            raise CarryError("; ".join(problems))
         return None
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
     bid = f"logs-{stamp}-{secrets.token_hex(4)}"
@@ -506,7 +512,8 @@ def send(cfg: dict | None = None) -> str:
         else:
             batch = build()
             if not batch:
-                return "nothing new to send"
+                tele = sources()["telemetry"]
+                return "nothing new to send" + ("" if tele.is_dir() else f"; {NO_TELEMETRY}")
             note = {k: batch[k] for k in ("id", "state", "sent", "note")}
             data = batch["tar"]
             _write(_pending_note(), json.dumps(note))

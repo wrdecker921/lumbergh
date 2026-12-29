@@ -219,8 +219,11 @@ local/lb-logs-send restart worklog   # after rotating a log: send it from its st
   an email address or a phone, card or account number, stays on the laptop until released or
   dropped. Words of your own (customer or project names) go one per line in
   `~/.config/lumbergh/log-carry/hold-words.txt`.
-- **Telemetry** loses the email, account and organization ids before it leaves (it has no content:
-  Claude Code's content switches are off).
+- **Telemetry** goes only where this Lumbergh keeps it: the folder above exists only when Claude's
+  telemetry is pointed at this machine's Lumbergh. A machine whose Claude telemetry already goes
+  somewhere else is left alone: change nothing in its Claude settings; it simply carries no
+  telemetry, and the send says so. What does go loses the email, account and organization ids
+  first.
 - **On the desktop** it lands under `~/lb-logs/<laptop>/` (`worklog/`, `questions/`,
   `claude-telemetry/`), kept apart from the desktop's own logs and out of `~/lb-inbox`, which the
   gripe-reading session can read. A send that did not get an answer
