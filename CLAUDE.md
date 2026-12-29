@@ -312,6 +312,13 @@ Must follow:
   GitHub waits for his word: the desktop's page says it is waiting, and "ship" in the chat
   finishes it (`lb-ship --fork-tip --expect <tip> --pr N --check-pr`). Only if the file
   `~/.config/lumbergh/ship-on-merge` exists does the desktop finish a merge by itself.
+- Billy is asked to ship only after a pre-ship pass on exactly the commits that would land:
+  the branch is on dev, `local/lb-ship-review <branch> --base <prod tip>` (the review lb-ship
+  requires) says SHIP, and the secret check finds nothing in those commits. A HOLD is fixed
+  and reviewed again, at most two rounds; if it still holds, ask Billy whether to go on,
+  saying what is left and what another round costs. lb-ship runs no review itself: it ships
+  on the SHIP receipt for the target's tree from prod's tip, so the pass carries over to his
+  word while neither has moved, and any change to the commits or to prod needs a new review.
 - The secret check (`.githooks/pre-push`) must run before every push; never skip it. It works
   only once copied into the clone's hooks (the file says how), so check that in a new clone.
 - The fork is public: no work or customer names, machine or tailnet names, emails or keys.
