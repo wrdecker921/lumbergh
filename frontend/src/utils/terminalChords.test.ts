@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import {
   ALT_CODE_GRACE_MS,
   isSessionCycleChord,
@@ -6,6 +6,7 @@ import {
   isPasteChord,
   isAltCodeGlyph,
   noteAltCodeKey,
+  onWindows,
 } from './terminalChords'
 
 const chord = (over: Partial<KeyboardEvent>) =>
@@ -150,9 +151,38 @@ describe('Alt-code glyphs after an Alt+Numpad session switch (Windows)', () => {
   // Each test starts far past the last one, so the module-level mark has expired.
   let t = 0
   const start = () => (t += 1_000_000)
-  const altNumpad = (d: string, now: number) =>
-    noteAltCodeKey(chord({ altKey: true, key: d, code: `Numpad${d}` }), now)
-  const altUp = (now: number) => noteAltCodeKey(chord({ type: 'keyup', key: 'Alt' }), now)
+  const altNumpad = (d: string, now: number, windows = true) =>
+    noteAltCodeKey(chord({ altKey: true, key: d, code: `Numpad${d}` }), now, windows)
+  const altUp = (now: number, windows = true) =>
+    noteAltCodeKey(chord({ type: 'keyup', key: 'Alt' }), now, windows)
+
+  it('never takes Enter or Ctrl+C for a glyph, even on Windows', () => {
+    const t0 = start()
+    altNumpad('0', t0)
+    altUp(t0 + 20)
+    expect(isAltCodeGlyph('\r', t0 + 40)).toBe(false)
+    expect(isAltCodeGlyph('\x03', t0 + 50)).toBe(false)
+    expect(isAltCodeGlyph('@', t0 + 60)).toBe(true) // the mark was not used up
+  })
+
+  it('knows Windows from the browser, and Mac and Linux are not it', () => {
+    const at = (platform: string, userAgent: string) => {
+      vi.stubGlobal('navigator', { platform, userAgent })
+      return onWindows()
+    }
+    expect(at('Win32', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)')).toBe(true)
+    expect(at('MacIntel', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)')).toBe(false)
+    expect(at('Linux x86_64', 'Mozilla/5.0 (X11; Linux x86_64)')).toBe(false)
+    vi.unstubAllGlobals()
+  })
+
+  it('never drops a key off Windows, which types no glyph (Linux, Mac)', () => {
+    const t0 = start()
+    altNumpad('6', t0, false)
+    altUp(t0 + 50, false)
+    // Enter right after the switch is the user's own key.
+    expect(isAltCodeGlyph('\r', t0 + 60)).toBe(false)
+  })
 
   it('drops the ☺ or "@" Windows types when Alt comes up after Alt+Numpad digits', () => {
     const t0 = start()
@@ -172,7 +202,7 @@ describe('Alt-code glyphs after an Alt+Numpad session switch (Windows)', () => {
 
   it('is not set by the top-row digits, which type no glyph', () => {
     const t0 = start()
-    noteAltCodeKey(chord({ altKey: true, key: '1', code: 'Digit1' }), t0)
+    noteAltCodeKey(chord({ altKey: true, key: '1', code: 'Digit1' }), t0, true)
     altUp(t0 + 50)
     expect(isAltCodeGlyph('x', t0 + 60)).toBe(false)
   })

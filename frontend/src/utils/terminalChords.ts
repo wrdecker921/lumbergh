@@ -29,6 +29,11 @@ const ALT_CODE_HELD_MAX_MS = 5000
 let altCodeUntil = 0
 let altCodeHeld = false
 
+/** The browser runs on Windows, the one system that types Alt-code glyphs. */
+export const onWindows = () =>
+  typeof navigator !== 'undefined' &&
+  (/win/i.test(navigator.platform) || /windows/i.test(navigator.userAgent))
+
 /** Windows types the CP437 glyph for Alt + number-pad digits when Alt comes up: Alt+1 is
  * ☺, Alt+6 ♠, Alt+6 4 "@". Alt+Numpad digits are also session switches, and the glyph
  * arrives as its own character after the keydowns were claimed, with altKey false, so it
@@ -36,7 +41,12 @@ let altCodeHeld = false
  * This marks the window in which that glyph is expected: from an Alt+Numpad digit until
  * ALT_CODE_GRACE_MS after Alt is released. Module-level, so it outlives the terminal
  * being remounted by the switch itself. Top-row digits never type a glyph and never mark. */
-export function noteAltCodeKey(event: KeyboardEvent, now = Date.now()): void {
+export function noteAltCodeKey(
+  event: KeyboardEvent,
+  now = Date.now(),
+  windows = onWindows()
+): void {
+  if (!windows) return // only Windows types the glyph; elsewhere the next key is the user's
   if (event.type === 'keydown' && event.altKey && /^Numpad[0-9]$/.test(event.code)) {
     altCodeHeld = true
     altCodeUntil = now + ALT_CODE_HELD_MAX_MS
@@ -51,6 +61,7 @@ export function noteAltCodeKey(event: KeyboardEvent, now = Date.now()): void {
  * the one glyph a hold produces is dropped. */
 export function isAltCodeGlyph(data: string, now = Date.now()): boolean {
   if (now >= altCodeUntil || Array.from(data).length !== 1) return false
+  if (data < ' ' || data === '\x7f') return false // Enter, Ctrl+C...: a key, never a glyph
   altCodeUntil = 0
   altCodeHeld = false
   return true
