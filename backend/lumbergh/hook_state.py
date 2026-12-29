@@ -29,6 +29,9 @@ _ASKING_NOTIFICATIONS = frozenset(
 _RESET_EVENTS = frozenset({"SessionStart", "SessionEnd"})
 
 _states: dict[str, tuple[SessionState, float]] = {}
+# When each session's last Stop arrived. Not the time in _states: an idle_prompt
+# notification sets that too, about a minute after the turn ended.
+_turn_ended: dict[str, float] = {}
 # Hook events arrive on the server's worker threads and the idle monitor forgets states
 # from the event loop: every change and save of _states happens under this lock.
 _lock = threading.RLock()
@@ -87,6 +90,7 @@ def _set(name: str, state: SessionState | None) -> None:
         before = _states.get(name)
         if state is None:
             _states.pop(name, None)
+            _turn_ended.pop(name, None)
         else:
             _states[name] = (state, time.time())
         # Write only when what a session reports changes, not on every tool call.
@@ -119,6 +123,9 @@ def record(name: str, event: str, notification_type: str | None = None) -> str:
     if state is None:
         return "ignored"
     _set(name, state)
+    if event == "Stop":
+        with _lock:
+            _turn_ended[name] = time.time()
     return f"set:{state.value}"
 
 
@@ -134,6 +141,11 @@ def current(name: str) -> SessionState | None:
     return entry[0] if entry else None
 
 
+def turn_ended_at(name: str) -> float | None:
+    """When the session last reported the end of a turn (Stop), if it has."""
+    return _turn_ended.get(name)
+
+
 def forget(name: str) -> None:
     _set(name, None)
 
@@ -143,4 +155,5 @@ def reset() -> None:
     global _path
     with _lock:
         _states.clear()
+        _turn_ended.clear()
     _path = None

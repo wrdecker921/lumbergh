@@ -886,8 +886,27 @@ class IdleMonitor:
             await session_attention.persist()
             if state == SessionState.IDLE and not self.observe_only:
                 await self._maybe_drive_babysit(session_name)
+        else:
+            await self._restart_idle_if_turn_ended(session_name)
 
         self._update_question_detection(session_name, state)
+
+    async def _restart_idle_if_turn_ended(self, session_name: str) -> None:
+        """Start a new idle episode when a turn ended in a session already idle.
+
+        A reply that calls no tools, to something other than a typed prompt, sends a
+        Stop and nothing before it, so the state goes idle -> idle. The idle age then
+        counts from that turn, and its reply gets its own question check.
+        """
+        if self._states.get(session_name) is not SessionState.IDLE:
+            return
+        ended = hook_state.turn_ended_at(session_name)
+        if ended is None or ended <= self._state_since.get(session_name, ended):
+            return
+        self._record_state_change(session_name, SessionState.IDLE)
+        self._needs_answer.pop(session_name, None)
+        self._question_checked.discard(session_name)
+        await self._persist_state(session_name, SessionState.IDLE)
 
     async def _maybe_drive_babysit(self, session_name: str) -> None:
         """Let a babysit loop cycle a session that just went idle.
