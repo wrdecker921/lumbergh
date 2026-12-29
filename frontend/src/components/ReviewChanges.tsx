@@ -527,7 +527,9 @@ function ScopePicker({
             min={1}
             max={50}
             value={n}
-            onChange={(e) => setN(Math.max(1, Math.min(50, Number(e.target.value) || 1)))}
+            onChange={(e) =>
+              setN(Math.max(1, Math.min(50, Math.round(Number(e.target.value)) || 1)))
+            }
             onFocus={() => setScope('last_n')}
             aria-label="Number of commits"
             className="w-14 px-1 py-0.5 rounded bg-bg-sunken border border-border-default"
@@ -622,7 +624,9 @@ function ScopeCounts({
           setText(
             typeof d.commits === 'number'
               ? `This review covers ${d.commits} commit${d.commits === 1 ? '' : 's'} and ${d.files} file${d.files === 1 ? '' : 's'}.`
-              : (d.detail ?? null)
+              : typeof d.detail === 'string'
+                ? d.detail
+                : null // a list-shaped 422 detail is not text
           )
         })
         .catch(() => live && setText(null))

@@ -175,6 +175,36 @@ describe('ReviewChangesButton after the session answered', () => {
 })
 
 describe('ReviewChangesButton start dialog', () => {
+  it('takes a whole number of commits and survives a preview it cannot read', async () => {
+    // "2.5" sent n=2.5; the 422's list-shaped detail was rendered as text and the page fell over.
+    const calls = stub(null)
+    const real = globalThis.fetch
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const r = await real(url, init)
+        if (String(url).includes('/preview?'))
+          return { ok: false, json: async () => ({ detail: [{ msg: 'not an integer' }] }) }
+        return r
+      })
+    )
+    render(<ReviewChangesButton sessionName="api" />)
+    fireEvent.click(await screen.findByText('Review changes'))
+    const box = await screen.findByLabelText('Number of commits')
+    fireEvent.change(box, { target: { value: '2.5' } })
+    await waitFor(() => expect(calls.some((c) => c.url.includes('/preview?'))).toBe(true), {
+      timeout: 2000,
+    })
+    await new Promise((r) => setTimeout(r, 50)) // the refused preview has been read
+    expect(screen.queryByTestId('review-counts')).toBeNull()
+    fireEvent.click(screen.getByTestId('review-start'))
+    await waitFor(() =>
+      expect(calls.filter((c) => c.method === 'POST').map((c) => c.body)).toEqual([
+        { note: null, run_checks: true, uncommitted: true, scope: 'last_n', n: 3 },
+      ])
+    )
+  })
+
   it('offers since-main on a long-lived branch but does not pick it', async () => {
     stub(null)
     const real = globalThis.fetch
