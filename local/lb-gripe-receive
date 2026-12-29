@@ -27,6 +27,16 @@ connections at once can neither dodge those caps nor hold many inputs in memory.
 
 Prints "stored <id>" and exits 0; "refused: <why>" and exits 1 for a gripe that will never
 be accepted; "busy: <why>" and exits 3.
+
+The same door takes a laptop's logs (QUA-313): a tar whose one folder is named
+logs-<id>, holding manifest.json and only worklog.jsonl, questions.jsonl and
+claude-telemetry/<YYYY-MM-DD>.jsonl. Only from a laptop (--from), at most MAX_LOGS_TAR, every
+line one JSON object under MAX_LOG_LINE; telemetry lines lose any identity field again here.
+They are filed, never read for meaning, under ~/lb-logs/<sender>/<kind>/ (beside the inbox, not
+in it: the session that reads gripes can read the inbox, and must not read these): the worklog
+and question lines as <id>.jsonl, a telemetry day as its own <date>.jsonl. A batch id that
+is already filed is a success that writes nothing (the sender retried), so a resend never
+duplicates. Nothing here runs or interprets what the lines say.
 """
 
 import fcntl
@@ -63,6 +73,18 @@ MAGIC = {
     "jpg": lambda b: b.startswith(b"\xff\xd8\xff"),
     "webp": lambda b: len(b) >= 12 and b[:4] == b"RIFF" and b[8:12] == b"WEBP",
 }
+
+
+MAX_LOGS_TAR = 20 * 1024 * 1024
+MAX_LOG_LINE = 64 * 1024
+MAX_LOG_BATCHES_PER_HOUR = 30
+MAX_LOGS_PER_SENDER = 2 * 1024 * 1024 * 1024  # all a laptop's logs on the desktop, together
+MAX_LOG_DAYS = 400  # telemetry days in one batch
+LOGS_ID = re.compile(r"logs-[0-9]{8}-[0-9]{6}-[0-9a-f]{8}")
+LOG_FILES = {"worklog.jsonl": "worklog", "questions.jsonl": "questions"}
+TELEMETRY = re.compile(r"claude-telemetry/([0-9]{4}-[0-9]{2}-[0-9]{2})\.jsonl")
+# Who a telemetry record is about: never kept here (the sender strips them too).
+IDENTITY = {"user.email", "user.account_uuid", "user.account_id", "organization.id", "user.id"}
 
 
 class Refused(Exception):
@@ -217,6 +239,172 @@ def store(inbox: Path, gid: str, files: dict[str, bytes], sender: str | None = N
     return final
 
 
+def is_logs(data: bytes) -> bool:
+    """A logs batch: its first entry is a logs-<id> folder (a gripe's is a bare id)."""
+    try:
+        first = tarfile.open(fileobj=io.BytesIO(data), mode="r:").next()
+    except (tarfile.TarError, EOFError):
+        return False
+    return bool(first) and LOGS_ID.fullmatch(first.name.split("/")[0]) is not None
+
+
+def _log_lines(name: str, body: bytes) -> bytes:
+    """The file's lines, each one JSON object; identity dropped from telemetry. Refused
+    whole on anything else, so a batch is filed whole or not at all."""
+    out = []
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Refused(f"{name} is not UTF-8") from None
+    for line in text.split("\n"):  # only a newline ends a line, as the sender writes them
+        if not line.strip():
+            continue
+        if len(line) > MAX_LOG_LINE:
+            raise Refused(f"a line of {name} is too long")
+        try:
+            doc = json.loads(line)
+        except (ValueError, RecursionError):
+            raise Refused(f"a line of {name} is not JSON") from None
+        if not isinstance(doc, dict):
+            raise Refused(f"a line of {name} is not a JSON object")
+        if name.startswith("claude-telemetry/"):
+            doc = {k: v for k, v in doc.items() if k not in IDENTITY}
+        try:
+            out.append(json.dumps(doc, ensure_ascii=True, separators=(",", ":")))
+        except (RecursionError, ValueError):
+            raise Refused(f"a line of {name} cannot be written back") from None
+    return ("\n".join(out) + "\n").encode() if out else b""
+
+
+def real_past_day(text: str) -> bool:
+    """A real calendar date before today (UTC): a finished day."""
+    try:
+        time.strptime(text, "%Y-%m-%d")
+    except ValueError:
+        return False
+    return "2020-01-01" <= text < time.strftime("%Y-%m-%d", time.gmtime())
+
+
+def check_logs(data: bytes) -> tuple[str, dict[str, bytes]]:
+    """The batch id and its files (relative names), or Refused. Nothing is written here."""
+    try:
+        members = tarfile.open(fileobj=io.BytesIO(data), mode="r:").getmembers()
+        tar = tarfile.open(fileobj=io.BytesIO(data), mode="r:")
+    except (tarfile.TarError, EOFError) as e:
+        raise Refused(f"not a tar: {e}") from None
+    bid, files, total = None, {}, 0
+    for m in members:
+        head, _, rest = m.name.rstrip("/").partition("/")
+        if not LOGS_ID.fullmatch(head) or (bid and head != bid):
+            raise Refused(f"unexpected entry {m.name!r}")
+        bid = head
+        if not rest or (m.isdir() and rest == "claude-telemetry"):
+            if not m.isdir():
+                raise Refused(f"unexpected entry {m.name!r}")
+            continue
+        if not m.isfile() or m.issparse() or rest in files or ".." in rest.split("/"):
+            raise Refused(f"unexpected entry {m.name!r}")
+        if rest != "manifest.json" and rest not in LOG_FILES and not TELEMETRY.fullmatch(rest):
+            raise Refused(f"unexpected file {rest!r}")
+        day = TELEMETRY.fullmatch(rest)
+        if day and not real_past_day(day.group(1)):
+            raise Refused(f"{rest} is not a finished day")
+        if day and sum(1 for n in files if n.startswith("claude-telemetry/")) >= MAX_LOG_DAYS:
+            raise Refused("too many telemetry days in one batch")
+        total += m.size  # what it says it holds, before a byte of it is read
+        if m.size > (MAX_JSON if rest == "manifest.json" else MAX_LOGS_TAR) or total > MAX_LOGS_TAR:
+            raise Refused(f"{rest} is too big")
+        files[rest] = tar.extractfile(m).read(m.size + 1)
+        if len(files[rest]) != m.size:
+            raise Refused(f"{rest} is not the size it says")
+    if not bid or "manifest.json" not in files:
+        raise Refused("no manifest.json")
+    try:
+        manifest = json.loads(files.pop("manifest.json"))
+    except (ValueError, RecursionError):
+        raise Refused("manifest.json is not JSON") from None
+    if not isinstance(manifest, dict) or manifest.get("version") != 1 or manifest.get("id") != bid:
+        raise Refused("manifest.json is not a version 1 logs batch with this id")
+    return bid, {name: _log_lines(name, body) for name, body in files.items()}
+
+
+def logs_root(inbox: Path) -> Path:
+    """Beside the inbox folder (~/lb-inbox -> ~/lb-logs), never inside it."""
+    return inbox.parent.parent / "lb-logs"
+
+
+def store_logs(inbox: Path, bid: str, files: dict[str, bytes], sender: str) -> None:
+    """File each part under logs/<sender>/<kind>/, whole files renamed into place; a batch
+    already filed writes nothing."""
+    root = logs_root(inbox) / sender
+    done = root / "batches"
+    if (done / bid).exists():
+        return
+    if shutil.disk_usage(inbox.parent).free < MIN_FREE:
+        raise Busy("the desktop is low on disk space")
+    for d in (root.parent, root, done):
+        d.mkdir(parents=True, exist_ok=True, mode=0o700)
+        d.chmod(0o700)
+    held = sum(f.stat().st_blocks * 512 for f in root.rglob("*") if f.is_file())
+    if held + sum(len(b) for b in files.values()) > MAX_LOGS_PER_SENDER:
+        raise Busy("this laptop's logs on the desktop are at their cap")
+    for part in root.iterdir():  # what a receiver killed mid-write left behind
+        for left in part.glob(".in-*") if part.is_dir() else []:
+            if left.stat().st_mtime < time.time() - 86400:
+                left.unlink(missing_ok=True)
+    hour_ago = time.time() - 3600
+    recent = sum(1 for d in done.iterdir() if d.stat().st_mtime > hour_ago)
+    if recent >= MAX_LOG_BATCHES_PER_HOUR:
+        raise Busy(f"{MAX_LOG_BATCHES_PER_HOUR} log batches came in within the hour")
+    for name, body in files.items():
+        if not body:
+            continue
+        day = TELEMETRY.fullmatch(name)
+        target = (
+            root / "claude-telemetry" / f"{day.group(1)}.jsonl"
+            if day
+            else root / LOG_FILES[name] / f"{bid}.jsonl"
+        )
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if day:
+            owner = target.with_name(f".{day.group(1)}.from")  # the batch that filed this day
+            if target.exists() and (not owner.exists() or owner.read_text() != bid):
+                print(f"kept: {day.group(1)} was filed before", file=sys.stderr)
+                continue  # a day already filed is kept: no later batch may write over it
+            owner.write_text(bid)
+        fd, tmp = tempfile.mkstemp(prefix=".in-", dir=target.parent)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(body)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, target)  # a resend of a half-filed batch replaces, never adds
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+    (done / bid).touch(mode=0o600)  # last: the batch counts as filed only once all of it is
+
+
+def receive_logs(data: bytes, inbox: Path, sender: str | None) -> int:
+    if not sender:
+        print("refused: logs come only from a laptop", file=sys.stderr)
+        return 1
+    if len(data) > MAX_LOGS_TAR:
+        print("refused: the logs batch is too big", file=sys.stderr)
+        return 1
+    try:
+        bid, files = check_logs(data)
+        store_logs(inbox, bid, files, sender)
+    except Refused as e:
+        print(f"refused: {e}", file=sys.stderr)
+        return 1
+    except Busy as e:
+        print(f"busy: {e}", file=sys.stderr)
+        return 3
+    print(f"stored {bid}")
+    return 0
+
+
 def main(argv: list[str]) -> int:
     inbox, sender = Path.home() / "lb-inbox" / "gripes", None
     given = dict(zip(argv[::2], argv[1::2]))
@@ -237,6 +425,8 @@ def main(argv: list[str]) -> int:
         print("busy: another gripe is being received", file=sys.stderr)
         return 3
     data = sys.stdin.buffer.read(MAX_TAR + 1)
+    if is_logs(data):
+        return receive_logs(data, inbox, sender)
     if len(data) > MAX_TAR:
         print("refused: the gripe is too big", file=sys.stderr)
         return 1

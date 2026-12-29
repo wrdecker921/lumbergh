@@ -285,3 +285,150 @@ def test_a_broken_character_does_not_travel_on(inbox):
     doc = json.dumps({**json.loads(_doc()), "note": "x\ud800y"}).encode()
     assert _run(_tar([(f"{GID}/gripe.json", doc)]), inbox, "--from", "laptop").returncode == 0
     assert json.loads((inbox / GID / "gripe.json").read_text())["note"] == "x?y"
+
+
+# -- a laptop's logs through the same door (QUA-313) ----------------------------------------
+
+BID = "logs-20261228-120000-0a1b2c3d"
+
+
+def _logs(parts, bid=BID, manifest=None):
+    doc = manifest if manifest is not None else {"version": 1, "id": bid}
+    return _tar(
+        [(f"{bid}/manifest.json", json.dumps(doc).encode())] + [(f"{bid}/{n}", b) for n, b in parts]
+    )
+
+
+def test_logs_are_filed_per_machine_and_kind(inbox):
+    data = _logs(
+        [
+            ("worklog.jsonl", b'{"n": 1}\n{"n": 2}\n'),
+            ("questions.jsonl", b'{"q": "why"}\n'),
+            ("claude-telemetry/2026-12-27.jsonl", b'{"value": 1, "user.email": "a@b.c"}\n'),
+        ]
+    )
+    r = _run(data, inbox, "--from", "laptop-test")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.decode().strip() == f"stored {BID}"
+    root = inbox.parent.parent / "lb-logs" / "laptop-test"
+    assert (root / "worklog" / f"{BID}.jsonl").read_text().splitlines() == ['{"n":1}', '{"n":2}']
+    assert (root / "questions" / f"{BID}.jsonl").exists()
+    tele = (root / "claude-telemetry" / "2026-12-27.jsonl").read_text()
+    assert "a@b.c" not in tele  # identity is dropped here too
+    assert not inbox.exists() or not any(inbox.iterdir())  # never filed as a gripe
+
+
+def test_the_same_logs_batch_twice_is_filed_once(inbox):
+    data = _logs([("worklog.jsonl", b'{"n": 1}\n')])
+    assert _run(data, inbox, "--from", "laptop-test").returncode == 0
+    again = _run(data, inbox, "--from", "laptop-test")
+    assert again.returncode == 0
+    assert again.stdout.decode().strip() == f"stored {BID}"
+    files = list((inbox.parent.parent / "lb-logs" / "laptop-test" / "worklog").iterdir())
+    assert [f.read_text() for f in files] == ['{"n":1}\n']
+
+
+def test_logs_come_only_from_a_laptop(inbox):
+    r = _run(_logs([("worklog.jsonl", b'{"n": 1}\n')]), inbox)
+    assert r.returncode == 1
+    assert b"only from a laptop" in r.stderr
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        [("notes.txt", b"hi\n")],
+        [("../worklog.jsonl", b'{"n": 1}\n')],
+        [("claude-telemetry/today.jsonl", b'{"n": 1}\n')],
+        [("worklog.jsonl", b"not json\n")],
+        [("worklog.jsonl", b"[1, 2]\n")],
+        [("worklog.jsonl", b'{"n": "' + b"x" * 70_000 + b'"}\n')],
+    ],
+)
+def test_a_logs_batch_with_anything_unexpected_is_refused_whole(parts, inbox):
+    r = _run(_logs([("questions.jsonl", b'{"q": 1}\n'), *parts]), inbox, "--from", "laptop-test")
+    assert r.returncode == 1, r.stdout
+    assert b"refused" in r.stderr
+    assert not (inbox.parent.parent / "lb-logs" / "laptop-test" / "questions").exists()
+
+
+def test_a_logs_batch_over_the_cap_is_refused(inbox):
+    big = b'{"n": 1}\n' * (21 * 1024 * 1024 // 9)
+    r = _run(_logs([("worklog.jsonl", big)]), inbox, "--from", "laptop-test")
+    assert r.returncode == 1
+    assert b"too big" in r.stderr
+
+
+def test_a_logs_manifest_for_another_batch_is_refused(inbox):
+    r = _run(
+        _logs([("worklog.jsonl", b'{"n": 1}\n')], manifest={"version": 1, "id": "logs-x"}),
+        inbox,
+        "--from",
+        "laptop-test",
+    )
+    assert r.returncode == 1
+
+
+def test_a_logs_member_that_claims_more_than_the_cap_is_refused_before_reading(inbox):
+    def huge(info):
+        info.size = 100 * 1024 * 1024 * 1024  # a header can say anything
+
+    data = _tar(
+        [
+            (f"{BID}/manifest.json", json.dumps({"version": 1, "id": BID}).encode()),
+            (f"{BID}/worklog.jsonl", huge),
+        ]
+    )
+    r = _run(data, inbox, "--from", "laptop-test")
+    assert r.returncode == 1
+    assert b"refused" in r.stderr
+
+
+def test_a_sparse_logs_member_is_refused(inbox):
+    def sparse(info):
+        info.type = tarfile.GNUTYPE_SPARSE
+        info.size = 0
+
+    data = _tar(
+        [
+            (f"{BID}/manifest.json", json.dumps({"version": 1, "id": BID}).encode()),
+            (f"{BID}/worklog.jsonl", sparse),
+        ]
+    )
+    r = _run(data, inbox, "--from", "laptop-test")
+    assert r.returncode == 1
+    assert b"refused" in r.stderr
+
+
+def test_a_later_batch_never_writes_over_a_filed_telemetry_day(inbox):
+    day = "claude-telemetry/2026-12-26.jsonl"
+    assert _run(_logs([(day, b'{"v": 1}\n')]), inbox, "--from", "laptop-test").returncode == 0
+    other = "logs-20261228-130000-0a1b2c3e"
+    r = _run(_logs([(day, b'{"v": 2}\n')], bid=other), inbox, "--from", "laptop-test")
+    assert r.returncode == 0
+    path = inbox.parent.parent / "lb-logs" / "laptop-test" / "claude-telemetry" / "2026-12-26.jsonl"
+    assert path.read_text() == '{"v":1}\n'
+
+
+def test_a_line_separator_inside_a_value_is_not_a_new_line(inbox):
+    body = '{"s": "a\u2028b"}\n'.encode()
+    r = _run(_logs([("worklog.jsonl", body)]), inbox, "--from", "laptop-test")
+    assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.parametrize(
+    "day",
+    [
+        "9999-99-99",
+        "2999-01-01",
+        "2026-02-30",
+        "1999-01-01",
+        time.strftime("%Y-%m-%d", time.gmtime()),
+    ],
+)
+def test_a_telemetry_day_that_is_not_a_finished_day_is_refused(day, inbox):
+    r = _run(
+        _logs([(f"claude-telemetry/{day}.jsonl", b'{"v": 1}\n')]), inbox, "--from", "laptop-test"
+    )
+    assert r.returncode == 1
+    assert b"not a finished day" in r.stderr

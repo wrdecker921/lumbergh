@@ -200,6 +200,32 @@ restarts. (A known cure for this, not tested here.)
    before Lumbergh starts there for the first time. To only read an old file:
    `local/lb-usage --file PATH`.
 
+## Sending the laptop's logs (added 2026-12-28)
+
+The same door carries the laptop's own logs to the desktop, by hand, with nothing new to set up:
+
+```bash
+local/lb-logs-send            # send what is new
+local/lb-logs-send held       # lines held back, and why
+local/lb-logs-send release ID # send a held line next time
+local/lb-logs-send drop ID    # never send it
+local/lb-logs-send discard    # set aside a batch the desktop refused, and go on
+local/lb-logs-send restart worklog   # after rotating a log: send it from its start
+```
+
+- **What goes:** the new lines of `~/.claude/worklog/worklog.jsonl` and `questions.jsonl`, and the
+  finished days of `~/.config/lumbergh/claude-telemetry/`. Nothing else is read: no transcripts.
+- **Held back:** a worklog or question line that looks like a key, token or password, or that has
+  an email address or a phone, card or account number, stays on the laptop until released or
+  dropped. Words of your own (customer or project names) go one per line in
+  `~/.config/lumbergh/log-carry/hold-words.txt`.
+- **Telemetry** loses the email, account and organization ids before it leaves (it has no content:
+  Claude Code's content switches are off).
+- **On the desktop** it lands under `~/lb-logs/<laptop>/` (`worklog/`, `questions/`,
+  `claude-telemetry/`), kept apart from the desktop's own logs and out of `~/lb-inbox`, which the
+  gripe-reading session can read. A send that did not get an answer
+  is sent again as the same batch, and the desktop files it once.
+
 ## Turning it off
 
 - Laptop: `rm ~/.config/lumbergh/gripe.json`. The megaphone goes with the next page load. Gripes

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# lb-logs-send [send|held|release ID|drop ID|discard|restart KIND] - on the laptop, by hand: send the new lines of
+# the worklog and question log and the finished days of Claude telemetry to the desktop
+# through the gripe door (backend/lumbergh/log_carry.py). Lines that look like a secret or
+# customer data are held back here; "held" lists them, "release ID" sends one next time,
+# "drop ID" never sends it. With no argument it sends.
+set -euo pipefail
+REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+cd "$REPO/backend"
+[ $# -gt 0 ] || set -- send
+exec "$REPO/backend/.venv/bin/python" -m lumbergh.log_carry "$@"
