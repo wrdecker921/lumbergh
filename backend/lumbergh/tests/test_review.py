@@ -1526,3 +1526,13 @@ def test_since_the_last_review_keeps_the_earlier_answers(repo, monkeypatch):
     review.start("s", str(repo), None, None, "claude", review.Scope("auto"))
     _wait("s")
     assert "## Earlier review" in seen[1]
+
+
+def test_local_main_ahead_of_its_remote_is_not_offered_since_main(client, repo):
+    # On main itself, "since main" is the remote's main: offered and preselected, it
+    # replaced "since the last review" as the default.
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+    _commit(repo, "m.py", "m = 1\n", "unpushed on main")
+    assert client.get("/api/sessions/s/review").json()["mainBase"] is None

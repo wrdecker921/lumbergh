@@ -308,6 +308,9 @@ def main_base(workdir: str) -> dict | None:
     if not default:
         return None
     try:
+        branch = _git(workdir, "branch", "--show-current").strip()  # "" when detached
+        if branch == default.split("/", 1)[-1]:
+            return None  # main itself, maybe ahead of origin/main: not a branch's own work
         sha = _git(workdir, "merge-base", default, "HEAD").strip()
         ahead = int(_git(workdir, "rev-list", "--count", f"{sha}..HEAD").strip() or 0)
     except (ReviewError, ValueError):
