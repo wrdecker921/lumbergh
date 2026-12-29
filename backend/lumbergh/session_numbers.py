@@ -14,7 +14,8 @@ Every line is built from an allowlist, never copied, and every name in it has a 
 a session id is a uuid, a request id a ``req_...`` (or a ``msg_...`` where a provider gives no
 request id), a model a ``claude-...`` name (else "other_model"), a tool one of Claude Code's own
 (every MCP tool is "mcp_tool", anything else "other_tool"), and a skill a short plain name that
-passes the log send's own check (secrets, customer data, hold-words), else "held_skill". So no
+passes the log send's customer-data and hold-words check, else "held_skill" (the send runs
+the secret scanner over the names again before any goes). So no
 prompt or reply text, tool input or output, file path, folder, repo, branch or machine name
 ever leaves a session file, and the session files themselves are never copied or sent. Only
 ``~/.claude/projects/`` is read, never following a link; nothing there is written. Claude

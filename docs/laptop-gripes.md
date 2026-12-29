@@ -208,6 +208,7 @@ The same door carries the laptop's own logs to the desktop, by hand, with nothin
 local/lb-logs-send            # send what is new
 local/lb-logs-send held       # lines held back, and why
 local/lb-logs-send release ID # send a held line next time
+local/lb-logs-send held ID    # one held line in full, masked
 local/lb-logs-send drop ID    # never send it
 local/lb-logs-send discard    # set aside a batch the desktop refused, and go on
 local/lb-logs-send restart worklog   # after rotating a log: send it from its start
@@ -216,10 +217,40 @@ local/lb-logs-send restart worklog   # after rotating a log: send it from its st
 - **What goes:** the new lines of `~/.claude/worklog/worklog.jsonl` and `questions.jsonl`, the
   finished days of `~/.config/lumbergh/claude-telemetry/`, and numbers built from Claude's own
   session files (below). No session file itself is ever sent.
-- **Held back:** a worklog or question line that looks like a key, token or password, or that has
-  an email address or a phone, card or account number, stays on the laptop until released or
-  dropped. Words of your own (customer or project names) go one per line in
-  `~/.config/lumbergh/log-carry/hold-words.txt`.
+- **Held back:** a worklog or question line stays on the laptop until released or dropped if
+  - the secret check flags it: the same pinned scanner the pre-push check runs (betterleaks
+    1.10.1, its sha256 in `.githooks/pre-push`), in the same sandbox, over the line and each
+    string in it. Words alone hold nothing: a note about revoking tokens or auditing secret
+    scopes goes; a key, a private key block or a password in a web address is held;
+  - or it has an email address or nine or more digits in a row (a phone, card or account
+    number, however grouped);
+  - or it has a word of your own (customer or project names), one per line in
+    `~/.config/lumbergh/log-carry/hold-words.txt`.
+
+  `held` says which check matched and in which field, with every matched value cut to its
+  first three characters; a long line is cut, and `held ID` shows it whole, still masked. A
+  match that runs across lines holds every line it touches, and none of them is shown. A
+  held line stays held until you release or drop it, whatever a later check would say.
+- **The scanner on the laptop:** `betterleaks` on PATH, the pinned build (`betterleaks
+  version` says 1.10.1; `sha256sum` matches `.githooks/pre-push`), and `bwrap`. It reads only
+  what it is given and has no network inside the sandbox. Every scan ends with a made-up key
+  the scanner must find, so a scan that stopped early or reported nothing does not count. If
+  either is missing, it is another build, or it fails, no worklog or question line goes (nor
+  any skill name) and the send says why. A send with no new lines to check does not need
+  the scanner: telemetry and usage numbers, which hold no free text, still go. Skill names in the usage numbers
+  go through it too.
+- **The scanner's verdict is final for secrets.** Nothing here re-judges it or adds guesses
+  of its own; this side checks only customer data. It is a best-effort filter, accepted as
+  such on 2026-12-29: Claude's sessions work on tokens but never see their values.
+- **Known limits:** the scanner looks for key shapes and named assignments, not prose, so
+  these get past it (tested against the pinned build): a password in an ordinary sentence
+  ("the password is ..."); a value after a short name it does not know (`DB_PASS=...`); a
+  plain bearer token that is not a JWT or a known key shape; `Authorization: Basic ...`; a
+  password on a command line (`--password X`, `mysql -pX`, `sshpass -p X`); and a password
+  one level down in JSON (`{"password": {"value": X}}`). What it does hold: known key
+  shapes, private key blocks, credentials in a URL, `curl -u`/`--user`, JWTs, and named
+  assignments such as `password=...`, `API_KEY=...` or `{"auth": ...}`. Claude's sessions work on tokens without seeing their
+  values, so such lines should not arise; keep values out of the worklog.
 - **Telemetry** goes only where this Lumbergh keeps it: the folder above exists only when Claude's
   telemetry is pointed at this machine's Lumbergh. A machine whose Claude telemetry already goes
   somewhere else is left alone: change nothing in its Claude settings; it simply carries no
@@ -231,14 +262,16 @@ local/lb-logs-send restart worklog   # after rotating a log: send it from its st
   `~/.config/lumbergh/session-numbers/`: tokens, cost worked out from
   `backend/lumbergh/model_prices.json` or marked unknown, tool names (every MCP tool as
   "mcp_tool") and skill names. A skill name goes only if `hold-words.txt` exists and the name
-  passes it, together with the secret and customer-data check; otherwise it is "held_skill".
+  passes it and the customer-data check, and the send's secret scanner passes it too;
+  otherwise it is "held_skill".
   No prompt, reply, other tool input or output, path, repo or branch name is in them. Their
   finished days go along, into a folder of their own, never mixed with real telemetry. It works
   on the desktop too.
 - **On the desktop** it lands under `~/lb-logs/<laptop>/` (`worklog/`, `questions/`,
   `claude-telemetry/`, `session-numbers/`), kept apart from the desktop's own logs and out of `~/lb-inbox`, which the
   gripe-reading session can read. A send that did not get an answer
-  is sent again as the same batch, and the desktop files it once.
+  is sent again as the same batch, and the desktop files it once. The send line says how many
+  usage numbers went ("usage numbers: N request(s), N tool use(s), N skill(s) over N day(s)").
 
 ## Turning it off
 

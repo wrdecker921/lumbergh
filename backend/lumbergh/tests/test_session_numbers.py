@@ -151,6 +151,7 @@ def machine(tmp_path, monkeypatch):
     cfg = tmp_path / "config"
     monkeypatch.setattr(session_numbers, "source", lambda: home / ".claude" / "projects")
     monkeypatch.setattr(session_numbers, "CONFIG_DIR", cfg)
+    monkeypatch.setattr(log_carry, "_scan", lambda _texts: {})  # no scanner needed here
     monkeypatch.setattr(log_carry, "CONFIG_DIR", cfg)
     (cfg / "log-carry").mkdir(parents=True)
     (cfg / "log-carry" / "hold-words.txt").write_text("acme corp\n")
@@ -331,6 +332,14 @@ def test_the_log_send_carries_finished_days_into_their_own_folder(machine, monke
     assert out.startswith("sent logs-")
     text = (desk / "session-numbers" / f"{DAY.date().isoformat()}.jsonl").read_text()
     assert _rid(1) in text
+    kinds = [json.loads(ln)["kind"] for ln in text.splitlines()]
+    n = {k: kinds.count(k) for k in ("request", "tool", "skill")}
+    assert n["request"]
+    assert n["tool"]
+    assert (
+        f"usage numbers: {n['request']} request(s), {n['tool']} tool use(s), "
+        f"{n['skill']} skill(s) over 1 day(s)"
+    ) in out
     for word in FORBIDDEN:
         assert word not in text
     assert not (desk / "claude-telemetry").exists()  # never mixed with real telemetry

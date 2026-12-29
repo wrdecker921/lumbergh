@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# lb-logs-send [send|held|release ID|drop ID|discard|restart KIND] - on the laptop, by hand: send the new lines of
+# lb-logs-send [send|held [ID]|release ID|drop ID|discard|restart KIND] - on the laptop, by hand: send the new lines of
 # the worklog and question log and the finished days of Claude telemetry to the desktop
-# through the gripe door (backend/lumbergh/log_carry.py). Lines that look like a secret or
-# customer data are held back here; "held" lists them, "release ID" sends one next time,
-# "drop ID" never sends it. With no argument it sends.
+# through the gripe door (backend/lumbergh/log_carry.py). Lines the pinned secret scanner
+# flags, or that hold customer data, are held back here; "held" lists them, masked ("held
+# ID" shows one whole), "release ID" sends one next time, "drop ID" never sends it. Without
+# a working pinned scanner no worklog or question line goes. With no argument it sends.
 set -euo pipefail
 REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 cd "$REPO/backend"
