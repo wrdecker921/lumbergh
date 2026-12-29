@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Megaphone, X } from 'lucide-react'
 import { getApiBase } from '../config'
@@ -8,20 +8,64 @@ import { IMAGE_TYPES, MAX_IMAGES, pickImages } from '../utils/gripeImages'
 
 type Result = { kind: 'saved' } | { kind: 'error'; text: string }
 
+export const GRIPE_KEY = 'Alt+G'
+
+/** Alt+G opens the gripe form from anywhere on the page, the terminal included (xterm
+ * declines the chord: terminalChords). By physical key, so Option+G on a Mac (which types
+ * a glyph) works too. Not on a phone-width page, nor when another button got it first. */
+function useGripeKey(enabled: boolean, open: () => void) {
+  useEffect(() => {
+    if (!enabled) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.code !== 'KeyG') return
+      if (e.defaultPrevented) return // one form, even with two buttons on the page
+      if (window.matchMedia && !window.matchMedia('(min-width: 768px)').matches) return
+      e.preventDefault()
+      open()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [enabled, open])
+}
+
 /** A small header button that sends a gripe about Lumbergh: text plus pictures. Shows
  * nothing on a machine without the gripe config. */
 export default function GripeButton({ iconSize = 14 }: { iconSize?: number }) {
   const { enabled, local, pending } = useGripes()
   const [open, setOpen] = useState(false)
+  const before = useRef<HTMLElement | null>(null) // where he was typing when the key came
+  const openByKey = useCallback(() => {
+    const note = document.querySelector<HTMLTextAreaElement>('[data-gripe-note]')
+    if (note) {
+      note.focus() // already open behind a click elsewhere: back to the note
+      return
+    }
+    before.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    setOpen(true)
+  }, [])
+  useGripeKey(enabled, openByKey)
+  const close = useCallback(() => {
+    setOpen(false)
+    // Back to where he was typing (a terminal, say), unless he has gone somewhere else.
+    const was = before.current
+    before.current = null
+    requestAnimationFrame(() => {
+      const at = document.activeElement
+      if (was?.isConnected && (!at || at === document.body)) was.focus({ preventScroll: true })
+    })
+  }, [])
   if (!enabled) return null
   const waiting = local ? 0 : pending
   const label = waiting
-    ? `Gripe about Lumbergh (${waiting} waiting to send)`
-    : 'Gripe about Lumbergh'
+    ? `Gripe about Lumbergh (${waiting} waiting to send) - ${GRIPE_KEY}`
+    : `Gripe about Lumbergh - ${GRIPE_KEY}`
   return (
     <>
       <button
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          before.current = null
+          setOpen(true)
+        }}
         title={label}
         aria-label={label}
         data-testid="gripe-btn"
@@ -40,7 +84,7 @@ export default function GripeButton({ iconSize = 14 }: { iconSize?: number }) {
       </button>
       {/* On document.body: a header with a backdrop blur would otherwise hold the
           full-screen form inside its own box. */}
-      {open && createPortal(<GripeForm onClose={() => setOpen(false)} />, document.body)}
+      {open && createPortal(<GripeForm onClose={close} />, document.body)}
     </>
   )
 }
@@ -75,6 +119,19 @@ function GripeForm({ onClose }: { onClose: () => void }) {
   const picker = useRef<HTMLInputElement>(null)
   const urls = useRef(new Map<File, string>())
   const onScreen = useRef(true)
+
+  // Escape closes this form only: caught first, so a full-screen view under it (a diff, a
+  // review) stays open.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.stopImmediatePropagation()
+      e.preventDefault()
+      onClose()
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [onClose])
 
   useEffect(() => {
     const made = urls.current
@@ -192,6 +249,7 @@ function GripeForm({ onClose }: { onClose: () => void }) {
               if (canSend) void send()
             }}
             autoFocus
+            data-gripe-note
             rows={4}
             maxLength={5000}
             placeholder="What bugged you? Paste or drop screenshots here too."

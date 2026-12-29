@@ -2,9 +2,11 @@ import { digitSlot } from './sessionNumbers'
 
 /** Chords that drive the app rather than reaching the shell: Alt+Left / Alt+Right (next
  * and previous session), Alt+Up / Alt+Down (the next one that needs you), Alt+1 .. Alt+0
- * (the first ten sidebar rows), Alt+Z, and Alt+V. xterm must decline them so they bubble
- * to the window listeners in useSessionSwitchKeys, useFocusMode and
- * useSessionView — and so they never reach tmux as escape sequences.
+ * (the first ten sidebar rows), Alt+Z, Alt+V, and Alt+G (the gripe form). xterm must
+ * decline them so they bubble to the window listeners in useSessionSwitchKeys,
+ * useFocusMode, useSessionView and GripeButton — and so they never reach tmux as escape
+ * sequences (Alt+G would be the shell's rarely used glob-complete-word; Claude Code binds
+ * nothing to it).
  *
  * Ctrl+[ is not one of them any more: in a terminal it is Escape, which stops Claude. */
 export function isSessionCycleChord(event: KeyboardEvent): boolean {
@@ -17,7 +19,10 @@ export function isSessionCycleChord(event: KeyboardEvent): boolean {
   // key labelled Z or V isn't the one that toggles.
   const altOnly = event.altKey && !event.ctrlKey && !event.metaKey
   if (altOnly && !event.shiftKey && digitSlot(event.code, event.key) !== null) return true
-  return altOnly && (event.code === 'KeyZ' || event.code === 'KeyV')
+  if (altOnly && (event.code === 'KeyZ' || event.code === 'KeyV')) return true
+  // Claimed always, also where no form can open (no gripe config, a phone-width page): then
+  // Alt+G simply does nothing rather than reach the shell.
+  return altOnly && !event.shiftKey && event.code === 'KeyG'
 }
 
 /** How long after Alt comes up a Windows Alt-code glyph is still expected. */

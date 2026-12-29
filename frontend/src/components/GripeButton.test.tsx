@@ -252,3 +252,100 @@ describe('pickImages', () => {
     expect(screen.queryByTestId('gripe-waiting')).toBeNull()
   })
 })
+
+describe('GripeButton key', () => {
+  it('opens the gripe form on Alt+G, with the note ready to type, and says so on the button', async () => {
+    stub(true)
+    render(<GripeButton />)
+    const btn = await screen.findByTestId('gripe-btn')
+    expect(btn.getAttribute('title')).toContain('Alt+G')
+    const e = new KeyboardEvent('keydown', {
+      key: 'g',
+      code: 'KeyG',
+      altKey: true,
+      cancelable: true,
+    })
+    act(() => {
+      window.dispatchEvent(e)
+    })
+    expect(e.defaultPrevented).toBe(true)
+    const note = await screen.findByRole('textbox')
+    expect(document.activeElement).toBe(note)
+  })
+
+  it('leaves Alt+Shift+G, Ctrl+Alt+G and plain G alone', async () => {
+    stub(true)
+    render(<GripeButton />)
+    await screen.findByTestId('gripe-btn')
+    for (const extra of [{ shiftKey: true }, { ctrlKey: true }, { altKey: false }]) {
+      act(() => {
+        window.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'g', code: 'KeyG', altKey: true, ...extra })
+        )
+      })
+    }
+    expect(screen.queryByRole('textbox')).toBeNull()
+  })
+
+  it('does nothing on a phone-width page', async () => {
+    stub(true)
+    vi.stubGlobal('matchMedia', () => ({ matches: false }))
+    render(<GripeButton />)
+    await screen.findByTestId('gripe-btn')
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', code: 'KeyG', altKey: true }))
+    })
+    expect(screen.queryByRole('textbox')).toBeNull()
+  })
+})
+
+describe('GripeButton key, closing', () => {
+  it('puts focus back where it was typing, and Escape closes only the form', async () => {
+    stub(true)
+    const under = vi.fn()
+    window.addEventListener('keydown', (e) => e.key === 'Escape' && under())
+    render(
+      <>
+        <input data-testid="where-typing" />
+        <GripeButton />
+      </>
+    )
+    await screen.findByTestId('gripe-btn')
+    const typing = screen.getByTestId('where-typing')
+    typing.focus()
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', code: 'KeyG', altKey: true }))
+    })
+    await waitFor(() => expect(document.querySelector('[data-gripe-note]')).not.toBeNull())
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+    })
+    await waitFor(() => expect(document.activeElement).toBe(typing))
+    expect(under).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-gripe-note]')).toBeNull()
+  })
+
+  it('Alt+G with the form open but the note left brings focus back to the note', async () => {
+    stub(true)
+    render(
+      <>
+        <input data-testid="elsewhere" />
+        <GripeButton />
+      </>
+    )
+    await screen.findByTestId('gripe-btn')
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', code: 'KeyG', altKey: true }))
+    })
+    const note = await waitFor(() => {
+      const n = document.querySelector('[data-gripe-note]')
+      expect(n).not.toBeNull()
+      return n as HTMLElement
+    })
+    screen.getByTestId('elsewhere').focus()
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', code: 'KeyG', altKey: true }))
+    })
+    expect(document.activeElement).toBe(note)
+  })
+})

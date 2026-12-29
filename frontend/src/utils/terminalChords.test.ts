@@ -78,6 +78,17 @@ describe('isSessionCycleChord', () => {
     )
   })
 
+  it('claims Alt+G so the gripe form opens and the session never sees \\x1bg', () => {
+    expect(isSessionCycleChord(chord({ altKey: true, key: 'g', code: 'KeyG' }))).toBe(true)
+    expect(isSessionCycleChord(chord({ altKey: true, key: '©', code: 'KeyG' }))).toBe(true)
+    expect(
+      isSessionCycleChord(chord({ altKey: true, shiftKey: true, key: 'G', code: 'KeyG' }))
+    ).toBe(false)
+    expect(
+      isSessionCycleChord(chord({ ctrlKey: true, altKey: true, key: 'g', code: 'KeyG' }))
+    ).toBe(false)
+  })
+
   it('claims Alt+V so the view toggle fires instead of tmux seeing \\x1bv', () => {
     expect(isSessionCycleChord(chord({ altKey: true, key: 'v', code: 'KeyV' }))).toBe(true)
   })
