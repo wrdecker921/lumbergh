@@ -15,7 +15,6 @@ from fastapi import HTTPException
 
 from lumbergh import session_attention, usage
 from lumbergh.constants import TMUX_CMD
-from lumbergh.providers import ProviderDisabledError
 from lumbergh.tmux_pty import (
     IS_WINDOWS,
     TmuxPtySession,
@@ -158,12 +157,6 @@ def _recreate_lost_session(session_name: str, workdir: Path, meta: dict) -> None
 
     try:
         recreate_tmux_session(session_name, workdir, meta)
-    except ProviderDisabledError as gated:
-        # A stored session whose provider this machine has not opted into (e.g.
-        # restored from another machine's backup) is skipped, never relaunched
-        # as Claude.
-        logger.warning(f"Not recreating '{session_name}': {gated}")
-        raise ValueError(str(gated))
     except RuntimeError as create_err:
         logger.error(f"Failed to create tmux session: {create_err}")
         raise ValueError(f"Failed to recreate session: {create_err}")

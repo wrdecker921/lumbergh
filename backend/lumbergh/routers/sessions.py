@@ -269,8 +269,7 @@ def recreate_tmux_session(name: str, workdir: Path, meta: dict) -> None:
 
     Resolves through `_relaunch_command`, so the session comes back on its own
     provider (the old copy here dropped it and always started Claude). Raises
-    HTTPException for a queue guard failure and ProviderDisabledError for a provider
-    this machine has not opted into — callers on the boot path log and skip."""
+    HTTPException for a queue guard failure — callers on the boot path log and skip."""
     create_tmux_session(name, workdir, _relaunch_command(meta))
 
 
@@ -951,10 +950,6 @@ def _fork_launch_command(body: CreateSessionRequest) -> str:
         )
 
     provider = body.agent_provider or stored.get("agent_provider")
-    # Refuse a gated provider by name, not with "has no conversation to fork".
-    from lumbergh.providers import require_enabled
-
-    require_enabled(provider or "claude-code")
     source_cwd = Path(stored["workdir"]) if stored.get("workdir") else None
     session_id = claude_session_id(source, source_cwd)
     command = fork_launch_command(provider, session_id)
@@ -1036,9 +1031,9 @@ def create_session(body: CreateSessionRequest):
     if body.name in live:
         raise HTTPException(status_code=409, detail=f"Session '{body.name}' already exists")
 
-    # Resolve the launch command before touching disk: a refused provider (gated,
-    # or a fork source that cannot fork) must fail before a worktree, branch or
-    # directory exists, or the retry hits "Worktree path already exists".
+    # Resolve the launch command before touching disk: a refusal (a fork source
+    # that cannot fork) must fail before a worktree, branch or directory exists,
+    # or the retry hits "Worktree path already exists".
     launch_cmd = (
         _fork_launch_command(body)
         if body.fork_from
@@ -1148,8 +1143,8 @@ async def create_scratch_session():
     """Create a one-click scratch session with no project directory."""
     name = f"scratch-{uuid.uuid4().hex[:8]}"
     workdir = SCRATCH_DIR / name
-    # Resolve before _init_repo: a gated default agent must refuse before every
-    # click leaves another orphan repo no session points to.
+    # Resolve before _init_repo: a refused launch must not leave an orphan repo
+    # no session points to.
     launch_cmd = _resolve_launch_command(None)
     _init_repo(workdir)
 
@@ -1260,9 +1255,8 @@ async def reset_session(name: str):
 
     workdir = Path(workdir_str)
 
-    # Resolve the relaunch command before anything is killed: a refusal (gated
-    # provider, queue guard) must leave the running session untouched, not a
-    # bare shell.
+    # Resolve the relaunch command before anything is killed: a refusal (the
+    # queue guard) must leave the running session untouched, not a bare shell.
     launch_cmd = _relaunch_command(session_meta)
 
     # Kill all windows in the session

@@ -13,17 +13,9 @@ from lumbergh import providers
 from lumbergh.routers import bill
 
 
-def test_provider_fresh_launch_never_resumes_a_prior_conversation(monkeypatch):
-    # The audit is about command shape, so the per-machine gate is opened for it.
-    from lumbergh import workstation
-
-    monkeypatch.setenv(providers.GATE_VARIABLE, "on")
-    workstation.setting.cache_clear()
-    try:
-        for key in providers.PROVIDERS:
-            assert "--continue" not in providers.get_launch_command(key, fresh=True)
-    finally:
-        workstation.setting.cache_clear()
+def test_provider_fresh_launch_never_resumes_a_prior_conversation():
+    for key in providers.PROVIDERS:
+        assert "--continue" not in providers.get_launch_command(key, fresh=True)
 
 
 def test_default_launch_still_resumes_for_a_human_reattaching():

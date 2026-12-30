@@ -20,9 +20,7 @@ FORK_COMMANDS: dict[str, str] = {
 
 def fork_launch_command(agent_provider: str | None, session_id: str | None) -> str | None:
     """The command that launches a fork, or None if this cannot be forked."""
-    from lumbergh.providers import is_enabled
-
-    if not session_id or not is_enabled(agent_provider or "claude-code"):
+    if not session_id:
         return None
     template = FORK_COMMANDS.get(agent_provider or "claude-code")
     return template.format(session_id=session_id) if template else None

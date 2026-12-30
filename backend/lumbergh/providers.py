@@ -2,11 +2,8 @@
 Agent provider registry for multi-agent support.
 Maps provider keys to their launch commands and display labels.
 
-Providers that sign in with a personal Google account (agy, gemini-cli) are OFF
-unless this machine opts in with ``LUMBERGH_AGY=on`` in workstation.env (see
-``workstation.setting``). The switch is per machine, deliberately not in
-settings.json: settings are backed up and restorable onto another machine, and
-the opt-in must never travel to one that didn't choose it (the work laptop).
+Every machine offers every provider (QUA-341): keeping a personal account off a
+particular machine is the user's job, not Lumbergh's.
 """
 
 PROVIDERS: dict[str, dict[str, str]] = {
@@ -28,37 +25,6 @@ PROVIDERS: dict[str, dict[str, str]] = {
 
 DEFAULT_PROVIDER = "claude-code"
 
-# Signed in with the same personal Google account; one switch gates both.
-_GOOGLE_GATED = frozenset({"agy", "gemini-cli"})
-GATE_VARIABLE = "LUMBERGH_AGY"
-
-
-class ProviderDisabledError(ValueError):
-    """A provider this machine has not opted into was asked to launch."""
-
-
-def is_enabled(key: str) -> bool:
-    """Whether this machine may launch the provider. Absent/empty/other = off."""
-    if key not in _GOOGLE_GATED:
-        return True
-    from lumbergh import workstation
-
-    return workstation.setting(GATE_VARIABLE).lower() == "on"
-
-
-def enabled_providers() -> dict[str, dict[str, str]]:
-    """The PROVIDERS entries this machine may launch (what the settings page offers)."""
-    return {key: entry for key, entry in PROVIDERS.items() if is_enabled(key)}
-
-
-def require_enabled(provider: str) -> None:
-    """Raise ProviderDisabledError when `provider` is gated and this machine has not opted in."""
-    if provider in PROVIDERS and not is_enabled(provider):
-        raise ProviderDisabledError(
-            f"Provider '{provider}' is switched off on this machine. "
-            f"Opt in with {GATE_VARIABLE}=on in workstation.env, or pick another provider."
-        )
-
 
 def get_launch_command(
     agent_provider: str | None, default_agent: str | None = None, *, fresh: bool = False
@@ -78,13 +44,7 @@ def get_launch_command(
 
     Returns:
         The shell command string to launch the agent.
-
-    Raises:
-        ProviderDisabledError: the resolved provider is gated and this machine has not
-        opted in. Every launch path resolves here, so refusing loudly at this one
-        point covers them all; falling back to Claude would hide the misconfig.
     """
     provider = agent_provider or default_agent or DEFAULT_PROVIDER
-    require_enabled(provider)
     entry = PROVIDERS.get(provider) or PROVIDERS[DEFAULT_PROVIDER]
     return (entry.get("fresh") or entry["launch"]) if fresh else entry["launch"]
