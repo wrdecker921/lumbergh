@@ -4,7 +4,6 @@ import Dashboard from './pages/Dashboard'
 import LoginPage from './pages/LoginPage'
 import SessionDetail from './pages/SessionDetail'
 import TerminalWindow from './pages/TerminalWindow'
-import PWAUpdatePrompt from './components/PWAUpdatePrompt'
 import SelfUpdateNotice from './components/SelfUpdateNotice'
 import ShipWatchNotice from './components/ShipWatchNotice'
 import AttentionNotifier from './components/AttentionNotifier'
@@ -40,7 +39,6 @@ function App() {
             </ErrorBoundary>
           </div>
         </div>
-        <PWAUpdatePrompt />
         <SelfUpdateNotice />
         <ShipWatchNotice />
         <AttentionNotifier />

@@ -6,12 +6,14 @@ import { ThemeProvider } from './hooks/useTheme'
 import './index.css'
 import App from './App.tsx'
 import { startTracking } from './utils/track'
+import { keepServiceWorkerFresh } from './utils/serviceWorker'
 import { markDevTab } from './utils/devTab'
 
 // Dev server only: "DEV " title prefix, tinted favicon, own greys (production builds drop this).
 if (import.meta.env.DEV) markDevTab()
 
 startTracking()
+keepServiceWorkerFresh()
 
 // Ensure .dark class is on <html> before first paint (prevents flash)
 const saved = localStorage.getItem('lumbergh:theme')

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { getApiBase } from '../config'
+import { hardReload } from '../utils/serviceWorker'
 
 /** What the server's automatic update (QUA-325, backend self_update.py) last did, shown
  * once: what changed and how to go back, a ship that needs a package install, or one that
@@ -18,6 +19,7 @@ interface UpdateState {
 
 const SHOWN = new Set(['updated', 'needs-you', 'failed', 'refused'])
 const POLL_MS = 5 * 60 * 1000
+const SEEN_TIMEOUT_MS = 3000
 
 function describe(data: UpdateState): { title: string; lines: string[] } {
   const tag = data.tag ?? 'a new ship'
@@ -61,9 +63,16 @@ export default function SelfUpdateNotice() {
 
   if (!data?.enabled || !data.state || data.seen || !SHOWN.has(data.state)) return null
 
-  const close = () => {
+  const close = async () => {
     setData({ ...data, seen: true })
-    fetch(`${getApiBase()}/self-update/seen`, { method: 'POST' }).catch(() => {})
+    // Seen first, or the reloaded page shows the notice again; but a server that hangs
+    // must not hold up the reload.
+    await fetch(`${getApiBase()}/self-update/seen`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(SEEN_TIMEOUT_MS),
+    }).catch(() => {})
+    // This tab still runs the old frontend.
+    if (data.state === 'updated') await hardReload()
   }
   const { title, lines } = describe(data)
 
@@ -96,7 +105,7 @@ export default function SelfUpdateNotice() {
           onClick={close}
           className="px-3 py-1 text-xs bg-control-bg hover:bg-control-bg-hover rounded"
         >
-          OK
+          {data.state === 'updated' ? 'Reload' : 'OK'}
         </button>
       </div>
     </div>

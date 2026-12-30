@@ -78,7 +78,10 @@ export default defineConfig({
     react(),
     tailwindcss(),
     VitePWA({
+      // Not 'autoUpdate' and no virtual:pwa-register: both reload open pages by themselves.
+      // The plain script only registers; a new worker takes over quietly (skipWaiting below).
       registerType: 'prompt',
+      injectRegister: 'script',
       devOptions: {
         enabled: true,
       },
@@ -117,6 +120,8 @@ export default defineConfig({
       },
       workbox: {
         disableDevLogs: true,
+        skipWaiting: true,
+        clientsClaim: true,
         // Add the notificationclick handler to the generated SW (tap → open session)
         importScripts: ['notification-click.js'],
         // Allow larger bundles (xterm.js is big)
