@@ -15,7 +15,9 @@ from lumbergh.providers import PROVIDERS, get_launch_command
 
 @pytest.fixture(autouse=True)
 def _no_machine_switch(monkeypatch):
-    """A leftover LUMBERGH_AGY line (either value) must change nothing."""
+    """Tests here run without the old switch set; the leftover tests below set it
+    back (as an environment variable and as a workstation.env line) to show that
+    neither changes anything."""
     monkeypatch.delenv("LUMBERGH_AGY", raising=False)
 
 
@@ -51,11 +53,26 @@ def test_agy_and_gemini_launch_with_no_switch_set():
     assert get_launch_command("gemini-cli") == "gemini"
 
 
-def test_a_leftover_switch_line_changes_nothing(monkeypatch):
+def test_a_leftover_switch_variable_changes_nothing(monkeypatch):
     # Machines that opted in during the gated week may still carry the line.
     for leftover in ("on", "off", ""):
         monkeypatch.setenv("LUMBERGH_AGY", leftover)
         assert get_launch_command("agy") == "agy --continue"
+
+
+def test_a_leftover_workstation_env_line_changes_nothing(monkeypatch, tmp_path):
+    # The desktop's workstation.env carried LUMBERGH_AGY=on — the case the
+    # docs promise is now inert.
+    from lumbergh import workstation
+
+    (tmp_path / "workstation.env").write_text("LUMBERGH_AGY=on\n")
+    monkeypatch.setattr(workstation, "CONFIG_DIR", tmp_path)
+    workstation.setting.cache_clear()
+    try:
+        assert get_launch_command("agy") == "agy --continue"
+        assert get_launch_command("gemini-cli") == "gemini"
+    finally:
+        workstation.setting.cache_clear()
 
 
 @pytest.mark.asyncio
@@ -135,20 +152,46 @@ def test_recreate_launches_agy(launched, tmp_path):
     assert launched == [("a", "agy --continue")]
 
 
-def test_the_boot_path_logs_and_skips_a_session_that_refuses_to_come_back(caplog, monkeypatch):
-    """A queue-guard refusal outside a request becomes the ValueError the boot
-    path's callers already treat as "this session cannot come back", with the
-    reason logged — never a silent relaunch as something else."""
-    from pathlib import Path
-
+@pytest.mark.asyncio
+async def test_the_boot_path_logs_and_skips_a_session_the_guard_refuses(
+    tmp_path, monkeypatch, caplog
+):
+    """End to end through SessionManager.register_client: a queue-guard refusal
+    becomes the ValueError its callers already treat as "this session cannot
+    come back", with the reason logged — never a silent relaunch as something
+    else. (The real refusal left on this path is the PR queue guard.)"""
+    from lumbergh import review
     from lumbergh import session_manager as sm
 
-    def _refuse(_name, _workdir, _meta):
-        raise HTTPException(status_code=409, detail="the PR queue guard refused")
+    class _LostPty:
+        def __init__(self, name):
+            self.name = name
+            self.cols = self.rows = 0
 
-    monkeypatch.setattr("lumbergh.routers.sessions.recreate_tmux_session", _refuse)
+        def spawn(self):
+            raise ValueError("no tmux session")
+
+    def _guard_refuses(_launch):
+        raise review.ReviewError("the PR queue guard refused")
+
+    monkeypatch.setattr(sm, "TmuxPtySession", _LostPty)
+    monkeypatch.setattr(
+        "lumbergh.routers.sessions.get_stored_sessions",
+        lambda: {"a": {"type": "pr_review", "workdir": str(tmp_path)}},
+    )
+    monkeypatch.setattr("lumbergh.routers.settings.get_settings", lambda: {"defaultAgent": None})
+    monkeypatch.setattr("lumbergh.review_queue.guarded", _guard_refuses)
+    created: list[str] = []
+    monkeypatch.setattr(
+        "lumbergh.routers.sessions.create_tmux_session",
+        lambda _name, _workdir, launch_command=None: created.append(launch_command),
+    )
+
+    manager = sm.SessionManager()
     with pytest.raises(ValueError, match="guard refused"):
-        sm._recreate_lost_session("a", Path("/nonexistent"), {"type": "pr_review"})
+        await manager.register_client("a", object())
+
+    assert created == []  # not relaunched as anything, least of all an unguarded agent
     assert any("Not recreating 'a'" in r.message for r in caplog.records)
 
 
@@ -237,6 +280,39 @@ def test_create_resolves_the_launch_before_touching_disk(monkeypatch):
                 CreateSessionRequest(
                     name="x", workdir="/nonexistent/x", mode=mode, agent_provider="agy"
                 )
+            )
+    assert resolved == []
+
+
+def test_create_resolves_a_refused_fork_before_touching_disk(monkeypatch, tmp_path):
+    """The real refusal left in create_session is the fork branch: a source with
+    no conversation to fork must 400 before a worktree, branch or directory
+    exists. (Neon's review: the stubbed-resolver test above would not catch the
+    fork branch moving back below the disk work.)"""
+    from lumbergh.models import CreateSessionRequest
+    from lumbergh.routers import sessions
+
+    resolved: list[str] = []
+    monkeypatch.setattr(sessions, "get_live_sessions", dict)
+    monkeypatch.setattr(
+        sessions,
+        "get_stored_sessions",
+        lambda: {"s": {"type": "direct", "workdir": str(tmp_path)}},
+    )
+    monkeypatch.setattr("lumbergh.fork.claude_session_id", lambda *_a: None)
+    monkeypatch.setattr(
+        sessions,
+        "_resolve_worktree_workdir",
+        lambda _b: resolved.append("worktree") or ("x", None, None),
+    )
+    monkeypatch.setattr(
+        sessions, "_resolve_direct_workdir", lambda _b: resolved.append("direct") or "x"
+    )
+
+    for mode in ("worktree", "direct"):
+        with pytest.raises(HTTPException, match="no conversation to fork"):
+            sessions.create_session(
+                CreateSessionRequest(name="x", workdir="/nonexistent/x", mode=mode, fork_from="s")
             )
     assert resolved == []
 

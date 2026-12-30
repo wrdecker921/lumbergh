@@ -87,3 +87,28 @@ def test_window_spawn_also_launches_a_fresh_agent(spawnable, monkeypatch):
 
 def test_brief_resolution_is_untouched(tmp_path):
     assert Path(bill._resolve_brief(str(tmp_path / "x.md"))).is_absolute()
+
+
+def test_spawn_resolves_the_launch_before_building_the_worktree(spawnable, monkeypatch):
+    """A launch that cannot resolve must fail the spawn before there is a
+    worktree to unwind (kept behavior from ship/2026-12-30-2)."""
+    repo, brief, launches = spawnable
+    built: list[int] = []
+    monkeypatch.setattr(bill.worktrees, "create", lambda *_a, **_k: built.append(1))
+
+    def _refuse(*_a, **_k):
+        raise RuntimeError("refused launch")
+
+    monkeypatch.setattr("lumbergh.providers.get_launch_command", _refuse)
+    with pytest.raises(RuntimeError, match="refused launch"):
+        bill.spawn(
+            bill.SpawnBody(
+                repo=str(repo),
+                branch="scout-1",
+                kind="scout",
+                brief_path=str(brief),
+                agent_provider="claude-code",
+            )
+        )
+    assert built == []
+    assert launches == []
