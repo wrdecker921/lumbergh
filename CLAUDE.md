@@ -314,11 +314,20 @@ Must follow:
   GitHub waits for his word: the desktop's page says it is waiting, and "ship" in the chat
   finishes it (`lb-ship --fork-tip --expect <tip> --pr N --check-pr`). Only if the file
   `~/.config/lumbergh/ship-on-merge` exists does the desktop finish a merge by itself.
-- Billy is asked to ship only after a pre-ship pass on exactly the commits that would land:
-  the branch is on dev, `local/lb-ship-review <branch> --base <prod tip>` (the review lb-ship
-  requires) says SHIP, and the secret check finds nothing in those commits. A HOLD is fixed
-  and reviewed again, at most two rounds; if it still holds, ask Billy whether to go on,
-  saying what is left and what another round costs. lb-ship runs no review itself: it ships
+- Billy is asked to ship only after a pre-ship pass on exactly the commits that would land,
+  in this order:
+  1. Claude builds it, on dev, and runs the related tests.
+  2. The secret check runs over the commits first, since the diff then leaves the machine:
+     neon (Billy's agy session `gemini-neon-reviewer`, sent the diff with `lb-send`, read
+     from its pane) reviews comment-only. Claude checks each point against the code, fixes
+     the real must-fixes and rejects the rest with a reason; neon then rechecks only the
+     fixes, told what was rejected and why. At most 3 neon rounds; a real must-fix still
+     open after that goes to Billy. Neon is sent only Lumbergh's own code.
+  3. Once, on the final commits: the full tests, the secret check over those commits, and
+     `local/lb-ship-review <branch> --base <prod tip>` (the review lb-ship requires) saying
+     SHIP. A HOLD here is fixed and this step run again, at most two rounds, with no new neon
+     round unless the fix is large; if it still holds, ask Billy whether to go on, saying
+     what is left and what another round costs. lb-ship runs no review itself: it ships
   on the SHIP receipt for the target's tree from prod's tip, so the pass carries over to his
   word while neither has moved, and any change to the commits or to prod needs a new review.
 - The secret check (`.githooks/pre-push`) must run before every push; never skip it. It works
