@@ -962,13 +962,11 @@ def _fork_launch_command(body: CreateSessionRequest) -> str:
     return command
 
 
-def _spawn_tmux_or_raise(body: CreateSessionRequest, workdir: Path) -> None:
-    """Spawn the tmux session, mapping exceptions to meaningful HTTP errors."""
-    launch_cmd = (
-        _fork_launch_command(body)
-        if body.fork_from
-        else _resolve_launch_command(body.agent_provider, fresh=body.fresh)
-    )
+def _spawn_tmux_or_raise(body: CreateSessionRequest, workdir: Path, launch_cmd: str) -> None:
+    """Spawn the tmux session, mapping exceptions to meaningful HTTP errors.
+
+    The caller resolves ``launch_cmd`` before any disk work, so a refused
+    provider never leaves a worktree or directory behind."""
     try:
         create_tmux_session(body.name, workdir, launch_command=launch_cmd)
     except RuntimeError as e:
@@ -993,9 +991,12 @@ def _resolve_launch_command(agent_provider: str | None, *, fresh: bool = False) 
 
 def _relaunch_command(meta: dict) -> str:
     """The command that starts a session's agent again. One the PR queue opened keeps its guard."""
-    launch = _resolve_launch_command(meta.get("agent_provider"))
     if meta.get("type") != "pr_review":
-        return launch
+        return _resolve_launch_command(meta.get("agent_provider"))
+    # A queue row rarely names a provider, and the guard works with Claude only —
+    # a defaultAgent that drifted to another harness must not keep the session
+    # from coming back after a reboot.
+    launch = _resolve_launch_command(meta.get("agent_provider") or "claude-code")
     from lumbergh import review, review_queue
 
     try:
@@ -1031,6 +1032,15 @@ def create_session(body: CreateSessionRequest):
     if body.name in live:
         raise HTTPException(status_code=409, detail=f"Session '{body.name}' already exists")
 
+    # Resolve the launch command before touching disk: a refused provider (gated,
+    # or a fork source that cannot fork) must fail before a worktree, branch or
+    # directory exists, or the retry hits "Worktree path already exists".
+    launch_cmd = (
+        _fork_launch_command(body)
+        if body.fork_from
+        else _resolve_launch_command(body.agent_provider, fresh=body.fresh)
+    )
+
     session_type = body.mode
     worktree_parent_repo = None
     worktree_branch = None
@@ -1059,7 +1069,7 @@ def create_session(body: CreateSessionRequest):
                 "worktreeBranch": meta.get("worktree_branch"),
             }
 
-    _spawn_tmux_or_raise(body, workdir)
+    _spawn_tmux_or_raise(body, workdir, launch_cmd)
 
     session_q = Query()
     session_data: dict[str, object] = {
@@ -1245,6 +1255,11 @@ async def reset_session(name: str):
 
     workdir = Path(workdir_str)
 
+    # Resolve the relaunch command before anything is killed: a refusal (gated
+    # provider, queue guard) must leave the running session untouched, not a
+    # bare shell.
+    launch_cmd = _relaunch_command(session_meta)
+
     # Kill all windows in the session
     subprocess.run(
         [TMUX_CMD, "kill-window", "-t", f"{name}:", "-a"],
@@ -1260,8 +1275,6 @@ async def reset_session(name: str):
         encoding="utf-8",
         errors="replace",
     )
-
-    launch_cmd = _relaunch_command(session_meta)
 
     # Activate venv if found
     venv_activate = find_venv_activate(workdir)

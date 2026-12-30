@@ -253,3 +253,91 @@ def test_the_pr_opinion_guard_watches_agy_and_gemini():
 
     assert "agy" in SENDS
     assert "gemini" in SENDS
+
+
+# Round-1 review fixes: a refusal must cost nothing
+
+
+@pytest.mark.asyncio
+async def test_reset_refusal_kills_nothing(monkeypatch, tmp_path):
+    """A gated provider must refuse the reset BEFORE any window is killed,
+    leaving the running session untouched instead of a bare shell."""
+    from lumbergh.routers import sessions
+
+    killed: list[list[str]] = []
+    monkeypatch.setattr(sessions.subprocess, "run", lambda cmd, **_k: killed.append(cmd))
+    monkeypatch.setattr(sessions, "get_live_sessions", lambda: {"g": {}})
+    monkeypatch.setattr(
+        sessions,
+        "get_stored_sessions",
+        lambda: {"g": {"type": "direct", "agent_provider": "gemini-cli", "workdir": str(tmp_path)}},
+    )
+    monkeypatch.setattr("lumbergh.routers.settings.get_settings", lambda: {"defaultAgent": None})
+
+    with pytest.raises(ProviderDisabledError):
+        await sessions.reset_session("g")
+    assert killed == []
+
+
+def test_refused_create_touches_no_disk(monkeypatch):
+    """A gated provider must fail create_session before a worktree, branch or
+    directory exists, or the retry hits "Worktree path already exists"."""
+    from lumbergh.models import CreateSessionRequest
+    from lumbergh.routers import sessions
+
+    resolved: list[str] = []
+    monkeypatch.setattr(sessions, "get_live_sessions", dict)
+    monkeypatch.setattr(sessions, "get_stored_sessions", dict)
+    monkeypatch.setattr("lumbergh.routers.settings.get_settings", lambda: {"defaultAgent": None})
+    monkeypatch.setattr(
+        sessions,
+        "_resolve_worktree_workdir",
+        lambda _b: resolved.append("worktree") or ("x", None, None),
+    )
+    monkeypatch.setattr(
+        sessions, "_resolve_direct_workdir", lambda _b: resolved.append("direct") or "x"
+    )
+
+    for mode in ("worktree", "direct"):
+        with pytest.raises(ProviderDisabledError):
+            sessions.create_session(
+                CreateSessionRequest(
+                    name="x", workdir="/nonexistent/x", mode=mode, agent_provider="agy"
+                )
+            )
+    assert resolved == []
+
+
+def test_saving_an_unchanged_gated_default_still_works(monkeypatch):
+    """The settings modal always sends defaultAgent and bill.harness; a stored
+    gated value (e.g. restored from the desktop) must not block every save."""
+    from lumbergh.routers import settings as settings_router
+    from lumbergh.routers.settings import BillSettings, SettingsUpdate, _validate_updates
+
+    monkeypatch.setattr(
+        settings_router,
+        "get_settings",
+        lambda: {"defaultAgent": "agy", "bill": {"harness": "gemini-cli"}},
+    )
+    data = _validate_updates(
+        SettingsUpdate(defaultAgent="agy", bill=BillSettings(harness="gemini-cli"))
+    )
+    assert data["defaultAgent"] == "agy"
+    assert data["bill"]["harness"] == "gemini-cli"
+    # Changing TO a gated provider is still refused.
+    with pytest.raises(HTTPException, match="switched off"):
+        _validate_updates(SettingsUpdate(defaultAgent="gemini-cli"))
+    with pytest.raises(HTTPException, match="switched off"):
+        _validate_updates(SettingsUpdate(bill=BillSettings(harness="agy")))
+
+
+def test_pr_review_recreate_ignores_a_drifted_default(monkeypatch):
+    """A queue row without its own provider must come back as guarded Claude
+    even when the global default has moved to another harness."""
+    from lumbergh.routers import sessions
+
+    monkeypatch.setattr(
+        "lumbergh.routers.settings.get_settings", lambda: {"defaultAgent": "cursor"}
+    )
+    launch = sessions._relaunch_command({"type": "pr_review"})
+    assert launch.startswith("claude --settings ")

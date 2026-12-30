@@ -597,6 +597,13 @@ refuse to read files of that name.
 Desktop only so far: the gripe system below (a laptop can be set up to send). A new desktop-only feature asks
 `workstation.is_desktop()` (`backend/lumbergh/workstation.py`) in the backend.
 
+The same file holds per-machine switches that are independent of the role. `LUMBERGH_AGY=on`
+lets this machine launch the agy (Antigravity CLI) and gemini-cli providers — both sign in
+with the same personal Google account, so one switch gates both, and it must never be set on
+the work laptop. Absent, empty or anything else means off; a change needs a Lumbergh restart.
+The switch lives here and not in settings.json precisely because settings are backed up and
+restorable onto another machine.
+
 ## What gets used: counts only (added 2026-12-19)
 
 Lumbergh counts what is used here: tabs and buttons by name, the steps of a review and of a

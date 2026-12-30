@@ -339,7 +339,11 @@ def _validate_updates(updates: SettingsUpdate) -> dict[str, object]:
     _validate_mine_filter(updates, update_data)
 
     if updates.defaultAgent is not None:
-        _require_usable_provider(updates.defaultAgent)
+        # The settings modal always sends this field; an unchanged stored value
+        # must stay savable even when its provider is gated on this machine, or a
+        # restored gated default blocks saving every other setting.
+        if updates.defaultAgent != get_settings().get("defaultAgent"):
+            _require_usable_provider(updates.defaultAgent)
         update_data["defaultAgent"] = updates.defaultAgent
 
     if updates.tabVisibility is not None:
@@ -381,7 +385,8 @@ def _validate_bill_update(bill: BillSettings) -> dict:
                 status_code=400, detail=f"Unknown personality: {data['personality']}"
             )
 
-    if "harness" in data:
+    if "harness" in data and data["harness"] != get_settings().get("bill", {}).get("harness"):
+        # Same unchanged-value allowance as defaultAgent: the modal always sends it.
         _require_usable_provider(data["harness"])
 
     if "customPersonality" in data and len(data["customPersonality"]) > _MAX_CUSTOM_PERSONALITY:
