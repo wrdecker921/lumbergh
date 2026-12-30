@@ -41,7 +41,7 @@ const stubBrowser = (fetchMock: ReturnType<typeof serve>) => {
 }
 
 describe('SelfUpdateNotice', () => {
-  it('OK on an update marks it seen, then drops the old app and reloads', async () => {
+  it('Reload on an update marks it seen, then drops the old app and reloads', async () => {
     const calls = stubBrowser(serve({ enabled: true, state: 'updated', tag: 'ship/x' }))
     render(<SelfUpdateNotice />)
     fireEvent.click(await screen.findByText('Reload'))

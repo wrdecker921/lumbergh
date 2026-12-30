@@ -5,6 +5,7 @@ import LoginPage from './pages/LoginPage'
 import SessionDetail from './pages/SessionDetail'
 import TerminalWindow from './pages/TerminalWindow'
 import SelfUpdateNotice from './components/SelfUpdateNotice'
+import NewVersionHint from './components/NewVersionHint'
 import ShipWatchNotice from './components/ShipWatchNotice'
 import AttentionNotifier from './components/AttentionNotifier'
 import ErrorBoundary from './components/ErrorBoundary'
@@ -40,6 +41,7 @@ function App() {
           </div>
         </div>
         <SelfUpdateNotice />
+        <NewVersionHint />
         <ShipWatchNotice />
         <AttentionNotifier />
         <Toaster />
