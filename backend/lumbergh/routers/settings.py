@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from lumbergh import bill as bill_bundle
 from lumbergh.db_utils import get_settings_db
 from lumbergh.git_identity import DEFAULT_LOOKBACK, DEFAULT_MAX_AGE_DAYS, MAX_LOOKBACK
-from lumbergh.providers import DEFAULT_PROVIDER, PROVIDERS
+from lumbergh.providers import DEFAULT_PROVIDER, PROVIDERS, enabled_providers, is_enabled
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
@@ -178,6 +178,18 @@ def _ensure_installation_id() -> str:
     return installation_id
 
 
+def _require_usable_provider(key: str) -> None:
+    """400 unless `key` is a registered provider this machine may launch."""
+    if key not in PROVIDERS:
+        raise HTTPException(status_code=400, detail=f"Unknown agent provider: {key}")
+    if not is_enabled(key):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Agent provider '{key}' is switched off on this machine "
+            "(see LUMBERGH_AGY in workstation.env).",
+        )
+
+
 def get_settings() -> dict:
     """Get current settings, deep merged with defaults."""
     _ensure_installation_id()
@@ -230,7 +242,7 @@ async def read_settings():
         **response,
         "isFirstRun": is_first_run,
         "aiConfigured": _is_ai_configured(settings),
-        "agentProviders": PROVIDERS,
+        "agentProviders": enabled_providers(),
         "passwordSet": bool(env_pw or config_pw),
         "passwordSource": password_source,
     }
@@ -327,11 +339,7 @@ def _validate_updates(updates: SettingsUpdate) -> dict[str, object]:
     _validate_mine_filter(updates, update_data)
 
     if updates.defaultAgent is not None:
-        if updates.defaultAgent not in PROVIDERS:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Unknown agent provider: {updates.defaultAgent}",
-            )
+        _require_usable_provider(updates.defaultAgent)
         update_data["defaultAgent"] = updates.defaultAgent
 
     if updates.tabVisibility is not None:
@@ -373,8 +381,8 @@ def _validate_bill_update(bill: BillSettings) -> dict:
                 status_code=400, detail=f"Unknown personality: {data['personality']}"
             )
 
-    if "harness" in data and data["harness"] not in PROVIDERS:
-        raise HTTPException(status_code=400, detail=f"Unknown agent provider: {data['harness']}")
+    if "harness" in data:
+        _require_usable_provider(data["harness"])
 
     if "customPersonality" in data and len(data["customPersonality"]) > _MAX_CUSTOM_PERSONALITY:
         raise HTTPException(

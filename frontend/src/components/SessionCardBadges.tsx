@@ -8,6 +8,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   aider: 'Aider',
   codex: 'Codex CLI',
   pi: 'Pi',
+  agy: 'Antigravity CLI',
 }
 
 interface Props {

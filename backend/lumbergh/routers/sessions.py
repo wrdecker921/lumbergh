@@ -265,13 +265,13 @@ def create_tmux_session(
 
 def recreate_tmux_session(name: str, workdir: Path, meta: dict) -> None:
     """Bring back a session tmux lost (a reboot). One the PR queue opened resumes a conversation
-    that holds a PR's text, so it comes back with its guard."""
-    if meta.get("type") == "pr_review":
-        from lumbergh.review_queue import guarded
+    that holds a PR's text, so it comes back with its guard.
 
-        create_tmux_session(name, workdir, guarded(get_launch_command("claude-code")))
-    else:
-        create_tmux_session(name, workdir)
+    Resolves through `_relaunch_command`, so the session comes back on its own
+    provider (the old copy here dropped it and always started Claude). Raises
+    HTTPException for a queue guard failure and ProviderDisabledError for a provider
+    this machine has not opted into — callers on the boot path log and skip."""
+    create_tmux_session(name, workdir, _relaunch_command(meta))
 
 
 def create_tmux_window(

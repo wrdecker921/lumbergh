@@ -28,7 +28,7 @@ GH_OPTIONS_WITH_VALUE = {"-R", "--repo", "--hostname"}
 SENDS = {
     *("curl", "wget", "nc", "ncat", "socat", "ssh", "scp", "sftp", "ftp", "telnet", "rsync"),
     *("openssl", "hub", "glab", "aws", "az", "gcloud", "kubectl", "twine"),
-    *("lb", "lb-send", "lb-spin", "tmux", "claude", "codex"),
+    *("lb", "lb-send", "lb-spin", "tmux", "claude", "codex", "agy", "gemini"),
 }
 SENDS_ANYWHERE = [
     (r"\bgit\b[^;|&\n]*\b(push|send-pack|send-email)\b", "git push"),

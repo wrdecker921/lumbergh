@@ -11,8 +11,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
+from fastapi import HTTPException
+
 from lumbergh import session_attention, usage
 from lumbergh.constants import TMUX_CMD
+from lumbergh.providers import ProviderDisabledError
 from lumbergh.tmux_pty import (
     IS_WINDOWS,
     TmuxPtySession,
@@ -144,6 +147,32 @@ class ManagedSession:
     applied_size: tuple[int, int] | None = None
 
 
+def _recreate_lost_session(session_name: str, workdir: Path, meta: dict) -> None:
+    """Recreate a tmux-lost session, translating refusals for the boot path.
+
+    Outside a request there is no HTTP response to carry an error, so everything
+    becomes the ValueError callers already treat as "this session cannot come
+    back", with the reason in the log.
+    """
+    from lumbergh.routers.sessions import recreate_tmux_session
+
+    try:
+        recreate_tmux_session(session_name, workdir, meta)
+    except ProviderDisabledError as gated:
+        # A stored session whose provider this machine has not opted into (e.g.
+        # restored from another machine's backup) is skipped, never relaunched
+        # as Claude.
+        logger.warning(f"Not recreating '{session_name}': {gated}")
+        raise ValueError(str(gated))
+    except RuntimeError as create_err:
+        logger.error(f"Failed to create tmux session: {create_err}")
+        raise ValueError(f"Failed to recreate session: {create_err}")
+    except HTTPException as http_err:
+        # _relaunch_command signals a queue-guard failure this way.
+        logger.error(f"Not recreating '{session_name}': {http_err.detail}")
+        raise ValueError(str(http_err.detail))
+
+
 class SessionManager:
     """
     Singleton manager for PTY sessions.
@@ -194,7 +223,7 @@ class SessionManager:
         capture-pane at that size, and the client renders a mangled snapshot
         until it sends a delayed resize message.
         """
-        from lumbergh.routers.sessions import get_stored_sessions, recreate_tmux_session
+        from lumbergh.routers.sessions import get_stored_sessions
 
         is_new_pty = False
         async with self._lock:
@@ -218,11 +247,7 @@ class SessionManager:
                             logger.info(
                                 f"Auto-recreating tmux session: {session_name} in {workdir}"
                             )
-                            try:
-                                recreate_tmux_session(session_name, workdir, session_meta)
-                            except RuntimeError as create_err:
-                                logger.error(f"Failed to create tmux session: {create_err}")
-                                raise ValueError(f"Failed to recreate session: {create_err}")
+                            _recreate_lost_session(session_name, workdir, session_meta)
                             pty.spawn()  # Retry
                             logger.info(f"Successfully recreated session: {session_name}")
                         else:

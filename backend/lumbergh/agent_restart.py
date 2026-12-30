@@ -25,7 +25,7 @@ POLL_SECONDS = 0.25
 # A moment for the shell to print its prompt after the agent exits.
 PROMPT_SETTLE_SECONDS = 0.5
 # Arguments that mark an agent process as remote control rather than a chat.
-REMOTE_ARGS = frozenset({"remote", "remote-control"})
+REMOTE_ARGS = frozenset({"remote", "remote-control", "--remote-control"})
 
 
 class RestartRefusedError(Exception):

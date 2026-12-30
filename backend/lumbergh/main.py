@@ -16,7 +16,7 @@ from pathlib import Path
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
@@ -46,6 +46,7 @@ from lumbergh.models import (
     SendInput,
     TmuxCommand,
 )
+from lumbergh.providers import ProviderDisabledError
 from lumbergh.routers import agent, ai, backup, cloud, notes, sessions, settings, shared, tmux
 from lumbergh.routers import bill as bill_router
 from lumbergh.routers import claude_telemetry as claude_telemetry_router
@@ -201,6 +202,15 @@ class ETagMiddleware(BaseHTTPMiddleware):
 
 
 app = FastAPI(title="Lumbergh", description="Tmux session supervisor", lifespan=lifespan)
+
+
+@app.exception_handler(ProviderDisabledError)
+async def _provider_disabled(_request: Request, exc: ProviderDisabledError) -> Response:
+    # One handler instead of try/except at every launch path: a gated provider
+    # (see providers.is_enabled) is a client mistake, not a server fault.
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
 app.include_router(auth_router)
 app.include_router(ai.router)
 app.include_router(notes.router)

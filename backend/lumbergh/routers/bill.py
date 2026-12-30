@@ -465,10 +465,13 @@ def summon():
     if resolved is not None:
         return resolved
 
-    from lumbergh.providers import get_launch_command
+    from lumbergh.providers import ProviderDisabledError, get_launch_command
 
     harness = _harness()
-    launch_command = get_launch_command(harness, _settings().get("defaultAgent"))
+    try:
+        launch_command = get_launch_command(harness, _settings().get("defaultAgent"))
+    except ProviderDisabledError as e:
+        raise _fail("harness", str(e), "opt this machine in or configure another harness")
 
     binary = _harness_binary(launch_command)
     if binary and shutil.which(binary) is None:
@@ -872,7 +875,21 @@ def spawn(body: SpawnBody):
     brief, repo, name = _checked_request(body)
     target = format_target(body.into, name) if body.into else name
 
+    from lumbergh.providers import ProviderDisabledError, get_launch_command
     from lumbergh.routers.settings import get_settings
+
+    # Resolve the launch command first: a provider this machine refuses (gated, see
+    # providers.is_enabled) fails the spawn before there is a worktree to unwind.
+    # `fresh`: a worker is spawned to do the work its brief describes, never to pick up
+    # whatever conversation last ran in this directory. Worktree paths are derived from
+    # the branch name and so get reused, and a resumed agent answers the brief with its
+    # predecessor's already-delivered outcome.
+    try:
+        launch = get_launch_command(
+            body.agent_provider, get_settings().get("defaultAgent"), fresh=True
+        )
+    except ProviderDisabledError as e:
+        raise _fail("agent", str(e), "opt this machine in or pass another --agent")
 
     mode = body.delivery or worktrees.read_delivery_mode(repo)
     created = worktrees.create(
@@ -896,7 +913,6 @@ def spawn(body: SpawnBody):
 
     workdir = Path(created["path"])
     from lumbergh.agent_cli import skill
-    from lumbergh.providers import get_launch_command
 
     # Best-effort, before the agent boots and reads its skills: a worker should always have
     # the ship/scout contract available, so the brief needn't restate it. Never fail a spawn
@@ -906,11 +922,6 @@ def spawn(body: SpawnBody):
     except Exception:
         logger.warning("could not install worker skills for %s", target, exc_info=True)
 
-    # `fresh`: a worker is spawned to do the work its brief describes, never to pick up
-    # whatever conversation last ran in this directory. Worktree paths are derived from
-    # the branch name and so get reused, and a resumed agent answers the brief with its
-    # predecessor's already-delivered outcome.
-    launch = get_launch_command(body.agent_provider, get_settings().get("defaultAgent"), fresh=True)
     try:
         if body.into:
             create_tmux_window(body.into, name, workdir, launch_command=launch)
