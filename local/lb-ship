@@ -33,6 +33,10 @@
 #   8. dev brought level with prod (when LUMBERGH_DEV_CHECKOUT is set): a three-way merge of
 #      the new commit into dev, keeping dev's own work; a conflict is given back untouched and
 #      reported. A dev that cannot be levelled is reported, not undone: the ship is done by then.
+#   9. tidy-up, which never fails a ship that landed: the shipped branch's own worktree is
+#      removed when it is clean, nothing runs in it and the branch is all in prod (the branch
+#      stays); rollback branches beyond the newest 5 (LB_SHIP_KEEP_ROLLBACKS) go when they
+#      are all in prod. What cannot be tidied is said and left.
 # Each run adds one JSON line to ~/.config/lumbergh/ship-log.jsonl (shipped or stopped, why).
 # Steps 3 and 5 ask the local Lumbergh without credentials: with a Lumbergh password set they
 # get 401, which counts as busy, so every ship stops there (safe, but it cannot ship).
@@ -179,15 +183,14 @@ early() {
   [ -z "$out" ] || { echo "the stamp name $name is taken on the fork: git fetch $REMOTE 'refs/tags/ship/*:refs/tags/ship/*', then ship again"; return 0; }
   # The secret check must be installed: git skips a hook that is missing, and the fork is public.
   local hook
-  hook=$(git rev-parse --git-path hooks/pre-push)
-  hook=$(cd "$(dirname "$hook")" 2>/dev/null && pwd)/$(basename "$hook")
-  local fix="git -C '$PWD' show ${target:0:12}:.githooks/pre-push > '$hook' && chmod 755 '$hook'"
+  hook=$(git rev-parse --path-format=absolute --git-path hooks/pre-push)
+  local fix="mkdir -p '$(dirname "$hook")' && git -C '$PWD' show ${target:0:12}:.githooks/pre-push > '$hook' && chmod 755 '$hook'"
   if git cat-file -e "$target:.githooks/pre-push" 2>/dev/null; then
     [ -x "$hook" ] || { echo "the secret check is not installed: $fix"; return 0; }
     git show "$target:.githooks/pre-push" | cmp -s - "$hook" ||
       { echo "the installed secret check is not the one this ship brings: $fix"; return 0; }
   else
-    [ -x "$hook" ] || { echo "the secret check is not installed: install -m755 .githooks/pre-push '$hook'"; return 0; }
+    [ -x "$hook" ] || { echo "the secret check is not installed: install -Dm755 .githooks/pre-push '$hook'"; return 0; }
   fi
   # Exactly what each door will push, without sending: reachability, rights, the
   # fast-forward, and the pre-push hook (the secret check) over the commits that would land.
@@ -348,3 +351,70 @@ fi
 
 record shipped "${dev_note:-ok}"
 step "shipped ${target:0:12} as $tag"
+
+# -- 9. tidy up what this ship leaves behind -----------------------------------------------------
+# The ship has landed: nothing here can undo it or fail it. Whatever cannot be tidied is said
+# and left as it was.
+KEEP_ROLLBACKS="${LB_SHIP_KEEP_ROLLBACKS:-5}"
+in_use() {  # does any process have its working folder inside $1?
+  local d
+  for d in /proc/[0-9]*/cwd; do
+    case "$(readlink "$d" 2>/dev/null)/" in "$1"/*) return 0 ;; esac
+  done
+  return 1
+}
+tidy_worktree() {  # the shipped branch's own worktree, when it is clean and all in prod
+  [ "$DOOR" = branch ] || return 0
+  git rev-parse -q --verify "refs/heads/$REF" >/dev/null || return 0  # a commit, not a branch
+  case "$REF" in dev | "$BRANCH") echo "tidy: left the $REF worktree (a branch lb-ship keeps)"; return 0 ;; esac
+  local wt
+  wt=$(git worktree list --porcelain | awk -v want="branch refs/heads/$REF" \
+    '/^worktree /{w=substr($0, 10)} $0 == want {print w}')
+  [ -n "$wt" ] || return 0
+  local real keep
+  real=$(readlink -f "$wt")
+  for keep in "$REPO" "${DEV:-}" "${FRICTION:-}"; do  # as resolved paths: /home may be a link
+    [ -n "$keep" ] && [ "$real" = "$(readlink -f "$keep")" ] &&
+      { echo "tidy: left the worktree $wt (it is a checkout lb-ship keeps)"; return 0; }
+  done
+  git merge-base --is-ancestor "refs/heads/$REF" HEAD ||
+    { echo "tidy: left the worktree $wt ($REF has commits that are not in prod)"; return 0; }
+  local st
+  st=$(git -C "$wt" status --porcelain --ignored=matching 2>&1) ||
+    { echo "tidy: left the worktree $wt (git status failed there)"; return 0; }
+  grep -qv -e '^!! ' -e '^$' <<<"$st" &&
+    { echo "tidy: left the worktree $wt (it has uncommitted or untracked files)"; return 0; }
+  # Ignored files go with the folder: only ones that can be rebuilt may (a venv, node_modules,
+  # caches, a build). Anything else ignored (.env, data/, keys, logs) keeps the worktree.
+  local kept
+  kept=$(sed -n 's/^!! //p' <<<"$st" |
+    grep -Ev '(^|/)(\.venv|venv|node_modules|__pycache__|\.pytest_cache|\.ruff_cache|\.mypy_cache|dist|build|\.vite|coverage)(/|$)|\.pyc$' |
+    head -n 3 | tr '\n' ' ')
+  [ -z "$kept" ] ||
+    { echo "tidy: left the worktree $wt (it has ignored files that cannot be rebuilt: ${kept% })"; return 0; }
+  if in_use "$real"; then echo "tidy: left the worktree $wt (something is running in it)"; return 0; fi
+  git worktree remove "$wt" 2>/dev/null ||
+    { echo "tidy: left the worktree $wt (git would not remove it)"; return 0; }
+  step "tidy: removed the worktree $wt (its branch $REF stays)"
+}
+tidy_rollbacks() {  # of those all in prod, keep the newest KEEP_ROLLBACKS (most commits behind)
+  local b ranked="" n=0 gone=0 left=0 stuck=0
+  for b in $(git for-each-ref --format='%(refname:short)' 'refs/heads/rollback/prod-before-*'); do
+    if git merge-base --is-ancestor "$b" HEAD; then
+      ranked+="$(git rev-list --count "$b") $b"$'\n'
+    else
+      left=$((left + 1))  # not on prod's line: not lb-ship's to judge
+    fi
+  done
+  for b in $(sort -rn -k1,1 <<<"$ranked" | cut -d' ' -f2); do
+    n=$((n + 1))
+    [ "$n" -gt "$KEEP_ROLLBACKS" ] || continue
+    if git branch -q -d "$b" 2>/dev/null; then gone=$((gone + 1)); else stuck=$((stuck + 1)); fi
+  done
+  [ "$gone" = 0 ] || step "tidy: removed $gone old rollback branch(es), kept the newest $KEEP_ROLLBACKS"
+  [ "$left" = 0 ] || echo "tidy: left $left rollback branch(es) that are not all in prod"
+  [ "$stuck" = 0 ] || echo "tidy: left $stuck old rollback branch(es) git would not delete (checked out somewhere?)"
+}
+tidy_worktree || echo "tidy: the worktree step failed; nothing else changed"
+tidy_rollbacks || echo "tidy: the rollback step failed; nothing else changed"
+exit 0

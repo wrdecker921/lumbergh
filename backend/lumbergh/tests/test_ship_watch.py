@@ -3,7 +3,12 @@ And the review receipt it relies on (ship_review). lb-ship itself is run for rea
 test_lb_ship.py."""
 
 import asyncio
+import os
+import signal
 import subprocess
+import sys
+import time
+from pathlib import Path
 
 import pytest
 
@@ -399,3 +404,85 @@ def test_a_waiting_pr_stays_waiting_until_the_ship_log_says_shipped(monkeypatch)
     sw.write_state({**sw.read_state(), "seen": True})
     asyncio.run(sw.run_once("notify"))
     assert sw.read_state()["state"] == "waiting"
+
+
+STOPPED_REVIEW = """
+import sys, time
+from pathlib import Path
+from lumbergh import ship_review
+repo, started = Path(sys.argv[1]), Path(sys.argv[2])
+ship_review.REPO = repo
+def slow(_prompt, workdir):
+    started.write_text(str(workdir))
+    time.sleep(60)
+ship_review._run_reviewer = slow
+sys.exit(ship_review.main(["HEAD", "--base", "HEAD~1"]))
+"""
+
+
+def _default_signals():
+    for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(s, signal.SIG_DFL)
+
+
+@pytest.mark.parametrize("sig", ["TERM", "HUP", "INT"])
+def test_a_stopped_review_removes_its_copy_and_writes_no_receipt(tmp_path, sig):
+    repo = tmp_path / "repo"
+    git = ["git", "-c", "user.email=t@t", "-c", "user.name=t", "-C", str(repo)]
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    for n in (1, 2):
+        (repo / "f.txt").write_text(f"{n}\n")
+        subprocess.run([*git, "add", "f.txt"], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", str(n)], check=True)
+    started = tmp_path / "started"
+    env = {**os.environ, "LUMBERGH_SHIP_REVIEWS": str(tmp_path / "reviews")}
+    p = subprocess.Popen(
+        [sys.executable, "-c", STOPPED_REVIEW, str(repo), str(started)],
+        env=env, cwd=os.path.dirname(os.path.dirname(ship_review.__file__)),
+        preexec_fn=_default_signals,  # a background job starts with SIGINT ignored
+    )  # fmt: skip
+    for _ in range(200):
+        if started.exists():
+            break
+        time.sleep(0.05)
+    work = Path(started.read_text())
+    assert work.exists()
+    p.send_signal(getattr(signal, f"SIG{sig}"))
+    assert p.wait(timeout=20) == 128 + getattr(signal, f"SIG{sig}")
+    assert not work.exists()
+    assert not work.parent.exists()  # the throwaway folder too
+    listed = subprocess.run([*git, "worktree", "list"], capture_output=True, text=True).stdout
+    assert str(work) not in listed
+    assert not (tmp_path / "reviews").exists() or not any((tmp_path / "reviews").iterdir())
+
+
+def test_a_review_under_nohup_survives_a_hangup(tmp_path):
+    repo = tmp_path / "repo"
+    git = ["git", "-c", "user.email=t@t", "-c", "user.name=t", "-C", str(repo)]
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    for n in (1, 2):
+        (repo / "f.txt").write_text(f"{n}\n")
+        subprocess.run([*git, "add", "f.txt"], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", str(n)], check=True)
+    started = tmp_path / "started"
+    env = {**os.environ, "LUMBERGH_SHIP_REVIEWS": str(tmp_path / "reviews")}
+    p = subprocess.Popen(
+        [sys.executable, "-c", STOPPED_REVIEW, str(repo), str(started)],
+        env=env, cwd=os.path.dirname(os.path.dirname(ship_review.__file__)),
+        preexec_fn=lambda: (_default_signals(), signal.signal(signal.SIGHUP, signal.SIG_IGN)),
+    )  # fmt: skip
+    try:
+        for _ in range(200):
+            if started.exists():
+                break
+            time.sleep(0.05)
+        p.send_signal(signal.SIGHUP)
+        time.sleep(0.5)
+        assert p.poll() is None  # still reviewing
+        work = Path(started.read_text())
+        p.send_signal(signal.SIGTERM)
+        assert p.wait(timeout=20) == 128 + signal.SIGTERM
+        assert not work.exists()
+    finally:
+        if p.poll() is None:
+            p.kill()

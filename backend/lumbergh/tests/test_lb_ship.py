@@ -653,3 +653,214 @@ def test_something_that_breaks_during_the_wait_is_caught_after_it(m):
     assert "is taken on the fork" in r.stderr
     assert _git(m.prod, "rev-parse", "HEAD") == before
     assert not (m.tmp / "updates").exists()
+
+
+# -- 9. tidy-up ---------------------------------------------------------------------------------
+
+
+def test_the_shipped_branchs_own_worktree_goes_and_the_branch_stays(m):
+    c = _feature(m)
+    _receipt(m, c)
+    wt = m.tmp / "feature-wt"
+    _git(m.prod, "worktree", "add", "-q", str(wt), "feature")
+    r = _ship(m, "--branch", "feature")
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert f"tidy: removed the worktree {wt}" in r.stdout
+    assert not wt.exists()
+    assert _git(m.prod, "rev-parse", "feature") == c
+    assert m.dev.exists()  # dev is never tidied
+
+
+@pytest.mark.parametrize("dirt", ["untracked", "modified"])
+def test_a_worktree_with_work_in_it_is_left_and_the_ship_still_succeeds(m, dirt):
+    c = _feature(m)
+    _receipt(m, c)
+    wt = m.tmp / "feature-wt"
+    _git(m.prod, "worktree", "add", "-q", str(wt), "feature")
+    (wt / ("new.txt" if dirt == "untracked" else "app.txt")).write_text("work\n")
+    r = _ship(m, "--branch", "feature")
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert f"tidy: left the worktree {wt} (it has uncommitted or untracked files)" in r.stdout
+    assert (wt / ("new.txt" if dirt == "untracked" else "app.txt")).read_text() == "work\n"
+    assert _log(m)[-1]["state"] == "shipped"
+
+
+def test_a_worktree_something_runs_in_is_left(m):
+    c = _feature(m)
+    _receipt(m, c)
+    wt = m.tmp / "feature-wt"
+    _git(m.prod, "worktree", "add", "-q", str(wt), "feature")
+    sleeper = subprocess.Popen(["sleep", "60"], cwd=wt)
+    try:
+        r = _ship(m, "--branch", "feature")
+    finally:
+        sleeper.kill()
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert "(something is running in it)" in r.stdout
+    assert wt.exists()
+
+
+def test_only_the_newest_five_rollback_branches_are_kept(m):
+    # Six earlier prods on prod's own line, each with its rollback branch.
+    for i in range(6):
+        _commit(m.prod, "history.txt", f"{i}\n", f"prod {i}")
+        _git(m.prod, "branch", f"rollback/prod-before-old{i}-2026-01-0{i + 1}")
+    _git(m.prod, "push", "-q", "fork", "my-local-changes")
+    _git(m.prod, "branch", "rollback/dev-before-something", "HEAD~3")  # not lb-ship's: kept
+    off = _commit(m.prod, "x.txt", "x\n", "never in prod")
+    _git(m.prod, "reset", "-q", "--hard", "HEAD~1")
+    _git(m.prod, "branch", "rollback/prod-before-off-2026-01-09", off)  # not in prod: kept
+    c = _feature(m)
+    _receipt(m, c)
+    r = _ship(m, "--branch", "feature")
+    assert r.returncode == 0, r.stderr + r.stdout
+    left = set(_git(m.prod, "branch", "--list", "rollback/*", "--format=%(refname:short)").split())
+    assert left == {
+        "rollback/prod-before-old2-2026-01-03",
+        "rollback/prod-before-old3-2026-01-04",
+        "rollback/prod-before-old4-2026-01-05",
+        "rollback/prod-before-old5-2026-01-06",
+        _log(m)[-1]["rollback"],  # the newest: this ship's own
+        "rollback/dev-before-something",
+        "rollback/prod-before-off-2026-01-09",
+    }
+    assert "tidy: removed 2 old rollback branch(es), kept the newest 5" in r.stdout
+    assert "tidy: left 1 rollback branch(es) that are not all in prod" in r.stdout
+
+
+def test_a_failed_tidy_up_never_fails_a_ship_that_landed(m):
+    c = _feature(m)
+    _receipt(m, c)
+    wt = m.tmp / "feature-wt"
+    _git(m.prod, "worktree", "add", "-q", str(wt), "feature")
+    _git(m.prod, "worktree", "lock", str(wt))  # git will refuse to remove it
+    r = _ship(m, "--branch", "feature")
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert f"tidy: left the worktree {wt} (git would not remove it)" in r.stdout
+    assert _git(m.hub, "rev-parse", "my-local-changes") == c
+
+
+def test_the_fix_line_for_a_missing_hooks_folder_makes_the_folder(m):
+    c = _feature(m)
+    _receipt(m, c)
+    shutil.rmtree(m.prod / ".git" / "hooks")
+    r = _ship(m, "--branch", "feature")
+    assert r.returncode == 1
+    hooks = m.prod / ".git" / "hooks"
+    assert f"install -Dm755 .githooks/pre-push '{hooks}/pre-push'" in r.stderr  # -D: makes it
+
+
+def test_something_that_starts_during_the_second_checks_sends_it_back_to_waiting(m):
+    c = _feature(m)
+    _receipt(m, c)
+    # The stand-in secret check counts its runs; on the second (the checks after the wait)
+    # it makes Lumbergh busy for two seconds, as a session starting just then would.
+    count, busy = m.tmp / "hook-runs", m.tmp / "busy"
+    hook = m.prod / ".git" / "hooks" / "pre-push"
+    hook.write_text(
+        "#!/bin/sh\ncat >/dev/null\n"
+        f'n=$(($(cat "{count}" 2>/dev/null || echo 0) + 1)); echo $n > "{count}"\n'
+        f'if [ $n = 2 ]; then touch "{busy}"; (sleep 2; rm -f "{busy}") >/dev/null 2>&1 & fi\n'
+        "exit 0\n"
+    )
+    hook.chmod(0o755)
+    m.env["LB_SHIP_BUSY_POLL"] = "1"
+    r = _ship(m, "--branch", "feature", "--wait-busy", "10")
+    assert r.returncode == 0, r.stderr + r.stdout
+    # before the wait, after it, again after the second wait, then the real push
+    assert count.read_text().strip() == "4"
+    assert _git(m.hub, "rev-parse", "my-local-changes") == c
+
+
+@pytest.mark.parametrize(
+    ("rel", "goes"),
+    [
+        (".env", False),
+        ("data/results.json", False),
+        ("node_modules/x/index.js", True),
+        ("backend/.venv/bin/python", True),
+        ("pkg/__pycache__/m.pyc", True),
+    ],
+)
+def test_ignored_files_keep_the_worktree_unless_they_can_be_rebuilt(m, rel, goes):
+    c = _feature(m)
+    _receipt(m, c)
+    wt = m.tmp / "feature-wt"
+    _git(m.prod, "worktree", "add", "-q", str(wt), "feature")
+    info = Path(_git(wt, "rev-parse", "--git-common-dir")) / "info"
+    info.mkdir(parents=True, exist_ok=True)
+    (info / "exclude").write_text(".env\ndata/\nnode_modules/\n.venv/\n__pycache__/\n")
+    (wt / rel).parent.mkdir(parents=True, exist_ok=True)
+    (wt / rel).write_text("x\n")
+    r = _ship(m, "--branch", "feature")
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert wt.exists() is not goes
+    if not goes:
+        assert "it has ignored files that cannot be rebuilt" in r.stdout
+
+
+def test_the_dev_checkout_named_through_a_link_is_never_tidied_whatever_it_holds(m):
+    link = m.tmp / "link-to-dev"
+    link.symlink_to(m.dev)
+    m.env["LUMBERGH_DEV_CHECKOUT"] = str(link)
+    c = _feature(m)
+    _receipt(m, c)
+    _git(m.dev, "checkout", "-q", "feature")  # the shipped branch, in dev's own checkout
+    r = _ship(m, "--branch", "feature")
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert f"tidy: left the worktree {m.dev} (it is a checkout lb-ship keeps)" in r.stdout
+    assert m.dev.exists()
+
+
+def test_dev_is_never_tidied_even_when_its_checkout_is_not_named(m):
+    del m.env["LUMBERGH_DEV_CHECKOUT"]
+    c = _commit(m.dev, "app.txt", "from dev\n", "feat: on dev")
+    _receipt(m, c)
+    r = _ship(m, "--branch", "dev")
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert "tidy: left the dev worktree (a branch lb-ship keeps)" in r.stdout
+    assert m.dev.exists()
+
+
+def test_a_busy_worktree_named_through_a_link_is_still_seen_as_busy(m):
+    c = _feature(m)
+    _receipt(m, c)
+    real = m.tmp / "real"
+    real.mkdir()
+    link = m.tmp / "linked"
+    link.symlink_to(real)
+    wt = link / "feature-wt"  # git records the linked path; /proc shows the real one
+    _git(m.prod, "worktree", "add", "-q", str(wt), "feature")
+    sleeper = subprocess.Popen(["sleep", "60"], cwd=wt)
+    try:
+        r = _ship(m, "--branch", "feature")
+    finally:
+        sleeper.kill()
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert "(something is running in it)" in r.stdout
+    assert wt.exists()
+
+
+def test_a_worktree_git_cannot_read_is_left(m):
+    c = _feature(m)
+    _receipt(m, c)
+    wt = m.tmp / "feature-wt"
+    _git(m.prod, "worktree", "add", "-q", str(wt), "feature")
+    (wt / ".git").write_text("gitdir: /nonexistent/worktree\n")  # git status fails there
+    r = _ship(m, "--branch", "feature")
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert wt.exists()
+    assert "tidy: left the worktree" in r.stdout
+
+
+def test_the_fix_line_for_the_repos_own_secret_check_makes_the_hooks_folder(m):
+    _git(m.prod, "checkout", "-q", "-b", "feature")
+    _commit(m.prod, ".githooks/pre-push", "#!/bin/sh\nexit 0\n", "the secret check")
+    c = _commit(m.prod, "app.txt", "v2\n", "feat: a change")
+    _git(m.prod, "checkout", "-q", "my-local-changes")
+    _receipt(m, c)
+    shutil.rmtree(m.prod / ".git" / "hooks")
+    r = _ship(m, "--branch", "feature")
+    assert r.returncode == 1
+    hooks = m.prod / ".git" / "hooks"
+    assert f"mkdir -p '{hooks}' && git -C" in r.stderr

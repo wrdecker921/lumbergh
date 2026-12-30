@@ -20,6 +20,7 @@ import logging
 import os
 import re
 import secrets
+import signal
 import subprocess
 import sys
 import tempfile
@@ -162,8 +163,8 @@ def _review(base: str, target: str) -> tuple[str, str, float | None]:
     )
     with tempfile.TemporaryDirectory(prefix="lb-ship-review-") as tmp:
         work = Path(tmp) / "tree"
-        _git("worktree", "add", "--quiet", "--detach", str(work), target)
-        try:
+        try:  # the add inside: a stop right after it still removes the worktree's entry
+            _git("worktree", "add", "--quiet", "--detach", str(work), target)
             text, cost = _run_reviewer(prompt, work)
         finally:
             try:
@@ -173,11 +174,32 @@ def _review(base: str, target: str) -> tuple[str, str, float | None]:
     return verdict_of(text), text, cost
 
 
+def _stop_cleanly() -> None:
+    """A review that is stopped (kill, a closed terminal) still removes its throwaway copy:
+    the signal becomes an exit, so the ``finally`` around the reviewer runs. It writes no
+    receipt, so a stopped review never counts."""
+
+    sigs = [
+        s
+        for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+        if signal.getsignal(s) is not signal.SIG_IGN
+    ]  # nohup's ignored SIGHUP stays so
+
+    def stop(signum: int, _frame: object) -> None:
+        for s in sigs:  # a second signal must not cut the cleanup short
+            signal.signal(s, signal.SIG_IGN)
+        raise SystemExit(128 + signum)
+
+    for sig in sigs:
+        signal.signal(sig, stop)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Fresh review that gates a ship")
     ap.add_argument("target")
     ap.add_argument("--base", default="HEAD")
     args = ap.parse_args(argv)
+    _stop_cleanly()
     verdict, text, cost = review(args.base, args.target)
     print(text)
     print(f"\n== {verdict} (cost {cost if cost is not None else '?'})", file=sys.stderr)

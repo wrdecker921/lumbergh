@@ -308,7 +308,9 @@ Map, one line per fork feature, with its main files:
 Must follow:
 
 - Changes land by a ship on Billy's word, and every ship runs `local/lb-ship` on the desktop
-  (fresh review, rollback branch, restart, signed stamp, push, dev level). A PR merged on
+  (fresh review, rollback branch, restart, signed stamp, push, dev level, tidy-up). Ships and
+  bulk deletes need Billy's own clear yes for the named step, wherever in the project he gives
+  it; no exact wording. A PR merged on
   GitHub waits for his word: the desktop's page says it is waiting, and "ship" in the chat
   finishes it (`lb-ship --fork-tip --expect <tip> --pr N --check-pr`). Only if the file
   `~/.config/lumbergh/ship-on-merge` exists does the desktop finish a merge by itself.
