@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { agentOptions } from '../utils/agentOptions'
 import { isNotifyEnabled, setNotifyEnabled } from '../utils/attentionNotifications'
 
 interface Props {
@@ -306,7 +307,7 @@ export default function GeneralSettings({
               onChange={(e) => onDefaultAgentChange(e.target.value)}
               className="w-full px-3 py-2 bg-input-bg text-text-primary rounded-[var(--radius-lg)] border border-input-border focus:outline-none focus:border-action/50 text-sm"
             >
-              {Object.entries(agentProviders).map(([key, provider]) => (
+              {agentOptions(agentProviders, defaultAgent).map(([key, provider]) => (
                 <option key={key} value={key}>
                   {provider.label}
                 </option>

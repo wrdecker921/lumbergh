@@ -341,3 +341,33 @@ def test_pr_review_recreate_ignores_a_drifted_default(monkeypatch):
     )
     launch = sessions._relaunch_command({"type": "pr_review"})
     assert launch.startswith("claude --settings ")
+
+
+@pytest.mark.asyncio
+async def test_refused_scratch_leaves_no_orphan_repo(monkeypatch):
+    """The one-click scratch session must refuse a gated default BEFORE
+    creating its folder and repo, or every click leaves another orphan."""
+    from lumbergh.routers import sessions
+
+    inited: list[object] = []
+    monkeypatch.setattr(sessions, "_init_repo", lambda wd: inited.append(wd))
+    monkeypatch.setattr("lumbergh.routers.settings.get_settings", lambda: {"defaultAgent": "agy"})
+
+    with pytest.raises(ProviderDisabledError):
+        await sessions.create_scratch_session()
+    assert inited == []
+
+
+def test_forking_a_gated_session_names_the_gate(monkeypatch, tmp_path):
+    """The refusal must say the provider is switched off, not pretend the
+    session has no conversation to fork."""
+    from lumbergh.models import CreateSessionRequest
+    from lumbergh.routers import sessions
+
+    monkeypatch.setattr(
+        sessions,
+        "get_stored_sessions",
+        lambda: {"s": {"type": "direct", "agent_provider": "agy", "workdir": str(tmp_path)}},
+    )
+    with pytest.raises(ProviderDisabledError, match="switched off on this machine"):
+        sessions._fork_launch_command(CreateSessionRequest(name="f", fork_from="s"))

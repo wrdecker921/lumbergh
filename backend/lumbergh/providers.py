@@ -51,6 +51,15 @@ def enabled_providers() -> dict[str, dict[str, str]]:
     return {key: entry for key, entry in PROVIDERS.items() if is_enabled(key)}
 
 
+def require_enabled(provider: str) -> None:
+    """Raise ProviderDisabledError when `provider` is gated and this machine has not opted in."""
+    if provider in PROVIDERS and not is_enabled(provider):
+        raise ProviderDisabledError(
+            f"Provider '{provider}' is switched off on this machine. "
+            f"Opt in with {GATE_VARIABLE}=on in workstation.env, or pick another provider."
+        )
+
+
 def get_launch_command(
     agent_provider: str | None, default_agent: str | None = None, *, fresh: bool = False
 ) -> str:
@@ -76,10 +85,6 @@ def get_launch_command(
         point covers them all; falling back to Claude would hide the misconfig.
     """
     provider = agent_provider or default_agent or DEFAULT_PROVIDER
-    if provider in PROVIDERS and not is_enabled(provider):
-        raise ProviderDisabledError(
-            f"Provider '{provider}' is switched off on this machine. "
-            f"Opt in with {GATE_VARIABLE}=on in workstation.env, or pick another provider."
-        )
+    require_enabled(provider)
     entry = PROVIDERS.get(provider) or PROVIDERS[DEFAULT_PROVIDER]
     return (entry.get("fresh") or entry["launch"]) if fresh else entry["launch"]

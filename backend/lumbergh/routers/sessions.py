@@ -951,6 +951,10 @@ def _fork_launch_command(body: CreateSessionRequest) -> str:
         )
 
     provider = body.agent_provider or stored.get("agent_provider")
+    # Refuse a gated provider by name, not with "has no conversation to fork".
+    from lumbergh.providers import require_enabled
+
+    require_enabled(provider or "claude-code")
     source_cwd = Path(stored["workdir"]) if stored.get("workdir") else None
     session_id = claude_session_id(source, source_cwd)
     command = fork_launch_command(provider, session_id)
@@ -1144,9 +1148,10 @@ async def create_scratch_session():
     """Create a one-click scratch session with no project directory."""
     name = f"scratch-{uuid.uuid4().hex[:8]}"
     workdir = SCRATCH_DIR / name
-    _init_repo(workdir)
-
+    # Resolve before _init_repo: a gated default agent must refuse before every
+    # click leaves another orphan repo no session points to.
     launch_cmd = _resolve_launch_command(None)
+    _init_repo(workdir)
 
     try:
         create_tmux_session(name, workdir, launch_command=launch_cmd)
