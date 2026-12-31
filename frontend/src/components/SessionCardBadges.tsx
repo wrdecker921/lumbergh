@@ -1,21 +1,11 @@
 import { GitBranch, Bot, Zap } from 'lucide-react'
-
-const PROVIDER_LABELS: Record<string, string> = {
-  'claude-code': 'Claude Code',
-  cursor: 'Cursor',
-  opencode: 'OpenCode',
-  'gemini-cli': 'Gemini CLI',
-  aider: 'Aider',
-  codex: 'Codex CLI',
-  pi: 'Pi',
-  agy: 'Antigravity CLI',
-}
+import { runsOnLabel, type RunsOnFields } from '../utils/runsOn'
 
 interface Props {
   type?: 'direct' | 'worktree' | 'scratch' | 'pr_review'
   worktreeBranch?: string | null
   worktreeParentRepo?: string | null
-  agentProvider?: string | null
+  runsOn?: RunsOnFields
   workdir?: string | null
   description?: string | null
   status?: string | null
@@ -25,11 +15,12 @@ export default function SessionCardBadges({
   type,
   worktreeBranch,
   worktreeParentRepo,
-  agentProvider,
+  runsOn,
   workdir,
   description,
   status,
 }: Props) {
+  const runsOnText = runsOn ? runsOnLabel(runsOn) : null
   return (
     <>
       {type === 'scratch' && (
@@ -51,12 +42,10 @@ export default function SessionCardBadges({
         </div>
       )}
 
-      {agentProvider && (
-        <div className="flex items-center gap-1.5 mb-1">
+      {runsOnText && (
+        <div className="flex items-center gap-1.5 mb-1" title="Runs on">
           <Bot size={14} className="text-cyan-400" />
-          <span className="text-xs text-cyan-400">
-            {PROVIDER_LABELS[agentProvider] || agentProvider}
-          </span>
+          <span className="text-xs text-cyan-400">{runsOnText}</span>
         </div>
       )}
 

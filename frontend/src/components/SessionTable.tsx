@@ -19,6 +19,7 @@ import {
 import { explorerGroups } from '../utils/sessionOrder'
 import { SESSION_KIND_LABELS, storedKindOf } from '../utils/sessionKind'
 import type { SessionKind } from '../utils/sessionKind'
+import { runsOnLabel } from '../utils/runsOn'
 import {
   lastActiveAt,
   sortSessionRows,
@@ -252,6 +253,7 @@ function StatusCell({ session, now }: { session: Session; now: number }) {
 
 function NameCell({ session, nested }: { session: Session; nested: boolean }) {
   const title = session.displayName || session.name
+  const runsOn = runsOnLabel(session)
   const indent = nested ? 'pl-4' : ''
   return (
     <td className={CELL + ' max-w-0'}>
@@ -263,10 +265,14 @@ function NameCell({ session, nested }: { session: Session; nested: boolean }) {
         {title}
       </div>
       <div
-        className={`truncate text-xs text-text-tertiary ${indent}`}
-        title={session.workdir ?? ''}
+        className={`flex min-w-0 text-xs text-text-tertiary ${indent}`}
+        title={[session.workdir, runsOn].filter(Boolean).join(' · ')}
       >
-        {shortPath(session.workdir) || 'no folder'}
+        <span className="truncate">{shortPath(session.workdir) || 'no folder'}</span>
+        {/* Kept whole: a long path truncates first, never the label. */}
+        {runsOn && (
+          <span className="shrink-0 whitespace-nowrap text-cyan-400">&nbsp;· {runsOn}</span>
+        )}
       </div>
     </td>
   )

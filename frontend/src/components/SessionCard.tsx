@@ -40,6 +40,9 @@ export interface Session extends SessionBase {
   worktreeParentRepo?: string | null
   worktreeBranch?: string | null
   agentProvider?: string | null
+  /** The provider it runs on, and the model where known (QUA-342). */
+  agent?: string | null
+  model?: string | null
   tabVisibility?: Record<string, boolean> | null
   cloudEnabled?: boolean
   theOne?: boolean
@@ -234,7 +237,7 @@ export default function SessionCard({
         type={session.type}
         worktreeBranch={session.worktreeBranch}
         worktreeParentRepo={session.worktreeParentRepo}
-        agentProvider={session.agentProvider}
+        runsOn={session}
         workdir={session.type === 'scratch' ? null : session.workdir}
         description={session.description}
         status={session.status}

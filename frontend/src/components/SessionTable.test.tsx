@@ -130,3 +130,18 @@ describe('SessionTable update marker', () => {
     expect(screen.getAllByTestId('update-pending')).toHaveLength(1)
   })
 })
+
+describe('SessionTable runs-on label (QUA-342)', () => {
+  it('puts what each session runs on under its name, model only where known', () => {
+    renderTable([
+      s('api', { agent: 'claude-code', model: 'claude-sonnet-5-6' }),
+      s('docs', { agent: 'gemini-cli', model: null }),
+      s('orphan', { agent: null }),
+    ])
+    expect(
+      within(screen.getByTestId('session-row-api')).getByText('· Claude Code · Sonnet 5.6')
+    ).toBeTruthy()
+    expect(within(screen.getByTestId('session-row-docs')).getByText('· Gemini CLI')).toBeTruthy()
+    expect(within(screen.getByTestId('session-row-orphan')).queryByText(/·/)).toBeNull()
+  })
+})

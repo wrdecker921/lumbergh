@@ -28,6 +28,8 @@ import CreateSessionModal from '../components/CreateSessionModal'
 import { spawnParentRepo } from '../utils/spawnFrom'
 import { canFinish, doneDestination } from '../utils/doneDestination'
 import type { DoneSession, SessionRow } from '../utils/doneDestination'
+import { useRunsOn } from '../hooks/useRunsOn'
+import RunsOnBadge from '../components/RunsOnBadge'
 import { DoneModal } from '../components/worktree/DoneModal'
 import { parseDiffPayload } from '../utils/diffPayload'
 import { errorDetail } from '../utils/apiError'
@@ -289,6 +291,19 @@ export default function SessionDetail() {
       collapse,
       terminalMaximized,
     })
+
+  // What this session runs on, next to the header's panel controls. Memoized: Terminal is
+  // React.memo, and a fresh fragment every render would re-render it on every parent change.
+  const runsOn = useRunsOn(name)
+  const terminalHeaderControls = useMemo(
+    () => (
+      <>
+        {runsOn && <RunsOnBadge label={runsOn} />}
+        {headerControls}
+      </>
+    ),
+    [runsOn, headerControls]
+  )
 
   // A file path clicked in the terminal: the Files tab shows that file. Only offered while
   // the Files tab is on (hidden, nothing in the terminal is a link).
@@ -626,7 +641,7 @@ export default function SessionDetail() {
           // bar; a second row of the same dots is the busiest thing on a phone.
           // On desktop the explorer sidebar replaces the header dots while it is shown.
           showSessionDots={showSessionDots && headerDotsAllowed}
-          headerControls={headerControls}
+          headerControls={terminalHeaderControls}
           isVisible={view === 'term' && (isDesktop || mobileTab === 'terminal') && terminalVisible}
           collapseHeader={focus === 'main'}
           view={view}

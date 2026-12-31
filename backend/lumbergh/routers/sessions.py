@@ -29,6 +29,7 @@ from lumbergh import (
     review,
     schedules,
     session_attention,
+    session_model,
     todo_spawn,
     worktrees,
 )
@@ -657,6 +658,9 @@ async def list_sessions():
 
     sessions = []
     seen_names = set()
+    from lumbergh.routers.settings import get_settings
+
+    default_agent = get_settings().get("defaultAgent")
 
     for name, meta in stored.items():
         seen_names.add(name)
@@ -691,6 +695,9 @@ async def list_sessions():
                 "lastUsedAt": meta.get("lastUsedAt"),
                 "paused": meta.get("paused", False),
                 "agentProvider": meta.get("agent_provider"),
+                # What it runs on (QUA-342): agentProvider above is only the stored override.
+                "agent": session_model.provider(meta, default_agent),
+                "model": None,  # filled below, off the event loop
                 "tabVisibility": meta.get("tab_visibility"),
                 "cloudEnabled": meta.get("cloud_enabled", False),
                 "theOne": meta.get("the_one", False),
@@ -733,12 +740,20 @@ async def list_sessions():
                     "lastUsedAt": None,
                     "paused": False,
                     "agentProvider": None,
+                    "agent": None,  # not started by Lumbergh: not known
+                    "model": None,
                     "tabVisibility": None,
                     "theOne": False,
                     "kind": None,
                     "git": None,
                 }
             )
+
+    agents = {s["name"]: s["agent"] for s in sessions if s.get("agent") == "claude-code"}
+    if agents:
+        found = await asyncio.to_thread(session_model.models, agents)
+        for s in sessions:
+            s["model"] = found.get(s["name"], s["model"])
 
     _annotate_hierarchy(sessions)
     # Branch / uncommitted-change counts are refreshed in the background (git_snapshot);
