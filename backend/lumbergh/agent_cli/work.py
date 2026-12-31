@@ -51,7 +51,47 @@ def run_stage(positional: list, flags: dict) -> int:
     return 0
 
 
+def run_backfill(flags: dict) -> int:
+    """Rebuild events for a past range from disk (read only), and say what was guessed."""
+    from lumbergh import work_backfill
+    from lumbergh.constants import CONFIG_DIR
+
+    since, out = flags.get("--since"), flags.get("--out")
+    if not since or not out:
+        return _err("--since and --out are required", _WORK_HELP, 2)
+    try:
+        start = work_backfill.parse_time(since)
+        end = work_backfill.parse_time(flags["--until"]) if flags.get("--until") else time.time()
+    except ValueError as e:
+        return _err(f"not a time: {e}", _WORK_HELP, 2)
+    if end <= start:
+        return _err("--until must be after --since", _WORK_HELP, 2)
+    claude_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude")) / "projects"
+    events, summary = work_backfill.backfill(
+        start, end, config_dir=CONFIG_DIR, claude_dir=claude_dir, server=BASE
+    )
+    path = Path(out).expanduser()
+    work_backfill.write(path, events)
+    counts = " ".join(f"{k}={v}" for k, v in sorted(summary["counts"].items()))
+    pairs = [
+        ("file", str(path)),
+        ("events", summary["events"]),
+        ("counts", counts),
+        ("transcripts", ",".join(summary["transcripts"]) or "none"),
+        ("no_transcript", ",".join(summary["no_transcript_receivers"]) or "none"),
+        ("comms_from_server", summary["comms_from_server"]),
+        ("ship_tags", ",".join(summary["tags"]) or "none"),
+        ("guessed", len(summary["guessed"])),
+    ]
+    _emit(render_object(pairs))
+    for g in summary["guessed"]:
+        _emit(f"  guessed: {g}")
+    return 0
+
+
 def run_work(positional: list, flags: dict) -> int:
+    if positional == ["backfill"]:
+        return run_backfill(flags)
     if len(positional) != 2 or positional[0] != "record":
         return _err("usage", _WORK_HELP, 2)
     path = Path(positional[1]).expanduser()

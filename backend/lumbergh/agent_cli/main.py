@@ -69,7 +69,7 @@ FLAGS = {
     "prefs": {"--reason"},
     "todo": {"--repo", "--description"},
     "stage": {"--note", "--needs-you"},
-    "work": {"--seconds"},
+    "work": {"--seconds", "--since", "--until", "--out"},
 }
 _BOOL_FLAGS = {
     "--full",
@@ -171,7 +171,9 @@ _COMMAND_HELP = {
     ),
     "work": (
         "lb work record <file.jsonl> [--seconds N]  (saves the work board's event feed, "
-        "one event per line, until Ctrl-C or N seconds)"
+        "one event per line, until Ctrl-C or N seconds) | lb work backfill --since <time> "
+        "[--until <time>] --out <file.jsonl>  (rebuilds the feed for a past range from "
+        "transcripts, git and logs; read only; times ISO, e.g. 2026-12-31T12:00Z)"
     ),
 }
 
