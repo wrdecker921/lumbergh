@@ -27,7 +27,14 @@ from datetime import UTC, datetime
 
 import libtmux
 
-from lumbergh import hook_state, question_detector, session_attention, session_identity, usage
+from lumbergh import (
+    comms,
+    hook_state,
+    question_detector,
+    session_attention,
+    session_identity,
+    usage,
+)
 from lumbergh.constants import TMUX_CMD
 from lumbergh.db_utils import (
     get_session_data_db,
@@ -293,9 +300,14 @@ class IdleMonitor:
         """The tmux window id discovery bound to ``target``, if it has seen it."""
         return self._target_refs.get(target)
 
-    def _record_state_change(self, session_name: str, state: SessionState) -> None:
+    def _record_state_change(
+        self, session_name: str, state: SessionState, turn_ended: float | None = None
+    ) -> None:
         self._states[session_name] = state
         self._state_since[session_name] = time.time()
+        if state is SessionState.IDLE:
+            # Whatever was sent to it before it went idle has been dealt with (QUA-348).
+            comms.end_for_receiver(session_name, comms.RECEIVER_IDLE, now=turn_ended)
 
     def _count_state_change(
         self, session_name: str, old: SessionState, new: SessionState, real: bool
@@ -305,6 +317,16 @@ class IdleMonitor:
             return
         seconds = self.state_since_seconds(session_name)
         usage.session_state(session_name, old.value, new.value, seconds)
+
+    def last_activity_at(self, session_name: str) -> float | None:
+        """The latest of its last hook report and its last pane change, if either is known:
+        what the work board's "no activity for 20 minutes" problem flag reads."""
+        seen = [
+            t
+            for t in (self._last_hook.get(session_name), self._last_change.get(session_name))
+            if t is not None
+        ]
+        return max(seen) if seen else None
 
     def note_hook(self, session_name: str) -> None:
         """A hook reported from this session: it is alive, look at it every poll."""
@@ -903,7 +925,7 @@ class IdleMonitor:
         ended = hook_state.turn_ended_at(session_name)
         if ended is None or ended <= self._state_since.get(session_name, ended):
             return
-        self._record_state_change(session_name, SessionState.IDLE)
+        self._record_state_change(session_name, SessionState.IDLE, turn_ended=ended)
         self._needs_answer.pop(session_name, None)
         self._question_checked.discard(session_name)
         await self._persist_state(session_name, SessionState.IDLE)
