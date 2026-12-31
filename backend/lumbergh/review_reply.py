@@ -146,7 +146,7 @@ def run(
     try:
         if should_stop():
             raise review.ReviewError("stopped before the reply started")
-        cmd = review.claude_command(REPLY_MODEL, untrusted=review._in_pr_checkout(workdir))
+        cmd = review.claude_command(REPLY_MODEL)
         cmd[cmd.index("--max-budget-usd") + 1] = f"{budget:.2f}"
         try:
             p = subprocess.Popen(
@@ -156,7 +156,7 @@ def run(
                 stderr=subprocess.PIPE,
                 text=True,
                 errors="replace",
-                cwd=workdir,
+                cwd=review.review_root(workdir),
                 env=review._reviewer_env(),
             )
         except OSError as e:

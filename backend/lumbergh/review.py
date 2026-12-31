@@ -9,8 +9,8 @@ model, Ollama, Zed) can be added later. Only one kind exists now: ``claude_cli``
 Claude Code run headless (``claude -p``) in the session's folder. It runs outside
 tmux with hooks disabled and nothing saved to the session history, so it never
 reports as the session, never shows up as one, and never becomes what the session's
-own ``claude --continue`` resumes. It may read files and run read-only git commands,
-nothing else.
+own ``claude --continue`` resumes. It may read files in that folder and run read-only git
+commands, nothing else.
 
 One review at a time across the server, one click = one review, and a timeout.
 Reviews are saved as markdown under CONFIG_DIR/reviews/<repo>/, each logged in
@@ -86,11 +86,13 @@ def reviewers() -> dict[str, dict]:
         return DEFAULT_REVIEWERS
 
 
-READ_ONLY_TOOLS = (
-    "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*),"
-    "Bash(git status:*),Bash(git blame:*),Bash(git grep:*),Bash(git ls-files:*)"
-)
-BLOCKED_TOOLS = "Edit,Write,NotebookEdit,WebFetch,WebSearch,Task"
+# All a reviewer has. None of them is pre-allowed: inside the folder under review reading
+# needs no rule, and an allow rule is what let a reviewer out of it. A bare "Read" reads any
+# file on the machine, and "Bash(git diff:*)" allows every option of git diff, some of which
+# write a file or (git grep -O) run a program. Without rules Claude Code's own check decides
+# which git commands only read, option by option, and "dontAsk" refuses the rest.
+REVIEWER_TOOLS = "Read,Grep,Glob,Bash"
+BLOCKED_TOOLS = "Edit,Write,NotebookEdit,WebFetch,WebSearch,Task,mcp__*"
 # Drop everything that ties a process to a tmux pane or a Lumbergh session, so the
 # reviewer's (disabled anyway) hooks could never report as the session.
 _STRIP_ENV = ("TMUX", "TMUX_PANE", "LUMBERGH_SESSION")
@@ -743,12 +745,44 @@ def build_bundle(
     )
 
 
-def claude_command(model: str, *, untrusted: bool = False) -> list[str]:
-    """The reviewer's ``claude -p`` command. ``untrusted``: the folder is someone else's
-    pull request, whose branch can edit its own .claude/settings.json (allow rules that
-    would widen the read-only list below) and .mcp.json; load neither. Billy's user
-    settings still apply, and CLAUDE.md is still readable as a file."""
-    isolate = ["--setting-sources", "user", "--strict-mcp-config"] if untrusted else []
+def _claude_home() -> Path:
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").absolute()
+
+
+def _user_settings() -> tuple[list[str], dict[str, str]]:
+    """The deny rules and ``env`` in the user's own Claude Code settings. No file is none; one
+    that cannot be understood stops the review, rather than run it without the deny rules (or
+    with settings Claude Code would throw out as invalid)."""
+    try:
+        found = json.loads((_claude_home() / "settings.json").read_text())
+        deny = (found.get("permissions") or {}).get("deny") or []
+        env = {k: str(v) for k, v in (found.get("env") or {}).items()}
+    except FileNotFoundError:
+        return [], {}
+    except (OSError, ValueError, AttributeError) as e:
+        raise ReviewError(f"could not read the Claude settings: {e}") from e
+    if not isinstance(deny, list) or not all(isinstance(rule, str) for rule in deny):
+        raise ReviewError("could not read the Claude settings: permissions.deny is not a list")
+    return deny, env
+
+
+def claude_command(model: str) -> list[str]:
+    """The reviewer's ``claude -p`` command: it reads the folder it runs in, and can neither
+    read outside it nor write. No settings file or MCP server is loaded, the folder's or the
+    user's: an allow rule in one would widen that. The user's deny rules are passed on (and
+    their environment, see _reviewer_env). CLAUDE.md files are not loaded either; the
+    folder's is readable as a file. Nor is the user's memory for the project."""
+    settings = {
+        "disableAllHooks": True,
+        "autoMemoryEnabled": False,
+        "permissions": {
+            # Refuses Read, Grep and Glob outside the folder, symlinks out of it included.
+            "blockReadsOutsideWorkingDirectories": True,
+            # Claude Code exempts its own files for the project from that: the memory, and
+            # the transcripts of every past session.
+            "deny": [f"Read(/{_claude_home()}/**)", *_user_settings()[0]],
+        },
+    }
     return [
         "claude",
         "-p",
@@ -762,17 +796,21 @@ def claude_command(model: str, *, untrusted: bool = False) -> list[str]:
         "--max-budget-usd",
         str(MAX_BUDGET_USD),
         "--settings",
-        json.dumps({"disableAllHooks": True}),
-        "--allowedTools",
-        READ_ONLY_TOOLS,
+        json.dumps(settings),
+        "--setting-sources",
+        "",
+        "--strict-mcp-config",
+        "--tools",
+        REVIEWER_TOOLS,
         "--disallowedTools",
         BLOCKED_TOOLS,
-        *isolate,
     ]
 
 
 def _reviewer_env() -> dict[str, str]:
-    return {k: v for k, v in os.environ.items() if k not in _STRIP_ENV}
+    """This process's environment plus the ``env`` of the user's Claude settings, which
+    claude_command does not load (telemetry is set there)."""
+    return {k: v for k, v in {**os.environ, **_user_settings()[1]}.items() if k not in _STRIP_ENV}
 
 
 def run_reviewer(reviewer: str, workdir: str, request: str) -> tuple[str, float | None, list[str]]:
@@ -802,14 +840,13 @@ def run_reviewer(reviewer: str, workdir: str, request: str) -> tuple[str, float 
     return "\n\n".join(f"# Pass {i + 1}\n\n{t}" for i, t in enumerate(raws)), total, raws
 
 
-def _in_pr_checkout(workdir: str) -> bool:
-    """Whether ``workdir`` is one of the throwaway pull-request copies (review_prs)."""
-    from lumbergh import review_prs
-
+def review_root(workdir: str) -> str:
+    """Where a reviewer runs: the top of the worktree. A session can be open in a subfolder,
+    but its diff covers the whole worktree, and the reviewer reads only what is below here."""
     try:
-        return Path(workdir).resolve().is_relative_to(review_prs.checkout_root().resolve())
-    except OSError:
-        return False
+        return _git(workdir, "rev-parse", "--show-toplevel").strip() or workdir
+    except (ReviewError, OSError, subprocess.SubprocessError):
+        return workdir
 
 
 def _run_pass(step: dict, workdir: str, prompt: str) -> tuple[str, float | None]:
@@ -817,12 +854,12 @@ def _run_pass(step: dict, workdir: str, prompt: str) -> tuple[str, float | None]
         raise ReviewError(f"reviewer kind {step.get('kind')} is not implemented")
     try:
         r = subprocess.run(
-            claude_command(step.get("model", "sonnet"), untrusted=_in_pr_checkout(workdir)),
+            claude_command(step.get("model", "sonnet")),
             input=prompt,
             capture_output=True,
             text=True,
             errors="replace",
-            cwd=workdir,
+            cwd=review_root(workdir),
             env=_reviewer_env(),
             timeout=TIMEOUT_SECONDS,
         )

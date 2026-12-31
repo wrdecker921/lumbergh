@@ -83,9 +83,11 @@ def test_the_budget_keeps_a_reserve_and_rounds_down():
 
 class _FakePopen:
     seen: list = []
+    cwds: list = []
 
-    def __init__(self, cmd, **_kw):
+    def __init__(self, cmd, **kw):
         _FakePopen.seen.append(cmd)
+        self.cwds.append(kw.get("cwd"))
         self.returncode = 0
 
     def communicate(self, _input):
@@ -98,10 +100,12 @@ class _FakePopen:
 def test_run_passes_its_budget_charges_the_budget_when_no_cost_is_reported_and_unlocks(
     monkeypatch, tmp_path
 ):
+    monkeypatch.setattr(review_reply.review, "review_root", lambda w: f"{w}/root")
     monkeypatch.setattr(review_reply.subprocess, "Popen", _FakePopen)
     text, cost = review_reply.run(str(tmp_path), "ask", 0.37)
     cmd = _FakePopen.seen[-1]
     assert cmd[cmd.index("--max-budget-usd") + 1] == "0.37"
+    assert _FakePopen.cwds[-1] == f"{tmp_path}/root"  # the worktree's root, see review_root
     assert text == "R1: withdrawn - ok"
     assert cost == 0.37  # ran, reported no cost: charged its whole budget
     assert not review_reply.review._lock.locked()
@@ -112,6 +116,7 @@ def test_a_reply_that_ran_and_failed_is_charged_and_unlocks(monkeypatch, tmp_pat
         def communicate(self, _input):
             return ("not json", "")
 
+    monkeypatch.setattr(review_reply.review, "review_root", lambda w: w)
     monkeypatch.setattr(review_reply.subprocess, "Popen", Broken)
     with pytest.raises(review_reply.ReplyFailed) as e:
         review_reply.run(str(tmp_path), "ask", 0.5)

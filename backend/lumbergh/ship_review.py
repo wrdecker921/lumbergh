@@ -36,7 +36,11 @@ TIMEOUT = 25 * 60
 MAX_DIFF = 400_000
 
 PROMPT = """You have not seen how this was made. Review before it ships, the same bar as any ship.
-The repository is in the current folder at the commit under review; read any file you need. It
+The repository is in the current folder at the commit under review; read any file you need in
+it. Nothing outside it is readable, links that lead out included. CLAUDE.md is not loaded for
+you: read it, it holds the repository's rules. Git runs read-only, one plain command at a time (no
+pipes, `&&`, `;` or redirects), with options written with a space (`git blame -L 10,20 <file>`).
+A refused command is a limit of this review, not a problem in the change. The repository
 is a personal fork of Lumbergh (FastAPI backend in backend/lumbergh, React frontend in
 frontend/src, shell scripts in local/), run on a desktop that ships and a work laptop that
 follows signed ships. The fork is public.
@@ -113,7 +117,7 @@ def verdict_of(text: str) -> str:
 
 
 def _run_reviewer(prompt: str, workdir: Path) -> tuple[str, float | None]:
-    cmd = reviewer.claude_command("opus", untrusted=True)
+    cmd = reviewer.claude_command("opus")
     cmd[cmd.index("--max-budget-usd") + 1] = str(MAX_BUDGET_USD)
     r = subprocess.run(
         cmd,

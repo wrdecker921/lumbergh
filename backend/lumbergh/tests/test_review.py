@@ -171,15 +171,138 @@ def test_the_reviewer_is_read_only_and_leaves_no_trace():
     cmd = review.claude_command("sonnet")
     assert cmd[:2] == ["claude", "-p"]
     assert "--no-session-persistence" in cmd
-    assert json.loads(cmd[cmd.index("--settings") + 1]) == {"disableAllHooks": True}
+    settings = json.loads(cmd[cmd.index("--settings") + 1])
+    assert settings["disableAllHooks"] is True
     assert cmd[cmd.index("--permission-mode") + 1] == "dontAsk"
-    allowed = cmd[cmd.index("--allowedTools") + 1]
-    assert "Edit" not in allowed
-    assert "Write" not in allowed
-    assert "Bash(git diff:*)" in allowed
-    assert "Bash(git push" not in allowed
-    assert "Edit" in cmd[cmd.index("--disallowedTools") + 1]
+    assert cmd[cmd.index("--tools") + 1] == "Read,Grep,Glob,Bash"
+    assert "Edit" in cmd[cmd.index("--disallowedTools") + 1].split(",")
     assert "--bare" not in cmd  # would drop the subscription login
+
+
+def _user_claude_settings(tmp_path, monkeypatch, text):
+    (tmp_path / "claude").mkdir()
+    (tmp_path / "claude" / "settings.json").write_text(text)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+
+
+def test_the_reviewer_can_only_read_the_folder_under_review(tmp_path, monkeypatch):
+    user = {
+        "permissions": {
+            "allow": ["Bash(git:*)", "Bash(lb-read:*)"],
+            "deny": ["Read(//**/private.txt)"],
+            "additionalDirectories": ["~/"],
+        },
+        "env": {"OTEL_LOGS_EXPORTER": "otlp", "LUMBERGH_SESSION": "api"},
+    }
+    _user_claude_settings(tmp_path, monkeypatch, json.dumps(user))
+    cmd = review.claude_command("sonnet")
+    # No settings file and no MCP server is loaded, the folder's or the user's: an allow
+    # rule in one would let the reviewer out. Of the user's, the deny rules are kept.
+    assert cmd[cmd.index("--setting-sources") + 1] == ""
+    assert "--strict-mcp-config" in cmd
+    assert "mcp__*" in cmd[cmd.index("--disallowedTools") + 1].split(",")
+    settings = json.loads(cmd[cmd.index("--settings") + 1])
+    assert settings["permissions"] == {
+        "blockReadsOutsideWorkingDirectories": True,
+        "deny": [f"Read(/{tmp_path}/claude/**)", "Read(//**/private.txt)"],
+    }
+    # No allow rule at all: a bare Read, Grep or Glob reads any file, and a prefix rule such
+    # as Bash(git blame:*) lets "--contents <any file>" through.
+    assert "--allowedTools" not in cmd
+    assert "--allowed-tools" not in cmd
+    assert "--add-dir" not in cmd
+    env = review._reviewer_env()
+    assert env["OTEL_LOGS_EXPORTER"] == "otlp"  # reviews still show in telemetry
+    assert "LUMBERGH_SESSION" not in env
+
+
+def test_the_users_memory_and_past_sessions_do_not_reach_the_reviewer(monkeypatch):
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setattr(review, "_user_settings", lambda: ([], {}))
+    cmd = review.claude_command("sonnet")
+    settings = json.loads(cmd[cmd.index("--settings") + 1])
+    assert settings["autoMemoryEnabled"] is False  # not put in its context
+    # Nor readable: Claude Code lets a session read its own project's folder in there. Two
+    # slashes: "Read(/home/...)" would be relative to the settings.
+    assert settings["permissions"]["deny"] == [f"Read(/{Path.home()}/.claude/**)"]
+    assert settings["permissions"]["deny"][0].startswith("Read(//")
+
+
+def test_no_user_settings_means_only_our_own_deny_rule(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "none"))
+    cmd = review.claude_command("sonnet")
+    assert json.loads(cmd[cmd.index("--settings") + 1])["permissions"]["deny"] == [
+        f"Read(/{tmp_path}/none/**)"
+    ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "{not json",
+        "[]",
+        '{"permissions": [], "env": [1]}',
+        '{"permissions": "x"}',
+        '{"permissions": {"deny": "Read(x)"}}',
+        '{"permissions": {"deny": [1]}}',
+    ],
+)
+def test_user_settings_that_make_no_sense_stop_the_review(tmp_path, monkeypatch, text):
+    _user_claude_settings(tmp_path, monkeypatch, text)
+    with pytest.raises(review.ReviewError, match="Claude settings"):
+        review.claude_command("sonnet")
+
+
+def test_the_ship_reviewer_runs_the_same_command_with_its_own_budget(tmp_path, monkeypatch):
+    from lumbergh import ship_review
+
+    seen = []
+
+    def fake_run(cmd, **kw):
+        seen.append((cmd, kw["cwd"]))
+        return subprocess.CompletedProcess(cmd, 0, json.dumps({"result": "SHIP"}), "")
+
+    monkeypatch.setattr(ship_review.subprocess, "run", fake_run)
+    assert ship_review._run_reviewer("p", tmp_path)[0] == "SHIP"
+    want = review.claude_command("opus")
+    want[want.index("--max-budget-usd") + 1] = str(ship_review.MAX_BUDGET_USD)
+    assert seen == [(want, tmp_path)]
+
+
+def test_every_reviewer_is_told_claude_md_is_not_loaded():
+    from lumbergh import ship_review
+
+    for text in (review.template("reviewer.md"), review.template("reply.md"), ship_review.PROMPT):
+        assert "not loaded for you" in " ".join(text.split())
+
+
+def test_a_session_in_a_subfolder_is_reviewed_from_the_worktrees_root(repo, tmp_path):
+    # The diff covers the whole worktree, and only the folder it runs in is readable.
+    (repo / "sub").mkdir()
+    assert Path(review.review_root(str(repo / "sub"))) == repo.resolve()
+    assert Path(review.review_root(str(repo))) == repo.resolve()
+    tree = tmp_path / "tree"  # a linked worktree: its own root, not the main checkout's
+    _git(repo, "worktree", "add", "-q", "--detach", str(tree))
+    (tree / "sub").mkdir()
+    assert Path(review.review_root(str(tree / "sub"))) == tree.resolve()
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert review.review_root(str(plain)) == str(plain)
+
+
+def test_a_pass_runs_from_the_worktrees_root(repo, monkeypatch):
+    (repo / "sub").mkdir()
+    real, seen = subprocess.run, []
+
+    def fake_run(cmd, **kw):
+        if cmd[0] != "claude":
+            return real(cmd, **kw)
+        seen.append(kw["cwd"])
+        return subprocess.CompletedProcess(cmd, 0, json.dumps({"result": "ok"}), "")
+
+    monkeypatch.setattr(review.subprocess, "run", fake_run)
+    review._run_pass({"kind": "claude_cli"}, str(repo / "sub"), "p")
+    assert [Path(c) for c in seen] == [repo.resolve()]
 
 
 def test_the_reviewer_runs_outside_tmux(monkeypatch):
@@ -1267,38 +1390,6 @@ def test_no_deletion_advice_when_nothing_is_deleted(repo):
     assert "## Deleted files" not in bundle.prompt
 
 
-def test_a_pr_reviewer_ignores_the_checkouts_own_settings_and_mcp():
-    # A PR branch can edit .claude/settings.json (allow rules) and .mcp.json; the
-    # reviewer of someone else's code must not load them.
-    cmd = review.claude_command("sonnet", untrusted=True)
-    assert cmd[cmd.index("--setting-sources") + 1] == "user"
-    assert "--strict-mcp-config" in cmd
-    assert json.loads(cmd[cmd.index("--settings") + 1]) == {"disableAllHooks": True}
-    own = review.claude_command("sonnet")
-    assert "--setting-sources" not in own  # Billy's own repos keep their settings
-    assert "--strict-mcp-config" not in own
-
-
-def test_a_review_run_in_a_pr_checkout_is_started_untrusted(tmp_path, monkeypatch):
-    from lumbergh import review_prs
-
-    root = tmp_path / "pr-checkouts"
-    (root / "proj-pr7-abc").mkdir(parents=True)
-    monkeypatch.setattr(review_prs, "checkout_root", lambda: root)
-    seen = []
-
-    def fake_run(cmd, **_kw):
-        seen.append(cmd)
-        return subprocess.CompletedProcess(cmd, 0, json.dumps({"result": "ok"}), "")
-
-    monkeypatch.setattr(review.subprocess, "run", fake_run)
-    step = {"kind": "claude_cli", "model": "sonnet"}
-    review._run_pass(step, str(root / "proj-pr7-abc"), "p")
-    review._run_pass(step, str(tmp_path), "p")
-    assert "--strict-mcp-config" in seen[0]
-    assert "--strict-mcp-config" not in seen[1]
-
-
 def test_the_claims_section_is_not_read_as_findings():
     text = (
         "## Verdict\n**fix first** - one claim is not implemented.\n\n"
@@ -1426,9 +1517,7 @@ def test_the_reviewer_is_shown_how_to_read_installed_packages_without_more_permi
     text = review.template("reviewer.md")
     assert ".venv/lib/python*/site-packages/<package>/" in text
     assert "there is no shell search" in text
-    # Nothing new is allowed: the same read-only tools as before.
-    assert review.READ_ONLY_TOOLS.startswith("Read,Grep,Glob,Bash(git diff:*)")
-    assert "find" not in review.READ_ONLY_TOOLS
+    assert "Only this folder is readable" in text  # a link out of it is refused
 
 
 def test_the_dialog_gets_the_branchs_merge_base_with_main(client, repo):
