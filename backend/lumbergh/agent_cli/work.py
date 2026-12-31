@@ -89,9 +89,31 @@ def run_backfill(flags: dict) -> int:
     return 0
 
 
+def run_scrub(src: str, dst: str, flags: dict) -> int:
+    """Write a copy of a recording with invented names and no free text."""
+    from lumbergh import work_scrub
+
+    source, target = Path(src).expanduser(), Path(dst).expanduser()
+    if not source.is_file():
+        return _err(f"no file at {source}", _WORK_HELP, 2)
+    if target.resolve() == source.resolve():
+        return _err("write the scrubbed copy to another file", _WORK_HELP, 2)
+    map_file = Path(flags["--map"]).expanduser() if flags.get("--map") else None
+    try:
+        result = work_scrub.scrub_file(source, target, map_file)
+    except (OSError, ValueError) as e:
+        return _err(str(e), _WORK_HELP, 2)
+    pairs = [("file", str(target)), ("events", result["events"]), ("names", result["names"]),
+             ("originals_left", ",".join(result["left"]) or "none")]  # fmt: skip
+    _emit(render_object(pairs))
+    return 1 if result["left"] else 0
+
+
 def run_work(positional: list, flags: dict) -> int:
     if positional == ["backfill"]:
         return run_backfill(flags)
+    if len(positional) == 3 and positional[0] == "scrub":
+        return run_scrub(positional[1], positional[2], flags)
     if len(positional) != 2 or positional[0] != "record":
         return _err("usage", _WORK_HELP, 2)
     path = Path(positional[1]).expanduser()
