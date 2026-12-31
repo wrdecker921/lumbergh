@@ -16,6 +16,7 @@ from lumbergh import (
     review_pr,
     review_prs,
     review_queue,
+    review_repos,
     usage,
 )
 from lumbergh.idle_detector import SessionState
@@ -228,6 +229,24 @@ def review_busy():
         "busy": review.busy() or review_queue.running(),
         "loop": review_loop.any_running(),
     }
+
+
+@router.get("/review/repos")
+def review_repo_settings(session: str | None = None):
+    """The per-repo review settings (lumbergh.review_repos): every repo in the file, what
+    is wrong with it, and with ``session`` the ones that session's repo gets. Read only:
+    they are changed in the file, never from here."""
+    repos, problems, _usable = review_repos.load()
+    out = {
+        "file": str(review_repos.config_file()),
+        "problems": problems,
+        "defaults": review_repos.DEFAULTS,
+        "repos": repos,
+    }
+    if session:
+        repo = review_repos.repo_of(str(get_session_workdir(session)))
+        out |= {"repo": repo, "settings": repos.get(repo, review_repos.DEFAULTS)}
+    return out
 
 
 @router.get("/review/folder")

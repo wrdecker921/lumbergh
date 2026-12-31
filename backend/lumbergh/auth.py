@@ -99,8 +99,9 @@ _AGENT_TOKEN_PREFIXES = ("/api/agent", "/api/bill", "/api/worktrees", "/api/work
 # being paid for.
 #
 # `/api/comms` (who sent to whom, and when) is what `lb work backfill` reads; `/api/work`
-# already shows the same sends.
-_AGENT_TOKEN_PATHS = ("/api/sessions", "/api/comms")
+# already shows the same sends. `/api/review/repos` is the read-only per-repo review
+# settings; it has no writing verb.
+_AGENT_TOKEN_PATHS = ("/api/sessions", "/api/comms", "/api/review/repos")
 
 
 # `lb stage` says one session's stage: that one verb under a session, by exact shape.
