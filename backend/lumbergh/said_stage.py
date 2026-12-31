@@ -14,13 +14,21 @@ _PROMPT_TABLE = "prompt"
 NOTE_MAX = 300
 
 
-def say(name: str, stage: str, note: str | None = None, needs_you: str | None = None) -> dict:
+def say(
+    name: str,
+    stage: str,
+    note: str | None = None,
+    needs_you: str | None = None,
+    attach: list[str] | None = None,
+) -> dict:
+    """``attach``: absolute paths of files that go with ``needs_you`` (a mock, a screenshot)."""
     if stage not in SAID_STAGES:
         raise ValueError(f"unknown stage {stage!r}; one of: {', '.join(sorted(SAID_STAGES))}")
     record = {
         "stage": stage,
         "note": (" ".join(note.split())[:NOTE_MAX] or None) if note else None,
         "needs_you": (" ".join(needs_you.split())[:NOTE_MAX] or None) if needs_you else None,
+        "attach": list(attach or []) if needs_you else [],
         "at": time.time(),
     }
     if record["needs_you"] and _between_turns(name):
@@ -31,6 +39,15 @@ def say(name: str, stage: str, note: str | None = None, needs_you: str | None = 
     table.truncate()
     table.insert(record)
     return record
+
+
+def refuse_queued(name: str, at: float) -> None:
+    """The review that the `queued` said at ``at`` asked for will not come: it no longer
+    counts as the stage. What else was said with it (a question) stays."""
+    table = get_session_data_db(name).table(_TABLE)
+    docs = table.all()
+    if docs and docs[0].get("stage") == "queued" and docs[0].get("at") == at:
+        table.update({"refused": True})
 
 
 def _between_turns(name: str) -> bool:

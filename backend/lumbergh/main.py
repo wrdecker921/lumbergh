@@ -118,9 +118,10 @@ async def lifespan(app: FastAPI):
     idle_monitor.start()
     diff_cache.start()
 
-    from lumbergh import gripe, review_queue
+    from lumbergh import gripe, review_auto, review_queue
 
     review_queue.resume()
+    review_auto.resume()
 
     from lumbergh.backup_scheduler import backup_scheduler
     from lumbergh.routers.settings import get_settings

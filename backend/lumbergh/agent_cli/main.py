@@ -68,7 +68,7 @@ FLAGS = {
     },
     "prefs": {"--reason"},
     "todo": {"--repo", "--description"},
-    "stage": {"--note", "--needs-you"},
+    "stage": {"--note", "--needs-you", "--attach"},
     "work": {"--seconds", "--since", "--until", "--out", "--map"},
 }
 _BOOL_FLAGS = {
@@ -98,6 +98,7 @@ _REPEATABLE_FLAGS = {
     # A report may have found more than one thing it could not determine, and each is
     # a separate question to put to the user. Last-wins would silently drop the rest.
     "report": {"--open-question"},
+    "stage": {"--attach"},
 }
 
 # One usage line per command, so `lb <command> --help` is a real answer rather than a
@@ -166,8 +167,9 @@ _COMMAND_HELP = {
     ),
     "stage": (
         "lb stage <session> next|building|queued|review|fixing|ready|shipped "
-        '[--note "<what it is on>"] [--needs-you "<why>"]  (inside a session, '
-        "the session may be left out: $LUMBERGH_SESSION)"
+        '[--note "<what it is on>"] [--needs-you "<why>" [--attach <file>]...]  '
+        "(inside a session, the session may be left out: $LUMBERGH_SESSION; `queued` starts "
+        "a review loop if the repo has them on)"
     ),
     "work": (
         "lb work record <file.jsonl> [--seconds N]  (saves the work board's event feed, "

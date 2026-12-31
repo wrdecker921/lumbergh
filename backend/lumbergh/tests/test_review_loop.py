@@ -602,3 +602,97 @@ def test_a_finding_the_reviewer_stood_by_still_needs_billy_after_later_rounds():
     )
     loop = _run(world)
     assert loop.reason.endswith("; 1 disputed finding needs you")
+
+
+# -- the line for Billy when a loop ends needing him --
+
+
+def test_a_round_limit_asks_billy_naming_the_round_and_what_is_open():
+    world = World(reviews=[("fix first", 0.1)] * 2, answers=[(FIXED, True)])
+    line = review_loop.ask(_run(world, max_rounds=2))
+    assert line == "review loop stopped in round 2 of 2: reached 2 rounds. 1 open: thing 2"
+
+
+def test_a_cost_limit_asks_billy():
+    world = World(reviews=[("fix first", 1.0)])
+    line = review_loop.ask(_run(world, cost_limit=1.5))
+    assert "round 1 of 3: cost limit" in line
+    assert "1 open: thing 1" in line
+
+
+def test_needs_from_billy_asks_what_the_session_asked():
+    text = "Answer to review x\nR1: confirmed - it\nNEEDS FROM BILLY:\n- keep the **old** name?"
+    line = review_loop.ask(_run(World(reviews=[("fix first", 0.1)], answers=[(text, True)])))
+    assert line.endswith("(NEEDS FROM BILLY). keep the old name?")
+
+
+def test_all_rejected_no_answer_and_a_failure_ask_billy():
+    rejected = World(
+        reviews=[("fix first", 0.1)], answers=[(CHECKED, False)], replies=[("R1: stands - no", 0.1)]
+    )
+    assert "rejected every finding. 1 open: thing 1" in review_loop.ask(_run(rejected))
+    silent = _run(World(reviews=[("fix first", 0.1)]), answer_timeout=5)
+    assert "no answer from the session in time" in review_loop.ask(silent)
+    failed = review_loop.ask(_run(World(reviews=[])))  # start_review raises
+    assert "the loop failed" in failed
+    assert "round 1 of 3" in failed
+    assert "no review was finished" in failed
+
+
+def test_a_review_whose_findings_cannot_be_read_is_not_called_clean():
+    world = World(reviews=[("fix first", 0.1)])
+    world.on_round = lambda _n: world.jobs["s"].findings.clear()
+    line = review_loop.ask(_run(world, max_rounds=1))
+    assert "no open findings" not in line
+    assert line.endswith("no findings could be read from the last review: /r/review-1.md")
+
+
+def test_a_clean_ship_and_a_stop_ask_nothing():
+    assert review_loop.ask(_run(World(reviews=[("ship", 0.1)], clean_ship=True))) is None
+    checked = FIXED.replace("fixed in abc", "a nit")
+    assert review_loop.ask(_run(World(reviews=[("ship", 0.1)], answers=[(checked, False)]))) is None
+    loop = review_loop.Loop("s", "/w", "s", 3, 2.0, state="done", reason="stopped by you")
+    assert review_loop.ask(loop) is None
+
+
+def test_a_ship_whose_findings_nobody_answered_asks_billy():
+    silent = _run(World(reviews=[("ship", 0.1)]), answer_timeout=5)
+    never_idle = _run(World(reviews=[("ship", 0.1)], busy_for=10**6), idle_timeout=5)
+    for loop in (silent, never_idle):
+        assert "1 open: thing 1" in review_loop.ask(loop)
+    silent.stop_requested = True
+    assert review_loop.ask(silent) is None
+
+
+def test_commits_made_after_a_ship_ask_billy():
+    line = review_loop.ask(_run(World(reviews=[("ship", 0.1)], answers=[(FIXED, True)])))
+    assert line.endswith("the last commits are not reviewed")
+
+
+def test_an_interrupted_loop_keeps_the_time_it_was_found():
+    """Each restart gave it a new end time, which would ask again what Billy had answered."""
+    review_loop._save(review_loop.Loop("s", "/w", "s", 3, 2.0, round=2))
+    review_loop.reset()
+    first = review_loop.get("s")
+    assert "round 2 of 3: the server restarted" in review_loop.ask(first)
+    review_loop.reset()
+    assert review_loop.get("s").finished_at == first.finished_at
+
+
+def test_loops_a_restart_cut_are_ended_at_server_start_not_at_the_first_look():
+    review_loop._save(review_loop.Loop("s", "/w", "s", 3, 2.0, round=2))
+    review_loop._save(review_loop.Loop("t", "/w", "t", 3, 2.0, state="done", finished_at="x"))
+    (review_loop._dir() / "bad.json").write_text("[")
+    review_loop.reset()
+    review_loop.mark_interrupted()
+    on_disk = review_loop.json.loads((review_loop._dir() / "s.json").read_text())
+    assert on_disk["state"] == "interrupted"
+    assert on_disk["finished_at"]
+    assert review_loop.get("t").finished_at == "x"
+
+
+def test_live_ports_pass_the_checks_setting_on(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(review_loop.review, "start", lambda *_a, **kw: seen.update(kw))
+    review_loop.LivePorts(None, run_checks=False).start_review("s", "/w", None, None)
+    assert seen["run_checks"] is False

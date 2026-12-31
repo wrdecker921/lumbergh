@@ -2,7 +2,8 @@
 
 `lb stage <session> <stage>` (or `lb stage <stage>` from inside a session, which reads
 $LUMBERGH_SESSION) stores the stage with the session. The board shows it while it is
-fresh. `--note` becomes the card's line, `--needs-you` puts it in the Needs you column.
+fresh. `--note` becomes the card's line, `--needs-you` puts it in the Needs you column, and
+each `--attach` (a mock, a screenshot) goes with that ask in the event feed.
 
 `lb work record <file.jsonl>` writes the board's event feed (GET /api/work/events) to a
 file, one event per line, starting with the snapshot, until Ctrl-C or --seconds. The
@@ -26,6 +27,17 @@ _STAGE_HELP = _COMMAND_HELP["stage"]
 _WORK_HELP = _COMMAND_HELP["work"]
 
 
+def _attached(flags: dict) -> list[str] | int:
+    """The full paths of the --attach files, or the exit code of the error printed."""
+    paths = [Path(p).expanduser().absolute() for p in flags.get("--attach", [])]
+    if paths and not flags.get("--needs-you"):
+        return _err("--attach goes with --needs-you", _STAGE_HELP, 2)
+    for path in paths:
+        if not path.is_file():
+            return _err(f"no file at {path}", _STAGE_HELP, 2)
+    return [str(p) for p in paths]
+
+
 def run_stage(positional: list, flags: dict) -> int:
     if len(positional) == 2:
         session, stage = positional
@@ -35,7 +47,15 @@ def run_stage(positional: list, flags: dict) -> int:
         return _err("give a session and a stage", _STAGE_HELP, 2)
     if stage not in STAGES:
         return _err(f"unknown stage `{stage}`", f"one of: {' '.join(STAGES)}", 2)
-    body = {"stage": stage, "note": flags.get("--note"), "needs_you": flags.get("--needs-you")}
+    attach = _attached(flags)
+    if isinstance(attach, int):
+        return attach
+    body = {
+        "stage": stage,
+        "note": flags.get("--note"),
+        "needs_you": flags.get("--needs-you"),
+        "attach": attach,
+    }
     resp = _request("POST", f"/api/sessions/{session}/stage", json=body, timeout=30)
     if resp.status_code >= 400:
         detail = resp.json().get("detail", {})
@@ -47,6 +67,9 @@ def run_stage(positional: list, flags: dict) -> int:
         pairs.append(("note", d["note"]))
     if d.get("needs_you"):
         pairs.append(("needs_you", d["needs_you"]))
+    pairs.extend(("attach", path) for path in d.get("attach") or [])
+    if d.get("review"):
+        pairs.append(("review", d["review"]))
     _emit(render_object(pairs))
     return 0
 

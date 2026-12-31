@@ -172,7 +172,7 @@ def stage_client(monkeypatch):
     app = FastAPI()
     app.include_router(work_router.router)
     comms.clear()
-    yield TestClient(app)
+    yield TestClient(app, client=("127.0.0.1", 50000))
     comms.clear()
 
 
@@ -205,6 +205,8 @@ def test_the_agent_token_covers_lb_stage_and_the_feed_only():
     assert not _agent_token_covers("/api/workspace")
     assert _agent_token_covers("/api/comms")
     assert not _agent_token_covers("/api/comms/x")
+    assert _agent_token_covers("/api/review/repos")
+    assert not _agent_token_covers("/api/review/folder")
 
 
 def test_gather_reads_real_session_facts(monkeypatch, tmp_path):
@@ -571,6 +573,68 @@ def test_a_squash_shipped_worktree_reset_for_its_next_task_is_not_shipped(prod_a
     assert _facts(wt, prod, base)["shipped"] is False
 
 
+def test_a_needs_you_event_carries_its_files():
+    ask = {"on": True, "why": "this layout?", "attach": ["/m/a.png"]}
+    more = {**ask, "attach": ["/m/a.png", "/m/b.png"]}
+    was, now, later = (_picture([_item("tp-41", needs_you=n)]) for n in (
+        {"on": False, "why": None}, ask, more))  # fmt: skip
+    (event,) = work_feed.diff(was, now, 1.0)
+    assert (event["type"], event["on"], event["attach"]) == ("flag", True, ["/m/a.png"])
+    (event,) = work_feed.diff(now, later, 2.0)
+    assert event["attach"] == more["attach"]
+    assert work_feed.snapshot(later, 3.0)["items"][0]["needs_you"] == more
+
+
+def test_say_a_stage_with_files(stage_client):
+    def post(**body):
+        return stage_client.post("/api/sessions/tp-41/stage", json={"stage": "building", **body})
+
+    assert post(needs_you="this one?", attach=["/m/a.png"]).json()["attach"] == ["/m/a.png"]
+    assert said_stage.get("tp-41")["attach"] == ["/m/a.png"]
+    assert post(attach=["/m/a.png"]).status_code == 400
+    assert post(needs_you="x", attach=["a.png"]).status_code == 400
+
+
+def test_saying_queued_reports_the_review_and_survives_its_failure(stage_client, monkeypatch):
+    from lumbergh import review_auto
+
+    monkeypatch.setattr(review_auto, "on_stage", lambda *_a: "review loop queued, 0 ahead of it")
+    url = "/api/sessions/tp-41/stage"
+    assert stage_client.post(url, json={"stage": "queued"}).json()["review"].startswith("review")
+
+    def boom(*_a):
+        raise RuntimeError("no git")
+
+    monkeypatch.setattr(review_auto, "on_stage", boom)
+    resp = stage_client.post(url, json={"stage": "queued"})
+    assert (resp.status_code, resp.json()["stage"]) == (200, "queued")
+    assert "no git" in resp.json()["review"]
+
+
+def test_lb_stage_sends_each_attached_file_by_full_path(tmp_path, monkeypatch, capsys):
+    import httpx
+
+    from lumbergh.agent_cli import main as cli
+    from lumbergh.agent_cli import work as work_cli
+
+    sent = {}
+
+    def request(_method, _path, json, **_kw):
+        sent.update(json)
+        return httpx.Response(200, json={"session": "s", "review": None, **json})
+
+    monkeypatch.setattr(work_cli, "_request", request)
+    monkeypatch.chdir(tmp_path)
+    for name in ("a.png", "b.png"):
+        (tmp_path / name).write_text("x")
+    ask = ["stage", "s", "building", "--needs-you", "which?"]
+    assert cli.main([*ask, "--attach", "a.png", "--attach", str(tmp_path / "b.png")]) == 0
+    assert sent["attach"] == [str(tmp_path / "a.png"), str(tmp_path / "b.png")]
+    assert cli.main([*ask, "--attach", "missing.png"]) == 2
+    assert cli.main(["stage", "s", "building", "--attach", "a.png"]) == 2
+    assert "--needs-you" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("how", ["said while idle", "interrupted"])
 def test_one_reply_answers_a_question_no_stop_followed(monkeypatch, how):
     """neon r1: with no Stop after the question, Billy's reply left it up, and the Stop of the
@@ -628,6 +692,22 @@ def test_a_git_timeout_is_not_remembered_as_not_shipped(prod_and_branch, monkeyp
     monkeypatch.setattr(work_feed, "_patch_ids", real_ids)
     work_feed._shipped_as_patches(str(prod), head, tip)
     assert (head, tip) in work_feed._patch_cache
+
+
+def test_a_device_on_the_network_can_say_queued_but_starts_no_loop(stage_client, monkeypatch):
+    from lumbergh import review_auto
+
+    started = []
+    monkeypatch.setattr(review_auto, "on_stage", lambda *a: started.append(a))
+    url = "/api/sessions/tp-41/stage"
+    for address, outside in (("192.168.1.9", {}), ("127.0.0.1", {"x-lumbergh-outside": "lan"})):
+        client = TestClient(stage_client.app, client=(address, 50000))
+        got = client.post(url, json={"stage": "queued"}, headers=outside).json()
+        assert got["review"].startswith("no review loop")
+    assert not started
+    client = TestClient(stage_client.app, client=("100.64.1.2", 50000))
+    client.post(url, json={"stage": "queued"})
+    assert len(started) == 1
 
 
 def test_a_file_that_is_not_utf8_does_not_hide_the_card(prod_and_branch):

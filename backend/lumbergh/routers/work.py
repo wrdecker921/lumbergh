@@ -3,7 +3,8 @@
 GET  /api/work                  the snapshot event, once (no stream)
 GET  /api/work/events           server-sent events: the snapshot, then every change
 POST /api/sessions/{name}/stage  `lb stage`: say a session's stage, with a note or a
-                                 needs-you reason
+                                 needs-you reason and its files; `queued` also starts
+                                 a review loop where the repo asks for it (review_auto)
 
 The event format is in lumbergh.work_feed. Pages reach these by relative URL, so a
 backend on another port (a demo on 8422) serves its own board unchanged.
@@ -11,13 +12,17 @@ backend on another port (a demo on 8422) serves its own board unchanged.
 
 import asyncio
 import json
+import logging
+from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from lumbergh import comms, said_stage, work_feed
+from lumbergh import caller, comms, review_auto, said_stage, work_feed
 from lumbergh.work_state import STAGES
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -60,10 +65,12 @@ class StageBody(BaseModel):
     stage: str
     note: str | None = Field(default=None, max_length=2000)
     needs_you: str | None = Field(default=None, max_length=2000)
+    # Files that go with needs_you, as absolute paths on this machine.
+    attach: list[str] = Field(default_factory=list, max_length=10)
 
 
 @router.post("/api/sessions/{name}/stage")
-def say_stage(name: str, body: StageBody):
+def say_stage(name: str, body: StageBody, request: Request):
     from lumbergh.routers.sessions import get_live_sessions, get_stored_sessions
 
     if body.stage not in STAGES:
@@ -71,9 +78,22 @@ def say_stage(name: str, body: StageBody):
             status_code=400,
             detail={"error": f"unknown stage {body.stage!r}", "stages": list(STAGES)},
         )
+    if body.attach and not (body.needs_you or "").strip():
+        raise HTTPException(status_code=400, detail={"error": "attach needs a needs_you"})
+    if any(len(p) > 1000 or not Path(p).is_absolute() for p in body.attach):
+        raise HTTPException(status_code=400, detail={"error": "attach takes absolute paths"})
     if name not in get_stored_sessions() and name not in get_live_sessions():
         raise HTTPException(status_code=404, detail={"error": f"no session named {name}"})
-    record = said_stage.say(name, body.stage, body.note, body.needs_you)
+    record = said_stage.say(name, body.stage, body.note, body.needs_you, body.attach)
     # Saying its stage is the receiver saying it dealt with what it was sent (QUA-348).
     ended = comms.end_for_receiver(name, comms.STAGE)
-    return {"session": name, **record, "ended_sends": ended}
+    if body.stage == "queued" and not caller.is_nearby(request):
+        # A review loop costs money with nobody looking: not for any device on the network.
+        refused = "no review loop: those start only from this machine or over Tailscale"
+        return {"session": name, **record, "ended_sends": ended, "review": refused}
+    try:
+        queued = review_auto.on_stage(name, body.stage, record["at"])
+    except Exception as e:  # the stage is said either way; say why no review follows
+        logger.warning("could not queue a review of %s", name, exc_info=True)
+        queued = f"could not queue a review: {getattr(e, 'detail', None) or e}"
+    return {"session": name, **record, "ended_sends": ended, "review": queued}

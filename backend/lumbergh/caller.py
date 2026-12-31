@@ -144,17 +144,22 @@ def only_own_page(request: Request) -> None:
         raise HTTPException(status_code=403, detail="counts are only taken from Lumbergh's page")
 
 
-def only_nearby(request: Request) -> None:
-    """Router dependency: 403 for anyone else."""
+def is_nearby(request: Request) -> bool:
+    """It comes from this machine or over Tailscale, and not through the dev page from outside."""
     server = request.scope.get("server") or (None, None)
     own = str(server[0]) if server[0] else None
     client = request.client.host if request.client else None
+    return OUTSIDE not in request.headers and _nearby(client, own)
+
+
+def only_nearby(request: Request) -> None:
+    """Router dependency: 403 for anyone else."""
     outside = request.headers.get(OUTSIDE)
     if outside == "page" or (outside is None and not own_page(request.headers)):
         raise HTTPException(
             status_code=403, detail="gripes are only taken from Lumbergh's own page"
         )
-    if outside is not None or not _nearby(client, own):
+    if not is_nearby(request):
         raise HTTPException(
             status_code=403,
             detail="gripes are only taken from this machine or over Tailscale",

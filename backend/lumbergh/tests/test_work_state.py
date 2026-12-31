@@ -473,3 +473,52 @@ def test_a_running_loop_is_in_review_while_the_reviewer_has_the_work(waiting, st
     """While the loop waits on the reviewer (its review, or its reply to the session's
     answers), the card is In review; while it waits on the session, it is Fixing."""
     assert ws.derive(facts(loop=loop("running", waiting=waiting)), NOW)["stage"] == stage
+
+
+def test_a_loops_line_for_you_is_the_reason_shown():
+    line = "review loop stopped in round 3 of 3: reached 3 rounds. 1 open: R1"
+    for state in ("done", "interrupted"):
+        ended = {**loop(state, "reached 3 rounds; still open"), "ask": line}
+        assert ws.derive(facts(loop=ended), NOW)["needs_you"] == {"on": True, "why": line}
+
+
+def test_a_queued_review_that_ran_no_longer_shows_queued():
+    """A loop that ends short of a ship left its card in Waiting for review forever."""
+    before = said("queued", at=NOW - 300)
+    ended = {**loop("done", "reached 3 rounds", finished=NOW - 100), "ask": "x"}
+    assert ws.derive(facts(said=before), NOW)["stage"] == "queued"
+    assert ws.derive(facts(said=before, loop=ended), NOW)["stage"] == "building"
+    again = said("queued", at=NOW - 50)
+    assert ws.derive(facts(said=again, loop=ended), NOW)["stage"] == "queued"
+
+
+def test_a_request_made_during_a_loop_that_shipped_older_work_still_shows_queued():
+    shipped = {**loop("done", "reviewer says ship after 1 round", finished=NOW - 20), "head": "a"}
+    f = facts(said=said("queued"), loop=shipped, head="b", in_line=True)
+    assert ws.derive(f, NOW)["stage"] == "queued"
+
+
+def test_queued_said_after_a_limit_is_no_answer_from_billy():
+    ended = {**loop("done", "cost limit: $2", finished=NOW - 100), "ask": "x"}
+    f = facts(said=said("queued", at=NOW - 50), loop=ended)
+    assert ws.derive(f, NOW)["needs_you"]["on"] is True
+    assert ws.derive({**f, "in_line": True}, NOW)["needs_you"]["on"] is False
+    assert ws.derive({**f, "prompt_at": NOW - 80}, NOW)["needs_you"]["on"] is False
+
+
+def test_queued_said_after_an_interrupted_loop_leaves_its_problem_up():
+    f = facts(said=said("queued", at=NOW - 50), loop=loop("interrupted", "restarted"))
+    assert ws.derive(f, NOW)["problem"]["on"] is True
+    assert ws.derive({**f, "in_line": True}, NOW)["problem"]["on"] is False
+
+
+def test_queued_said_while_fixing_does_not_hide_the_running_loop():
+    f = facts(said=said("queued"), loop=loop("running", waiting="the session's answer"))
+    assert ws.derive(f, NOW)["stage"] == "fixing"
+
+
+def test_a_said_ask_carries_its_files_and_only_it_does():
+    asked = {**said("building", needs_you="this layout?"), "attach": ["/m/mock.png"]}
+    want = {"on": True, "why": "this layout?", "attach": ["/m/mock.png"]}
+    assert ws.derive(facts(said=asked), NOW)["needs_you"] == want
+    assert "attach" not in ws.derive(facts(said=asked, state="blocked"), NOW)["needs_you"]

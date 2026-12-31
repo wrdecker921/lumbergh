@@ -21,6 +21,7 @@ line are plain files in review_templates/; a copy in CONFIG_DIR/review/ override
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -205,6 +206,8 @@ class Job:
     # Files left out of the review because the change was too big (see Bundle.cut).
     cut_files: list[str] = field(default_factory=list)
     paths: list[str] = field(default_factory=list)
+    # The folder's state as this review began (work_id), to tell whether it moved since.
+    work: str | None = None
 
 
 _jobs: dict[str, Job] = {}
@@ -235,6 +238,20 @@ def _git_ok(workdir: str, *args: str) -> bool:
         return True
     except (ReviewError, subprocess.TimeoutExpired):
         return False
+
+
+def work_id(workdir: str) -> str | None:
+    """A mark of the folder's exact state, committed and not; None when git can't say."""
+    try:
+        state = [_git(workdir, "rev-parse", "HEAD"), _git(workdir, "diff", "HEAD")]
+        new = _git(workdir, "ls-files", "--others", "--exclude-standard", "-z", "--full-name", ":/")
+        root = Path(_git(workdir, "rev-parse", "--show-toplevel").strip())
+        for name in filter(None, new.split("\0")):
+            st = (root / name).lstat()
+            state.append(f"{name} {st.st_size} {st.st_mtime_ns}")
+    except (ReviewError, OSError, subprocess.SubprocessError):
+        return None
+    return hashlib.sha256("\0".join(state).encode()).hexdigest()
 
 
 def _default_branch(workdir: str) -> str | None:
@@ -630,6 +647,26 @@ def _uncommitted_files(workdir: str, base: str, paths: list[str] | None = None) 
     return out
 
 
+def _changed_files(
+    workdir: str, target: list[str], only: list[str], with_wip: bool
+) -> tuple[list[str], list[str]]:
+    """(changed since ``target``, new and untracked), lock files included."""
+    changed = _git(workdir, "diff", "--name-only", *target, *only).splitlines()
+    new = (
+        _git(workdir, "ls-files", "--others", "--exclude-standard", *only).splitlines()
+        if with_wip
+        else []
+    )
+    return [f for f in changed if f], [f for f in new if f]
+
+
+def anything_to_review(workdir: str, base: str) -> bool:
+    """Whether the folder has any change since ``base``, uncommitted work included, that a
+    review would read (build_bundle refuses one with none, or with lock files only)."""
+    changed, untracked = _changed_files(workdir, [base], [], True)
+    return any(not _is_lock(f) for f in changed + untracked)
+
+
 def build_bundle(
     workdir: str,
     name: str,
@@ -651,16 +688,7 @@ def build_bundle(
     ]
     with_wip = scope.uncommitted if scope else True
     target = [base] if with_wip else [base, "HEAD"]
-    changed = [f for f in _git(workdir, "diff", "--name-only", *target, *only).splitlines() if f]
-    untracked = (
-        [
-            f
-            for f in _git(workdir, "ls-files", "--others", "--exclude-standard", *only).splitlines()
-            if f
-        ]
-        if with_wip
-        else []
-    )
+    changed, untracked = _changed_files(workdir, target, only, with_wip)
     omitted = [f for f in changed + untracked if _is_lock(f)]
     files = [f for f in changed if not _is_lock(f)]
     untracked = [f for f in untracked if not _is_lock(f)]
@@ -1124,6 +1152,7 @@ def start(
             pass  # build_bundle below says what is wrong with the scope
     if not queued and not _lock.acquire(blocking=False):
         raise ReviewError("another review is running; one at a time")
+    work = work_id(workdir)  # before the diff is read, so a change from here on counts
     try:
         bundle = build_bundle(workdir, name, goal, note, scope, history)
     except Exception:
@@ -1147,6 +1176,7 @@ def start(
         pr_body=pr_body,
         pr_discussion=pr_discussion,
         pr_url=pr_url,
+        work=work,
     )
     _jobs[name] = job
     _persist(name, job)  # a restart mid-review then shows it as interrupted, not gone

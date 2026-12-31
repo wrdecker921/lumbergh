@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
 from lumbergh import review, review_reply
-from lumbergh.last_reply import asks_billy
+from lumbergh.last_reply import billy_list
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -41,6 +41,7 @@ logger = logging.getLogger(__name__)
 
 MAX_ROUNDS = 5
 MAX_COST = 20.0
+DEFAULT_COST = 2.0  # the dialog's default, and the limit of a loop `queued` starts
 POLL_SECONDS = 3.0
 REVIEW_TIMEOUT = review.TIMEOUT_SECONDS + 300
 IDLE_TIMEOUT = 600  # waiting for the session to be idle enough to take the hand-back
@@ -75,6 +76,7 @@ class Loop:
     # review", "the session to be idle" (it takes the hand-back only then), "the
     # session's answer"; None once it ends.
     waiting: str | None = None
+    round: int = 0  # the round it is in, or stopped in (its review may not have finished)
 
 
 class Ports(Protocol):
@@ -120,8 +122,22 @@ def get(key: str) -> Loop | None:
             loop.state, loop.reason = "interrupted", "the server restarted during the loop"
             loop.waiting = None
             loop.finished_at = loop.finished_at or datetime.now(tz=UTC).isoformat()
+            # Once: a new time at every restart would ask Billy again what he answered.
+            _save(loop)
         _loops[key] = loop
     return loop
+
+
+def mark_interrupted() -> None:
+    """At server start: end every loop the last server left running. Left to the first
+    look at it (a board, a review page), the end came after a reply Billy had sent in
+    between, and his go-ahead then read as older than the question."""
+    try:
+        keys = [p.stem for p in _dir().glob("*.json")]
+    except OSError:
+        return
+    for key in keys:
+        get(key)
 
 
 def as_dict(loop: Loop | None) -> dict | None:
@@ -313,7 +329,7 @@ def _rounds(loop, ports, scope, review_timeout, idle_timeout, answer_timeout) ->
 
 def _review(loop, ports, scope, timeout) -> tuple[review.Job | None, str | None]:
     """One fresh review; (the job, None) to go on, or (None, why the loop ends)."""
-    n = len(loop.rounds) + 1
+    n = loop.round = len(loop.rounds) + 1
     if n == 1:
         note, this_scope = None, scope
     else:
@@ -341,6 +357,7 @@ def _review(loop, ports, scope, timeout) -> tuple[review.Job | None, str | None]
             "findings": job.findings,
             "head": job.head,
             "cut": len(job.cut_files),
+            "work": job.work,
         }
     )
     _save(loop)
@@ -381,11 +398,12 @@ def _fix(loop, ports, job, idle_timeout, answer_timeout) -> str | None:
     text = ports.response(job)
     entry["answers"] = job.answers
     entry["head_after"] = ports.head(loop.workdir)
+    entry["asks"] = billy_list(text)
     _save(loop)
     _reply(loop, ports, job, entry)
     if loop.stop_requested:
         return "stopped by you"
-    if asks_billy(text):
+    if entry["asks"]:
         return "the session needs your decision (NEEDS FROM BILLY)"
     if job.answers and all(a["verdict"] == "wrong" for a in job.answers):
         out = list(entry.get("outcomes", {}).values())
@@ -489,13 +507,77 @@ def _ship_left(loop, ports, job, done, idle_timeout, answer_timeout) -> str:
     answered = ports.job(loop.key)
     entry["answers"] = answered.answers
     entry["head_after"] = ports.head(loop.workdir)
+    asks = entry["asks"] = billy_list(ports.response(answered))
     _save(loop)
     _reply(loop, ports, job, entry)
     if entry["head_after"] != job.head:
         return f"{left}; the session committed while told to change nothing"
     confirmed = sum(1 for a in answered.answers if a.get("verdict") == "confirmed")
-    asks = asks_billy(ports.response(answered))
     return f"{left}: {confirmed} confirmed{', and it needs your decision (NEEDS FROM BILLY)' if asks else ''}"
+
+
+OPEN_SHOWN = 3
+OPEN_LABEL_MAX = 80
+ASK_MAX = 400
+
+
+def _still_open(loop: Loop) -> str:
+    """What a finished loop leaves open: the session's own list for Billy, else the
+    findings nobody fixed or withdrew."""
+    if not loop.rounds:
+        return "no review was finished"
+    last = loop.rounds[-1]
+    if last.get("asks"):
+        return str(last["asks"])
+    committed = bool(last.get("head_after")) and last["head_after"] != last.get("head")
+    answers = {a["id"]: a["verdict"] for a in last.get("answers", [])}
+    left: dict[str, None] = {}  # in order, once each
+    for f in last.get("findings", []):
+        withdrawn = last.get("outcomes", {}).get(f["id"], {}).get("state") == "withdrawn"
+        fixed = committed and answers.get(f["id"]) == "confirmed"
+        if not withdrawn and not fixed:
+            left[review.finding_label(f)] = None
+    left.update(dict.fromkeys(_disputed(loop)))
+    parts = []
+    if left:
+        more = len(left) - OPEN_SHOWN
+        shown = "; ".join(_cap(label, OPEN_LABEL_MAX) for label in list(left)[:OPEN_SHOWN])
+        parts.append(f"{len(left)} open: {shown}" + (f"; and {more} more" if more > 0 else ""))
+    elif not last.get("findings") and last.get("verdict") != "ship":
+        parts.append(f"no findings could be read from the last review: {last.get('path')}")
+    if committed:
+        parts.append("the last commits are not reviewed")
+    return "; ".join(parts) or "no open findings"
+
+
+def ask(loop: Loop) -> str | None:
+    """One line for Billy when a loop ended needing him: why and in which round it
+    stopped, and what is still open. None while it runs, after a clean ship, and after
+    his own Stop (unless a disputed finding is left)."""
+    if loop.state == "running":
+        return None
+    reason = loop.reason or "it ended without a reason"
+    why = reason.split("; ")[0]
+    if reason.startswith("reviewer says ship"):
+        committed = "the session committed while told to change nothing" in reason
+        last = loop.rounds[-1] if loop.rounds else {}
+        # Findings the session never got, or never answered: nobody has weighed them.
+        unheard = last.get("findings") and "answers" not in last and not loop.stop_requested
+        if not (committed or unheard or _disputed(loop) or last.get("asks")):
+            return None
+    elif reason.startswith("stopped by you") and not _disputed(loop):
+        return None
+    n = loop.round or len(loop.rounds)
+    where = f" in round {n} of {loop.max_rounds}" if n else ""  # 0: it never started
+    return _cap(f"review loop stopped{where}: {why}. {_still_open(loop)}", ASK_MAX)
+
+
+def fail(loop: Loop, why: str) -> None:
+    """Record a loop that could not even start, so its end is seen like any other."""
+    loop.state, loop.reason = "done", f"the loop failed: {why}"
+    loop.finished_at = datetime.now(tz=UTC).isoformat()
+    _loops[loop.key] = loop
+    _save(loop)
 
 
 def _stopped_or(loop: Loop, why: str) -> str:
@@ -515,7 +597,9 @@ class LivePorts:
         reviewer: str = review.DEFAULT_REVIEWER,
         owner: str | None = None,
         goal: str | None = None,
+        run_checks: bool = True,
     ):
+        self._run_checks = run_checks
         self._goal = goal
         self._hand_back = hand_back
         self._folder = folder
@@ -533,6 +617,7 @@ class LivePorts:
                     None,
                     self._reviewer,
                     scope,
+                    run_checks=self._run_checks,
                     folder=self._folder,
                     owner=self._owner,
                     earlier=False,

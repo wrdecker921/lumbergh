@@ -241,11 +241,13 @@ class Scrubber:
         if k == "stage":
             return {**e, "item": self.name(e["item"]), "note": _note(e.get("note"), self.n)}
         if k == "flag":
-            return {
+            out = {
                 **e,
                 "item": self.name(e["item"]),
                 "why": _flag_why(e["flag"], bool(e.get("on"))),
             }
+            out.pop("attach", None)  # real file paths
+            return out
         if k == "send":
             return self.send(e)
         if k == "blurb":
@@ -280,10 +282,11 @@ def originals(events: list[dict]) -> set[str]:
             add(s.get("name"), s.get("repo"), s.get("parent"), s.get("branch"), s.get("ticket"))
         for i in e.get("items", []) if k == "snapshot" else []:
             add(i.get("item"), i.get("repo"), i.get("branch"), i.get("ticket"))
+            add(*((i.get("needs_you") or {}).get("attach") or []))
         for x in e.get("sends", []) if k == "snapshot" else [e] if k == "send" else []:
             add(x.get("from"), x.get("to"))
         if k in ("stage", "flag", "review"):
-            add(e.get("item"), e.get("reviewer"))
+            add(e.get("item"), e.get("reviewer"), *(e.get("attach") or []))
             if k == "stage" and str(e.get("note") or "").startswith("ship/"):
                 add(e.get("note"))
         if k == "blurb":

@@ -244,6 +244,18 @@ To turn either mode on persistently, put the variables in
 `~/.config/lumbergh/backend.env` (`KEY=value` lines). `backend/start.sh` loads that file
 when it exists, so the settings stay out of the repo and out of every other shell.
 
+## Work stages and automatic reviews (for sessions)
+
+- When your work is done, run `lb stage <session> queued`. Where the repo has `loop` on
+  (`~/.config/lumbergh/review/repos.json`, see `review_repos.py`), that starts a review loop:
+  a fresh review of the whole change, you fix what you confirm, and again until it says ship
+  or a limit is reached. With nothing changed, or nothing since a clean ship, it starts none
+  and says so. Elsewhere it only says the stage. Nothing pushes or ships.
+- Ask for Billy only for a new look or layout, with a mock or screenshot attached, or for a
+  change to the goal: `lb stage <session> <stage> --needs-you "<one line>" --attach <file>`
+  (`--attach` can be repeated).
+- Don't ask for small UI polish: decide it and go on.
+
 ## Debugging Event Loop Lag
 
 Lumbergh serves terminals, polls and clicks from one event loop, so a handler

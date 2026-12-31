@@ -380,7 +380,7 @@ def dismiss_folder_review(body: FolderBody):
 
 class LoopBody(StartBody):
     max_rounds: int = 2
-    cost_limit: float = 2.0
+    cost_limit: float = review_loop.DEFAULT_COST
 
 
 def _start_loop(key: str, workdir: str, session: str, body: LoopBody, folder: str | None):

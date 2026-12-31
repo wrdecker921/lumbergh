@@ -11,11 +11,14 @@ Event format, version 1 (one JSON object each, ``t`` in epoch seconds):
     snapshot  items[], sessions[], sends[]       the whole picture; always first
     session   name kind role repo parent branch ticket state   (state "gone": it left)
     stage     item stage by note since
-    flag      item flag(needs_you|problem) on why
+    flag      item flag(needs_you|problem) on why [attach]
     send      id from to at label text
     send_end  id why(receiver_idle|stage|end_line|superseded)
     blurb     name text
     review    item reviewer round phase(start|end) verdict(ship|fix|failed) findings
+
+``attach`` is there only when a said needs-you came with files (`lb stage --attach`): their
+absolute paths on this machine. An item's needs_you in the snapshot carries it the same way.
 
 A view keeps nothing beyond what these build, so replaying a recorded file from the
 start gives exactly what the live view showed.
@@ -253,12 +256,13 @@ def _loop_facts(name: str) -> dict | None:
         "waiting": loop.waiting,
         "started_at": _epoch(loop.started_at),
         "finished_at": _epoch(loop.finished_at),
+        "ask": review_loop.ask(loop),
     }
 
 
 def session_facts(name: str, meta: dict, live: dict, stored_by_workdir: dict) -> dict:
     """Every fact work_state reads, for one session."""
-    from lumbergh import last_reply, said_stage, worktrees
+    from lumbergh import last_reply, review_auto, said_stage, worktrees
     from lumbergh.idle_monitor import idle_monitor
 
     workdir = meta.get("workdir") or ""
@@ -291,6 +295,7 @@ def session_facts(name: str, meta: dict, live: dict, stored_by_workdir: dict) ->
     facts["has_brief"] = bool(entry.get("brief_path"))
     facts["job"] = _job_facts(name)
     facts["loop"] = _loop_facts(name)
+    facts["in_line"] = name in review_auto.waiting()
     if workdir and Path(workdir).is_dir():
         git = git_facts(workdir, parent_repo)
         facts["shipped"] = git["shipped"]
@@ -455,7 +460,9 @@ def _session_events(ps: dict, cs: dict, now: float) -> list[dict]:
 
 
 def _flag_changed(was: dict, now_f: dict) -> bool:
-    return bool(was.get("on")) != now_f["on"] or (now_f["on"] and was.get("why") != now_f["why"])
+    if bool(was.get("on")) != now_f["on"]:
+        return True
+    return now_f["on"] and any(was.get(k) != now_f.get(k) for k in ("why", "attach"))
 
 
 def _item_events(pi: dict, ci: dict, now: float) -> list[dict]:
@@ -466,7 +473,7 @@ def _item_events(pi: dict, ci: dict, now: float) -> list[dict]:
             stage = {k: item.get(k) for k in ("stage", "by", "note", "since")}
             out.append(_ev(now, "stage", item=name, **stage))
         out.extend(
-            _ev(now, "flag", item=name, flag=flag, on=item[flag]["on"], why=item[flag]["why"])
+            _ev(now, "flag", item=name, flag=flag, **item[flag])
             for flag in ("needs_you", "problem")
             if _flag_changed(old.get(flag) or {}, item[flag])
         )

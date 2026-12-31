@@ -50,13 +50,18 @@ def shorten(text: str) -> str:
 
 def asks_billy(text: str) -> bool:
     """Whether the reply ends its turn with a non-empty "NEEDS FROM BILLY" list."""
+    return billy_list(text) is not None
+
+
+def billy_list(text: str) -> str | None:
+    """What the reply's "NEEDS FROM BILLY" list asks, on one line; None when it asks nothing."""
     for match in _NEEDS_HEADING.finditer(text):
         after = (match.group(1) + "\n" + text[match.end() :]).strip()
         after = _LINE_MARK.sub("", _INLINE_MARK.sub("", after)).strip()
         # "(none)", "- none", "— nothing": punctuation before the word still means none.
         if after and not _NOTHING.match(after.lstrip("([{-:*_ \u2013\u2014")):
-            return True
-    return False
+            return " ".join(after.split())
+    return None
 
 
 def record(name: str, text: str) -> str | None:

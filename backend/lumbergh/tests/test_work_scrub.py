@@ -250,3 +250,17 @@ def test_lb_work_scrub_does_not_write_over_its_map(tmp_path):
     args = ["work", "scrub", str(tmp_path / "in.jsonl"), str(names), "--map", str(names)]
     assert cli.main(args) == 2
     assert names.read_text() == "{}"
+
+
+def test_attached_files_do_not_survive():
+    path = "/m/real-client/mock.png"
+    flag = {"on": True, "why": "this?", "attach": [path]}
+    item = {"item": "real", "name": "real", "repo": "r", "needs_you": flag, "blurb": ""}
+    events = [
+        {"v": 1, "t": 1, "type": "snapshot", "sessions": [], "items": [item], "sends": []},
+        {"v": 1, "t": 2, "type": "flag", "item": "real", "flag": "needs_you", **flag},
+    ]
+    out, _names = ws.scrub(events)
+    assert path not in json.dumps(out)
+    assert path in ws.originals(events[:1])
+    assert path in ws.originals(events[1:])
