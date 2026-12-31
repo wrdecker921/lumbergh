@@ -167,9 +167,15 @@ def _loop_asks(loop: dict) -> bool:
     return "NEEDS FROM BILLY" in reason or re.search(r"\bneeds? you\b", reason) is not None
 
 
+# What a running loop waits on while the reviewer has the work (review_loop._waiting):
+# its fresh review, or its reply to the session's answers. Anything else waits on the
+# session, which is fixing.
+_REVIEWER_WAITS = frozenset({"the review", "the reviewer's reply"})
+
+
 def _loop_stage(facts: dict, loop: dict, job: dict | None) -> tuple[str, float | None, str] | None:
     if loop.get("state") == "running":
-        if loop.get("waiting") == "the review" or (job and job.get("state") == "running"):
+        if loop.get("waiting") in _REVIEWER_WAITS or (job and job.get("state") == "running"):
             return "review", (job or {}).get("started_at") or loop.get("started_at"), "loop: review"
         return "fixing", (job or {}).get("finished_at") or loop.get("started_at"), "loop: fixing"
     shipped_it = loop.get("state") == "done" and str(loop.get("reason") or "").startswith(

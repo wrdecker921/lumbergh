@@ -458,3 +458,18 @@ def test_a_ship_receipt_newer_than_a_said_stage_wins():
     assert ws.derive(f, NOW)["stage"] == "ready"
     f = facts(said=said("fixing", at=NOW - 30), receipt="SHIP", receipt_at=NOW - 60)
     assert ws.derive(f, NOW)["stage"] == "fixing"
+
+
+@pytest.mark.parametrize(
+    ("waiting", "stage"),
+    [
+        ("the review", "review"),
+        ("the reviewer's reply", "review"),
+        ("the session to be idle", "fixing"),
+        ("the session's answer", "fixing"),
+    ],
+)
+def test_a_running_loop_is_in_review_while_the_reviewer_has_the_work(waiting, stage):
+    """While the loop waits on the reviewer (its review, or its reply to the session's
+    answers), the card is In review; while it waits on the session, it is Fixing."""
+    assert ws.derive(facts(loop=loop("running", waiting=waiting)), NOW)["stage"] == stage
