@@ -323,6 +323,31 @@ Must follow:
      the real must-fixes and rejects the rest with a reason; neon then rechecks only the
      fixes, told what was rejected and why. At most 3 neon rounds; a real must-fix still
      open after that goes to Billy. Neon is sent only Lumbergh's own code.
+     Neon is one shared session, so reviews take turns (the neon queue):
+     - Take the lock first: `mkdir ~/projects/gemini-neon-reviewer/reviews/.lock` (it fails
+       while another review holds it; retry every 60s, and after 30 minutes say so instead of
+       waiting on), then write your ticket or branch into `.lock/owner`.
+     - Write the diff to `reviews/<ticket>-r<N>.diff`, send the prompt below with
+       `lb-send gemini-neon-reviewer "..."` (it can block past 120s but still delivers: run
+       it under `timeout 150` and then watch the pane), and read the reply with
+       `tmux capture-pane -p -t gemini-neon-reviewer -S -400`. Your reply is only the text
+       after your own `[<ticket> r<N>]` prompt, up to its `END <ticket> r<N>` line.
+     - Check neon changed nothing: `git status` in your worktree is as you left it, and in
+       neon's folder nothing but `reviews/` is new. Then release the lock
+       (`rm -r ~/projects/gemini-neon-reviewer/reviews/.lock`) before starting on fixes.
+     - A lock older than 20 minutes while neon is idle is stale; the coordinator clears it.
+     The prompts to neon are set here and nowhere else (its folder holds only the diffs):
+     - Round 1: `[<ticket> r1] Comment-only review: no edits, no commits, nothing that
+       changes anything. Diff: ~/projects/gemini-neon-reviewer/reviews/<ticket>-r1.diff; the
+       whole tree is at <worktree>. The change: <two sentences>. Look for <the risks that
+       fit: bugs a user would hit, lost input, plain HTTP from another machine, tests that
+       miss what is promised>. Reply with findings only, each with file:line, the
+       situation, and MUST FIX or NIT, then the line SHIP or DO NOT SHIP, then the line
+       END <ticket> r1.`
+     - Rounds 2 and 3: `[<ticket> rN] Recheck only the fixes, comment-only as before.
+       Updated diff: .../<ticket>-rN.diff. Fixed: <list>. Rejected, with reason: <list>.
+       Reply with any remaining findings (file:line, MUST FIX or NIT), then SHIP or DO NOT
+       SHIP, then END <ticket> rN.`
   3. Once, on the final commits: the full tests, the secret check over those commits, and
      `local/lb-ship-review <branch> --base <prod tip>` (the review lb-ship requires) saying
      SHIP. A HOLD here is fixed and this step run again, at most two rounds, with no new neon
