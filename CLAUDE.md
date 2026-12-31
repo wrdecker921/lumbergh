@@ -348,6 +348,12 @@ Must follow:
        Updated diff: .../<ticket>-rN.diff. Fixed: <list>. Rejected, with reason: <list>.
        Reply with any remaining findings (file:line, MUST FIX or NIT), then SHIP or DO NOT
        SHIP, then END <ticket> rN.`
+  2a. When several branches are built in parallel to ship as one bundle, each one also runs
+     `local/lb-ship-review <its branch> --base <prod tip>` after its neon rounds, before it
+     calls itself ready, and fixes a HOLD there (at most two rounds, then it says it is
+     stuck). Claude's reviewer then sees each piece while its builder can still fix it, and
+     the bundle review below is the receipt rather than the first look. A branch built alone
+     skips this: its step 3 is the same review.
   3. Once, on the final commits: the full tests, the secret check over those commits, and
      `local/lb-ship-review <branch> --base <prod tip>` (the review lb-ship requires) saying
      SHIP. A HOLD here is fixed and this step run again, at most two rounds, with no new neon
