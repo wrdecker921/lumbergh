@@ -23,7 +23,9 @@ each gripe with a ticket:
       Ready to try [S]: ...         merged into dev; the worker's two lines say what changed
       Needs a look [S]: ...         tests failed, did not merge, undone, or worker stuck
     and keeps Billy's tick: ticked is his "keep" (or "drop", with nothing merged), and
-    unticking brings it back; a kept gripe found in prod's branch becomes "Shipped";
+    unticking brings it back; a kept gripe becomes "Shipped" only on hard proof: every merge
+    of it is in prod's branch, or prod took its Gripe line after he kept it (nothing else
+    ships by itself; a stray is put right by hand);
   - restarts the dev backend once at the end if a merge or undo touched backend code and no
     review is running there (otherwise next run). The dev page picks up frontend changes;
   - goes round again while a worker finished, or Billy asked for something, meanwhile.
@@ -749,13 +751,15 @@ def settle(st: dict, status: str) -> None:
         st["left_out"] = {**second, "branch": st.get("branch")}
     st["status"] = status
     st[f"{status}_at"] = time.time()  # kept_at / dropped_at
+    if status == "kept":  # a Gripe line prod holds already is an older version's ship
+        st["kept_on_prod"] = git(DEV, "rev-parse", "--verify", "-q", PROD_REF, check=False)
 
 
 def bring_back(st: dict) -> None:
     """A kept or dropped gripe, back to where it was before."""
     if st["status"] == "dropped":
         st["was_dropped"] = True  # he set it aside once: it waits for his Launch
-    for key in ("kept_at", "dropped_at", "chosen_in_view"):
+    for key in ("kept_at", "dropped_at", "chosen_in_view", "kept_on_prod"):
         st.pop(key, None)
     left_out = st.pop("left_out", None)
     if left_out and (st.get("merges") or left_out.get("merge")):  # back to the same choice
@@ -1135,14 +1139,20 @@ def start(gid: str, st: dict) -> int:
 
 
 def reached_prod(gid: str, st: dict) -> bool:
-    """Read only: a merge of this gripe is in prod's branch, or prod's history carries a
-    "Gripe: <id>" line (the ship process squashes each kept gripe into one such commit)."""
-    for merge in st.get("merges") or []:
-        r = subprocess.run(["git", "-C", str(DEV), "merge-base", "--is-ancestor", merge, PROD_REF],
-                           capture_output=True, text=True)
-        if r.returncode == 0:
-            return True
-    found = git(DEV, "log", "--format=%H", "-F", f"--grep=Gripe: {gid}", PROD_REF, check=False)
+    """Read only, and hard proof only: every merge of this gripe is in prod's branch, or prod
+    took a "Gripe: <id>" line (the ship squashes each kept gripe into one such commit) after
+    he kept it. One merge of two is not all of it, and a line from before his Keep is an
+    older version's ship. (A record kept before this rule has no mark: any line counts.)"""
+    merges = st.get("merges") or []
+    if merges and all(subprocess.run(
+            ["git", "-C", str(DEV), "merge-base", "--is-ancestor", m, PROD_REF],
+            capture_output=True, text=True).returncode == 0 for m in merges):
+        return True
+    since = st.get("kept_on_prod")
+    if since and not git(DEV, "rev-parse", "--verify", "-q", f"{since}^{{commit}}", check=False):
+        since = None  # that commit is gone (prod rolled back, then pruned): all of it, as before
+    span = f"{since}..{PROD_REF}" if since else PROD_REF
+    found = git(DEV, "log", "--format=%H", "-F", f"--grep=Gripe: {gid}", span, check=False)
     return bool(found)
 
 

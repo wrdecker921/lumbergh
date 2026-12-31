@@ -2347,3 +2347,116 @@ def test_a_gripe_that_may_hold_customer_data_waits_for_him(world, flag):
         assert "customer data" in why(world, A)
     else:
         assert world["todos"].launched == [A]
+
+
+# --- A kept gripe ships by itself only on hard proof (QUA-346) ---
+
+
+def _prod_tree(w):
+    prod = w["tmp"] / "prod"
+    if not prod.exists():
+        git(w["main"], "worktree", "add", "-q", str(prod), "prod")
+    return prod
+
+
+def test_only_all_of_a_kept_gripe_in_prod_ships_it(world):
+    _second(world, {"backend/lumbergh/app.py": "x = 48\n"})
+    st = record(world, A)
+    assert (st["status"], len(st["merges"])) == ("ready_to_try", 2)
+    world["todos"].of(A)["done"] = True
+    land(world)
+    git(world["main"], "branch", "-f", "prod", st["merges"][0])  # only its first version
+    land(world)
+    assert record(world, A)["status"] == "kept"
+    git(world["main"], "branch", "-f", "prod", "dev")
+    land(world)
+    assert record(world, A)["status"] == "shipped"
+
+
+def test_an_older_versions_gripe_line_does_not_ship_a_newer_one(world):
+    """Take one kept, un-kept to ask for more; its ship lands in prod while take two waits in
+    dev. His Keep of take two must not let take one's line count."""
+    ticket(world, A)
+    tree = worker(world, A)
+    result(world, A, summary="take one")
+    land(world)
+    world["todos"].of(A)["done"] = True
+    land(world)
+    world["todos"].of(A)["done"] = False
+    land(world)
+    (tree / "frontend" / "src" / "ui.ts").write_text("export const y = 2\n")
+    git(tree, "commit", "-qam", "take two")
+    result(world, A, summary="take two")
+    land(world)
+    assert len(record(world, A)["merges"]) == 2
+    prod = _prod_tree(world)
+    (prod / "backend" / "lumbergh" / "app.py").write_text("x = 2\n")  # the ship of take one
+    git(prod, "commit", "-qam", f"fix(header): brighter\n\nGripe: {A}")
+    land(world)
+    assert record(world, A)["status"] == "ready_to_try"  # not kept: nothing ships it
+    world["todos"].of(A)["done"] = True
+    land(world)
+    land(world)
+    assert record(world, A)["status"] == "kept"
+    (prod / "backend" / "lumbergh" / "app.py").write_text("x = 3\n")  # the ship of take two
+    git(prod, "commit", "-qam", f"fix(header): brighter still\n\nGripe: {A}")
+    land(world)
+    assert record(world, A)["status"] == "shipped"
+
+
+def test_nothing_but_a_kept_gripe_ships_by_itself(world):
+    ticket(world, A)
+    worker(world, A)
+    result(world, A)
+    land(world)
+    git(world["main"], "branch", "-f", "prod", "dev")  # all of it is in prod, but not kept
+    land(world)
+    assert record(world, A)["status"] == "ready_to_try"
+
+
+def test_a_kept_gripe_copied_into_prod_without_a_gripe_line_stays_kept(world):
+    ticket(world, A)
+    worker(world, A)
+    result(world, A)
+    land(world)
+    world["todos"].of(A)["done"] = True
+    land(world)
+    prod = _prod_tree(world)
+    (prod / "backend" / "lumbergh" / "app.py").write_text("x = 2\n")  # the file copied over
+    git(prod, "commit", "-qam", "copy the header fix")
+    land(world)
+    assert record(world, A)["status"] == "kept"  # no proof: a stray, put right by hand
+
+
+@pytest.mark.parametrize("mark", [None, "0" * 40])  # kept before this rule; or its commit is gone
+def test_a_kept_gripe_without_a_usable_mark_ships_on_any_gripe_line(world, mark):
+    ticket(world, A)
+    worker(world, A)
+    result(world, A)
+    land(world)
+    world["todos"].of(A)["done"] = True
+    land(world)
+    prod = _prod_tree(world)
+    (prod / "backend" / "lumbergh" / "app.py").write_text("x = 2\n")
+    git(prod, "commit", "-qam", f"fix(header): brighter\n\nGripe: {A}")
+    path = world["inbox"] / ".state" / f"{A}.json"
+    st = json.loads(path.read_text())
+    st.pop("kept_on_prod")
+    if mark:
+        st["kept_on_prod"] = mark
+    path.write_text(json.dumps(st))
+    land(world)
+    assert record(world, A)["status"] == "shipped"
+
+
+def test_un_keep_forgets_where_prod_was(world):
+    ticket(world, A)
+    worker(world, A)
+    result(world, A)
+    land(world)
+    world["todos"].of(A)["done"] = True
+    land(world)
+    assert record(world, A)["kept_on_prod"]
+    world["todos"].of(A)["done"] = False
+    land(world)
+    assert "kept_on_prod" not in record(world, A)
