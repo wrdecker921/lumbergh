@@ -351,6 +351,10 @@ class IdleMonitor:
             return True
         return time.time() - self._checked_at.get(target, 0.0) >= self.QUIET_INTERVAL_SECONDS
 
+    def last_input_at(self, session_name: str) -> float | None:
+        """When input was last sent to it from Lumbergh (API send/prompt, keystrokes)."""
+        return self._last_input.get(session_name)
+
     def note_input(self, session_name: str) -> None:
         """Record that input was just sent to a session; see _episode_was_real."""
         self._last_input[session_name] = time.time()

@@ -68,6 +68,8 @@ FLAGS = {
     },
     "prefs": {"--reason"},
     "todo": {"--repo", "--description"},
+    "stage": {"--note", "--needs-you"},
+    "work": {"--seconds"},
 }
 _BOOL_FLAGS = {
     "--full",
@@ -161,6 +163,15 @@ _COMMAND_HELP = {
         "lb todo [--repo <path>] | lb todo next | lb todo done <n> | lb todo undo <n> | "
         'lb todo add "<text>" [--description "<why>"]  (--repo defaults to the cwd; '
         "`next` exits 1 when nothing is left)"
+    ),
+    "stage": (
+        "lb stage <session> next|building|queued|review|fixing|ready|shipped "
+        '[--note "<what it is on>"] [--needs-you "<why>"]  (inside a session, '
+        "the session may be left out: $LUMBERGH_SESSION)"
+    ),
+    "work": (
+        "lb work record <file.jsonl> [--seconds N]  (saves the work board's event feed, "
+        "one event per line, until Ctrl-C or N seconds)"
     ),
 }
 
@@ -287,6 +298,8 @@ def main(argv=None) -> int:
         "report": lambda: _cmd_report(positional, flags),
         "prefs": lambda: _cmd_prefs(positional, flags),
         "todo": lambda: _cmd_todo(positional, flags),
+        "stage": lambda: _cmd_stage(positional, flags),
+        "work": lambda: _cmd_work(positional, flags),
     }
     handler = dispatch.get(command)
     if handler is None:
@@ -576,6 +589,18 @@ def _cmd_todo(positional, flags) -> int:
     from lumbergh.agent_cli import todo as todo_cli
 
     return todo_cli.run(positional, flags)
+
+
+def _cmd_stage(positional, flags) -> int:
+    from lumbergh.agent_cli import work as work_cli
+
+    return work_cli.run_stage(positional, flags)
+
+
+def _cmd_work(positional, flags) -> int:
+    from lumbergh.agent_cli import work as work_cli
+
+    return work_cli.run_work(positional, flags)
 
 
 if __name__ == "__main__":

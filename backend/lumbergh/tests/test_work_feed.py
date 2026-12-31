@@ -1,0 +1,511 @@
+"""The work feed: its events, the SSE stream's opening snapshot, and `lb stage`."""
+
+import json
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from lumbergh import comms, said_stage, work_feed
+from lumbergh.routers import work as work_router
+
+
+def _item(name, stage="building", **kw):
+    return {
+        "item": name, "name": name, "kind": "code", "repo": "tidepool", "branch": name,
+        "ticket": "TP-41", "state": "working", "stage": stage, "by": "derived", "note": None,
+        "stage_at": None, "needs_you": {"on": False, "why": None},
+        "problem": {"on": False, "why": None}, "blurb": "Building saved search", "rounds": 0,
+        "review": {"running": False, "reviewer": None, "round": 0, "verdict": None, "findings": 0},
+        **kw,
+    }  # fmt: skip
+
+
+def _session(name, role="item", **kw):
+    return {
+        "name": name, "kind": "code", "role": role, "repo": "tidepool", "parent": "tidepool",
+        "branch": name, "ticket": "TP-41", "state": "working", "blurb": "Building saved search",
+        **kw,
+    }  # fmt: skip
+
+
+def _picture(items=(), sessions=(), sends=()):
+    return {
+        "items": {i["name"]: i for i in items},
+        "sessions": {s["name"]: s for s in sessions},
+        "sends": {s["id"]: s for s in sends},
+    }
+
+
+def _send(sid, ended=None, why=None):
+    return {"id": sid, "from": "pc", "to": "tp-41", "at": 5.0, "label": "other", "text": "",
+            "ended_at": ended, "why": why}  # fmt: skip
+
+
+def test_snapshot_shape():
+    pic = _picture([_item("tp-41")], [_session("tp-41"), _session("bill", role="strip")], [
+        _send("s1"), _send("s2", ended=9.0, why="receiver_idle"),
+    ])  # fmt: skip
+    work_feed.stamp_since(pic, work_feed.EMPTY, 100.0)
+    snap = work_feed.snapshot(pic, 100.0)
+
+    assert (snap["v"], snap["t"], snap["type"]) == (1, 100.0, "snapshot")
+    (item,) = snap["items"]
+    assert set(item) == {
+        "item", "name", "kind", "repo", "branch", "ticket", "state", "stage", "by", "note",
+        "since", "needs_you", "problem", "blurb", "rounds",
+    }  # fmt: skip
+    assert item["since"] == 100.0
+    assert {s["name"]: s["role"] for s in snap["sessions"]} == {"tp-41": "item", "bill": "strip"}
+    assert set(snap["sessions"][0]) == {
+        "name", "kind", "role", "repo", "parent", "branch", "ticket", "state", "blurb",
+    }  # fmt: skip
+    assert [s["id"] for s in snap["sends"]] == ["s1"]  # only open sends
+    json.dumps(snap)
+
+
+def test_diff_emits_one_event_per_change():
+    before = _picture([_item("tp-41")], [_session("tp-41"), _session("old")], [_send("s1")])
+    after = _picture(
+        [_item("tp-41", stage="review", needs_you={"on": True, "why": "waiting at a prompt"},
+               review={"running": True, "reviewer": "claude", "round": 1, "verdict": None,
+                       "findings": 0})],
+        [_session("tp-41", state="blocked", blurb="Reviewing")],
+        [_send("s1", ended=8.0, why="receiver_idle"), _send("s2")],
+    )  # fmt: skip
+    work_feed.stamp_since(after, before, 50.0)
+    events = work_feed.diff(before, after, 50.0)
+
+    types = [(e["type"], e.get("name") or e.get("item") or e.get("id")) for e in events]
+    assert types == [
+        ("session", "tp-41"),
+        ("session", "old"),
+        ("stage", "tp-41"),
+        ("flag", "tp-41"),
+        ("review", "tp-41"),
+        ("blurb", "tp-41"),
+        ("send_end", "s1"),
+        ("send", "s2"),
+    ]
+    by_type = {e["type"]: e for e in events}
+    assert by_type["stage"]["since"] == 50.0
+    assert by_type["flag"] == {"v": 1, "t": 50.0, "type": "flag", "item": "tp-41",
+                               "flag": "needs_you", "on": True, "why": "waiting at a prompt"}  # fmt: skip
+    assert by_type["review"]["phase"] == "start"
+    assert by_type["send_end"]["why"] == "receiver_idle"
+    assert events[1]["state"] == "gone"
+    assert all(e["v"] == 1 for e in events)
+
+
+def test_since_holds_while_the_stage_does():
+    a = _picture([_item("tp-41")])
+    work_feed.stamp_since(a, work_feed.EMPTY, 10.0)
+    b = _picture([_item("tp-41")])
+    work_feed.stamp_since(b, a, 20.0)
+    c = _picture([_item("tp-41", stage="review")])
+    work_feed.stamp_since(c, b, 30.0)
+    assert (b["items"]["tp-41"]["since"], c["items"]["tp-41"]["since"]) == (10.0, 30.0)
+
+
+def test_review_end_event():
+    run = {"running": True, "reviewer": "claude", "round": 2, "verdict": None, "findings": 0}
+    end = {"running": False, "reviewer": "claude", "round": 2, "verdict": "fix", "findings": 3}
+    events = work_feed.diff(
+        _picture([_item("tp-41", review=run)]), _picture([_item("tp-41", review=end)]), 1.0
+    )
+    (e,) = [e for e in events if e["type"] == "review"]
+    assert (e["phase"], e["round"], e["verdict"], e["findings"]) == ("end", 2, "fix", 3)
+
+
+@pytest.fixture
+def client(monkeypatch):
+    pic = _picture([_item("tp-41")], [_session("tp-41")])
+    hub = work_feed.Hub(gather_fn=lambda _now: pic, poll=0.05)
+    monkeypatch.setattr(work_feed, "hub", hub)
+    monkeypatch.setattr(work_router, "PING_SECONDS", 0.05)
+    app = FastAPI()
+    app.include_router(work_router.router)
+    return TestClient(app)
+
+
+def test_the_event_stream_opens_with_a_snapshot(client):
+    with client.stream("GET", "/api/work/events") as resp:
+        assert resp.headers["content-type"].startswith("text/event-stream")
+        lines = resp.iter_lines()
+        first = next(line for line in lines if line)
+    assert first.startswith("data: ")
+    event = json.loads(first[len("data: ") :])
+    assert (event["v"], event["type"]) == (1, "snapshot")
+    assert [i["item"] for i in event["items"]] == ["tp-41"]
+
+
+def test_get_work_is_the_snapshot(client):
+    body = client.get("/api/work").json()
+    assert body["type"] == "snapshot"
+    assert body["sessions"][0]["name"] == "tp-41"
+
+
+def test_the_etag_middleware_lets_a_stream_through():
+    """It hashes a GET body before replying, which would hold an endless stream forever."""
+    from fastapi.responses import StreamingResponse
+
+    from lumbergh.main import ETagMiddleware
+
+    app = FastAPI()
+
+    @app.get("/s")
+    def s():
+        return StreamingResponse(iter(["data: 1\n\n"]), media_type="text/event-stream")
+
+    app.add_middleware(ETagMiddleware)
+    resp = TestClient(app).get("/s")
+    assert resp.text == "data: 1\n\n"
+    assert "etag" not in resp.headers
+
+
+@pytest.fixture
+def stage_client(monkeypatch):
+    import lumbergh.routers.sessions as sessions
+
+    monkeypatch.setattr(sessions, "get_stored_sessions", lambda: {"tp-41": {"name": "tp-41"}})
+    monkeypatch.setattr(sessions, "get_live_sessions", dict)
+    app = FastAPI()
+    app.include_router(work_router.router)
+    comms.clear()
+    yield TestClient(app)
+    comms.clear()
+
+
+def test_say_a_stage(stage_client):
+    sent = comms.record("pc", "tp-41")
+    resp = stage_client.post(
+        "/api/sessions/tp-41/stage",
+        json={"stage": "fixing", "note": "Renaming after your answer", "needs_you": None},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["ended_sends"] == [sent["id"]]
+    stored = said_stage.get("tp-41")
+    assert (stored["stage"], stored["note"]) == ("fixing", "Renaming after your answer")
+    assert comms.recent()[0]["why"] == comms.STAGE
+
+
+def test_say_a_stage_refuses_nonsense(stage_client):
+    assert stage_client.post("/api/sessions/tp-41/stage", json={"stage": "done"}).status_code == 400
+    assert stage_client.post("/api/sessions/nope/stage", json={"stage": "ready"}).status_code == 404
+
+
+def test_the_agent_token_covers_lb_stage_and_the_feed_only():
+    from lumbergh.auth import _agent_token_covers
+
+    assert _agent_token_covers("/api/sessions/tp-41/stage")
+    assert _agent_token_covers("/api/work/events")
+    assert _agent_token_covers("/api/work")
+    assert not _agent_token_covers("/api/sessions/tp-41/git/push")
+    assert not _agent_token_covers("/api/sessions/tp-41/stage/x")
+    assert not _agent_token_covers("/api/workspace")
+
+
+def test_gather_reads_real_session_facts(monkeypatch, tmp_path):
+    """The impure half: stored sessions, the idle monitor, the said stage and comms, read
+    into items, strip sessions and sends."""
+    import subprocess
+
+    import lumbergh.routers.sessions as sessions
+    from lumbergh.idle_detector import SessionState
+    from lumbergh.idle_monitor import idle_monitor
+
+    repo = tmp_path / "tidepool"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    stored = {
+        "tp-41-saved-search": {
+            "name": "tp-41-saved-search", "type": "worktree", "workdir": str(repo),
+            "worktree_parent_repo": str(repo), "worktree_branch": "tp-41-saved-search",
+        },
+        "bill": {"name": "bill", "type": "direct", "workdir": str(tmp_path)},
+        "stopped": {"name": "stopped", "type": "direct", "workdir": str(tmp_path)},
+    }  # fmt: skip
+    monkeypatch.setattr(sessions, "get_stored_sessions", lambda: dict(stored))
+    monkeypatch.setattr(
+        sessions, "get_live_sessions", lambda: {"tp-41-saved-search": {}, "bill": {}}
+    )
+    monkeypatch.setitem(idle_monitor._states, "tp-41-saved-search", SessionState.BLOCKED)
+    said_stage.say("tp-41-saved-search", "fixing", note="Fixing 2 findings")
+    comms.clear()
+    comms.record("bill", "tp-41-saved-search")
+
+    pic = work_feed.gather()
+
+    assert set(pic["sessions"]) == {"tp-41-saved-search", "bill"}
+    assert pic["sessions"]["bill"]["role"] == "strip"
+    item = pic["items"]["tp-41-saved-search"]
+    assert (item["stage"], item["by"], item["blurb"]) == ("fixing", "said", "Fixing 2 findings")
+    assert item["needs_you"] == {"on": True, "why": "waiting at a prompt"}
+    assert item["ticket"] == "TP-41"
+    assert [s["from"] for s in pic["sends"].values()] == ["bill"]
+    comms.clear()
+
+
+def _git(*args, cwd):
+    import subprocess
+
+    return subprocess.run(
+        ["git", "-c", "user.email=t@t", "-c", "user.name=t", *args],
+        cwd=cwd, check=True, capture_output=True, text=True,
+    ).stdout.strip()  # fmt: skip
+
+
+@pytest.fixture
+def prod_and_branch(tmp_path, monkeypatch):
+    """A prod repo and a worktree branched off it, with the git cache reset."""
+    monkeypatch.setattr(work_feed, "_git_cache", {})
+    prod = tmp_path / "prod"
+    prod.mkdir()
+    _git("init", "-q", "-b", "main", cwd=prod)
+    _git("commit", "-q", "--allow-empty", "-m", "base", cwd=prod)
+    wt = tmp_path / "wt"
+    _git("worktree", "add", "-q", "-b", "feature", str(wt), cwd=prod)
+    return prod, wt, _git("rev-parse", "HEAD", cwd=prod)
+
+
+def _facts(wt, prod, _base):
+    work_feed._git_cache.clear()
+    return work_feed.git_facts(str(wt), str(prod))
+
+
+def test_a_branch_with_no_work_of_its_own_is_not_shipped(prod_and_branch):
+    prod, wt, base = prod_and_branch
+    facts = _facts(wt, prod, base)
+    assert (facts["own_work"], facts["shipped"]) == (False, False)
+
+
+def test_a_branch_reset_to_a_newer_prod_is_not_shipped(prod_and_branch):
+    """Its HEAD moved off base and prod contains it, but none of that is its own work."""
+    prod, wt, base = prod_and_branch
+    _git("commit", "-q", "--allow-empty", "-m", "someone else's ship", cwd=prod)
+    _git("reset", "-q", "--hard", "main", cwd=wt)
+    assert _facts(wt, prod, base)["shipped"] is False
+
+
+def test_work_seen_on_the_branch_and_then_in_prod_is_shipped(prod_and_branch):
+    prod, wt, base = prod_and_branch
+    _git("commit", "-q", "--allow-empty", "-m", "the change", cwd=wt)
+    seen = _facts(wt, prod, base)
+    assert (seen["own_work"], seen["shipped"]) == (True, False)
+    _git("merge", "-q", "--ff-only", "feature", cwd=prod)
+    assert _facts(wt, prod, base)["shipped"] is True
+
+
+def test_work_shipped_while_nobody_watched_is_shipped(prod_and_branch):
+    """r4: shipped was known only if a board had seen the unshipped tip first."""
+    prod, wt, base = prod_and_branch
+    _git("commit", "-q", "--allow-empty", "-m", "the change", cwd=wt)
+    _git("merge", "-q", "--ff-only", "feature", cwd=prod)
+    assert _facts(wt, prod, base)["shipped"] is True
+
+
+def test_a_merge_commit_ship_is_shipped(prod_and_branch):
+    prod, wt, base = prod_and_branch
+    _git("commit", "-q", "--allow-empty", "-m", "the change", cwd=wt)
+    _git("commit", "-q", "--allow-empty", "-m", "prod moved", cwd=prod)
+    _git("merge", "-q", "--no-ff", "-m", "merge", "feature", cwd=prod)
+    assert _facts(wt, prod, base)["shipped"] is True
+
+
+def test_abandoned_work_is_not_shipped(prod_and_branch):
+    prod, wt, base = prod_and_branch
+    _git("commit", "-q", "--allow-empty", "-m", "dropped", cwd=wt)
+    _facts(wt, prod, base)
+    _git("reset", "-q", "--hard", base, cwd=wt)
+    assert _facts(wt, prod, base)["shipped"] is False
+
+
+def test_a_worktree_reused_after_shipping_is_not_shipped(prod_and_branch):
+    """Review r1: the remembered tip stayed in prod after the worktree moved on to the
+    next task, so the new task showed as shipped (and vanished from the board)."""
+    prod, wt, base = prod_and_branch
+    _git("commit", "-q", "--allow-empty", "-m", "task one", cwd=wt)
+    _facts(wt, prod, base)
+    _git("merge", "-q", "--ff-only", "feature", cwd=prod)
+    assert _facts(wt, prod, base)["shipped"] is True
+    _git("commit", "-q", "--allow-empty", "-m", "someone else's ship", cwd=prod)
+    _git("reset", "-q", "--hard", "main", cwd=wt)  # next task starts at prod
+    assert _facts(wt, prod, base)["shipped"] is False
+
+
+def test_the_server_never_waits_forever_for_a_stream_to_end(monkeypatch):
+    """Review r1: uvicorn without timeout_graceful_shutdown waits on every open response;
+    an open board's event stream never ends, so a restart (lb-update, a ship) hung."""
+    import sys
+
+    import uvicorn
+
+    from lumbergh import cli
+
+    seen = {}
+    monkeypatch.setattr(uvicorn, "run", lambda *_a, **kw: seen.update(kw))
+    monkeypatch.setattr(sys, "argv", ["lumbergh", "--port", "8499"])
+    cli.run()
+    assert 0 < seen.get("timeout_graceful_shutdown", 0) <= 5
+
+
+def test_lb_work_record_keeps_an_existing_file_when_the_server_is_down(tmp_path, monkeypatch):
+    """Review r1: the file was opened (emptied) before the connection was made."""
+    from lumbergh.agent_cli import main as lb
+    from lumbergh.agent_cli import work as work_cli
+
+    monkeypatch.setattr(work_cli, "BASE", "http://127.0.0.1:9")  # nothing listens
+    rec = tmp_path / "rec.jsonl"
+    rec.write_text('{"v":1}\n')
+    assert lb.main(["work", "record", str(rec), "--seconds", "1"]) == 1
+    assert rec.read_text() == '{"v":1}\n'
+
+
+def test_lb_stage_and_work_have_help():
+    from lumbergh.agent_cli import main as lb
+
+    assert lb.main(["stage", "--help"]) == 0
+    assert lb.main(["work", "--help"]) == 0
+    assert lb.main(["stage"]) == 2
+
+
+def test_a_send_that_ages_out_of_the_log_still_ends():
+    """r2: comms.recent drops sends after 30 min; an open one vanished with no send_end."""
+    events = work_feed.diff(_picture(sends=[_send("s1")]), _picture(), 10.0)
+    assert [(e["type"], e["id"], e["why"]) for e in events] == [("send_end", "s1", "expired")]
+
+
+def test_time_in_stage_survives_closing_and_reopening_the_board():
+    """r3: the hub forgot its picture when the last viewer left, so every card's time in
+    stage restarted at 0s on the next open."""
+    calls = {"n": 0}
+
+    def gather(_now):
+        calls["n"] += 1
+        return _picture([_item("tp-41")], [_session("tp-41")])
+
+    hub = work_feed.Hub(gather_fn=gather, poll=0.01)
+
+    async def run():
+        snap, q = await hub.subscribe()
+        first = snap["items"][0]["since"]
+        hub.unsubscribe(q)
+        await asyncio.sleep(0.05)  # the poller notices nobody listens and stops
+        snap2, q2 = await hub.subscribe()
+        hub.unsubscribe(q2)
+        return first, snap2["items"][0]["since"]
+
+    import asyncio
+
+    first, again = asyncio.run(run())
+    assert first == again
+
+
+def test_first_sight_falls_back_to_when_the_state_began():
+    pic = _picture([_item("tp-41", state_since=500.0)])
+    work_feed.stamp_since(pic, work_feed.EMPTY, 900.0)
+    assert pic["items"]["tp-41"]["since"] == 500.0
+
+
+def test_lb_work_record_stops_at_its_deadline_on_a_quiet_feed(tmp_path, monkeypatch):
+    """r3: --seconds was checked only when a line arrived (a quiet feed: every 15s)."""
+    import http.server
+    import threading
+    import time
+
+    from lumbergh.agent_cli import work as work_cli
+
+    class Quiet(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(b'data: {"v":1,"t":1,"type":"snapshot"}\n\n')
+            self.wfile.flush()
+            time.sleep(10)  # then nothing
+
+        def log_message(self, *_a):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Quiet)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(work_cli, "BASE", f"http://127.0.0.1:{server.server_address[1]}")
+    rec = tmp_path / "rec.jsonl"
+    started = time.monotonic()
+    try:
+        assert work_cli.run_work(["record", str(rec)], {"--seconds": "1"}) == 0
+    finally:
+        server.shutdown()
+    assert time.monotonic() - started < 4
+    assert rec.read_text().count("\n") == 1
+
+
+def test_ctrl_c_ends_a_recording_with_its_summary(tmp_path, monkeypatch):
+    from lumbergh.agent_cli import work as work_cli
+
+    class Resp:
+        status_code = 200
+
+        def iter_lines(self):
+            yield 'data: {"v":1,"t":1,"type":"snapshot"}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    real_join = work_cli.threading.Thread.join
+
+    def join(self, _timeout=None):
+        real_join(self, 0.2)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(work_cli.httpx, "stream", lambda *_a, **_k: Resp())
+    monkeypatch.setattr(work_cli.threading.Thread, "join", join)
+    rec = tmp_path / "rec.jsonl"
+    assert work_cli._record(rec, None) == (1, None)
+
+
+def test_a_stage_that_changed_while_the_board_was_closed_keeps_its_evidence_time():
+    """r4: reopened hours later, a review that finished meanwhile showed "0s"."""
+    old = _picture([_item("tp-41", stage="review")])
+    work_feed.stamp_since(old, work_feed.EMPTY, 1000.0)
+    later = _picture([_item("tp-41", stage="fixing", stage_at=2000.0)])
+    work_feed.stamp_since(later, old, 9000.0)
+    assert later["items"]["tp-41"]["since"] == 2000.0
+    # Evidence older than the last stamp can't be when it changed: then it is now.
+    stale = _picture([_item("tp-41", stage="ready", stage_at=500.0)])
+    work_feed.stamp_since(stale, later, 9500.0)
+    assert stale["items"]["tp-41"]["since"] == 9500.0
+
+
+def test_hooks_keep_the_answer_with_no_board_open(monkeypatch):
+    """r4: answers were noted only while a board listened. The hook endpoint, which always
+    runs, now keeps the asking turn's end and the next prompt with the session."""
+    import lumbergh.routers.agent as agent
+    from lumbergh import work_state as ws
+
+    monkeypatch.setattr(agent, "_live_names", lambda: ["tp-ans"])
+    app = FastAPI()
+    app.include_router(agent.router)
+    client = TestClient(app)
+    hook = "/api/agent/sessions/tp-ans/hook-event"
+
+    said_stage.say("tp-ans", "fixing", needs_you="OK to rename?")
+    client.post(hook, json={"hook_event_name": "PostToolUse"})  # still the asking turn
+    asked = said_stage.get("tp-ans")
+    assert not asked.get("turn_ended_at")
+    unanswered = {"name": "tp-ans", "said": asked, "prompt_at": said_stage.prompt_at("tp-ans")}
+    assert ws.derive(unanswered, asked["at"] + 1)["needs_you"]["on"] is True
+
+    client.post(hook, json={"hook_event_name": "Stop", "last_message": "Need you: rename?"})
+    client.post(hook, json={"hook_event_name": "UserPromptSubmit", "prompt": "yes"})
+    client.post(hook, json={"hook_event_name": "Stop", "last_message": "Renamed."})
+    f = {
+        "name": "tp-ans",
+        "said": said_stage.get("tp-ans"),
+        "prompt_at": said_stage.prompt_at("tp-ans"),
+    }
+    assert ws.derive(f, f["prompt_at"] + 1)["needs_you"]["on"] is False

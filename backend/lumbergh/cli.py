@@ -82,9 +82,11 @@ def run():
 
     import uvicorn
 
-    extra: dict = {}
-    if args.reload:
-        extra["timeout_graceful_shutdown"] = 3
+    # Never wait forever for open responses on shutdown: the work board's event stream
+    # never ends by itself, and without a limit uvicorn waits on it, so a restart
+    # (lb-update, a ship) hung for as long as a board was open. 5s fits inside the 10s
+    # lb-update waits before it looks for the new process.
+    extra: dict = {"timeout_graceful_shutdown": 3 if args.reload else 5}
 
     uvicorn.run("lumbergh.main:app", host=args.host, port=args.port, reload=args.reload, **extra)
 

@@ -284,6 +284,9 @@ def hook_event(name: str, body: HookEventBody):
     _track_schedules(name, body)
     if body.hook_event_name in ("UserPromptSubmit", "Stop"):
         last_reply.touch_activity(name)
+        from lumbergh import said_stage
+
+        said_stage.note_hook(name, body.hook_event_name)
     if stop and body.last_message:
         last_reply.record(name, body.last_message)
         try:

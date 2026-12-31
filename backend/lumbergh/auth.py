@@ -90,7 +90,7 @@ def _get_cookie_from_scope(scope: dict) -> str | None:
 #
 # Prefixes are matched with a trailing `/` or an exact hit, so `/api/billing` can never
 # ride in on the `/api/bill` grant.
-_AGENT_TOKEN_PREFIXES = ("/api/agent", "/api/bill", "/api/worktrees")
+_AGENT_TOKEN_PREFIXES = ("/api/agent", "/api/bill", "/api/worktrees", "/api/work")
 
 # `/api/sessions` is granted as an exact path rather than a prefix: `lb worktree create
 # --agent` needs to create a session, and that is the only thing under it any `lb` command
@@ -100,8 +100,20 @@ _AGENT_TOKEN_PREFIXES = ("/api/agent", "/api/bill", "/api/worktrees")
 _AGENT_TOKEN_PATHS = ("/api/sessions",)
 
 
+# `lb stage` says one session's stage: that one verb under a session, by exact shape.
+_AGENT_TOKEN_SESSION_VERBS = ("stage",)
+
+
 def _agent_token_covers(path: str) -> bool:
     if path in _AGENT_TOKEN_PATHS:
+        return True
+    parts = path.split("/")
+    if (
+        len(parts) == 5
+        and parts[:3] == ["", "api", "sessions"]
+        and parts[3]
+        and parts[4] in _AGENT_TOKEN_SESSION_VERBS
+    ):
         return True
     return any(path == p or path.startswith(p + "/") for p in _AGENT_TOKEN_PREFIXES)
 

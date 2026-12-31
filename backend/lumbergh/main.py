@@ -58,6 +58,7 @@ from lumbergh.routers import review as review_router
 from lumbergh.routers import self_update as self_update_router
 from lumbergh.routers import ship_watch as ship_watch_router
 from lumbergh.routers import usage as usage_router
+from lumbergh.routers import work as work_router
 from lumbergh.routers import worktrees as worktrees_router
 
 configure_logging()
@@ -175,6 +176,10 @@ class ETagMiddleware(BaseHTTPMiddleware):
 
         if request.method != "GET" or response.status_code != 200:
             return response
+        # A stream (the work feed's SSE) never ends: reading its body to hash it would
+        # hold every event back forever.
+        if response.headers.get("content-type", "").startswith("text/event-stream"):
+            return response
 
         # Read the response body
         body = b"".join(
@@ -216,6 +221,7 @@ app.include_router(worktrees_router.router)
 app.include_router(bill_router.router)
 app.include_router(glasses_router.router)
 app.include_router(comms_router.router)
+app.include_router(work_router.router)
 app.include_router(editor_router.router)
 app.include_router(review_router.router)
 app.include_router(gripe_router.router)
