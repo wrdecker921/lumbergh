@@ -97,7 +97,10 @@ _AGENT_TOKEN_PREFIXES = ("/api/agent", "/api/bill", "/api/worktrees", "/api/work
 # touches. A prefix grant would hand the same token `/api/sessions/{n}/git/push`,
 # `force-push`, `reset` and the file API — a much larger blast radius than the one verb
 # being paid for.
-_AGENT_TOKEN_PATHS = ("/api/sessions",)
+#
+# `/api/comms` (who sent to whom, and when) is what `lb work backfill` reads; `/api/work`
+# already shows the same sends.
+_AGENT_TOKEN_PATHS = ("/api/sessions", "/api/comms")
 
 
 # `lb stage` says one session's stage: that one verb under a session, by exact shape.

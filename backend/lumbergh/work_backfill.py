@@ -32,7 +32,8 @@ Sources, and what each gives:
 - GET /api/comms on the running server: sends it still remembers (about 30 minutes).
 
 What can't be known is guessed and said so in the summary this returns: a send whose
-end was never seen ends 15 minutes later ("expired").
+end was never seen ends 15 minutes later ("expired"), and a review in the log, which does
+not say its round, is numbered in the order the item's reviews started.
 """
 
 from __future__ import annotations
@@ -336,7 +337,9 @@ def sender_in_prompt(text: str) -> str | None:
 
 def _git(cwd: str, *args: str) -> str:
     try:
-        out = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=30)
+        out = subprocess.run(
+            ["git", "-C", cwd, *args], capture_output=True, text=True, errors="replace", timeout=30
+        )
     except (OSError, subprocess.SubprocessError):
         return ""
     return out.stdout if out.returncode == 0 else ""
@@ -411,6 +414,7 @@ class Item:
     since: float = 0.0
     needs: str | None = None
     rounds: int = 0
+    open_rounds: dict[str, int] = field(default_factory=dict)  # reviewer -> its last round
     blurb: str = ""
 
 
@@ -493,6 +497,7 @@ class Raw:
     receipts: dict[str, tuple[str, float]] = field(default_factory=dict)
     review_log: list[dict] = field(default_factory=list)
     comms: list[dict] = field(default_factory=list)
+    comms_error: str | None = None  # why the server's sends could not be read
     repo_dirs: dict[str, str] = field(default_factory=dict)
 
 
@@ -593,7 +598,10 @@ def gather(
     raw.receipts = _gather_receipts()
     raw.review_log = _gather_review_log(config_dir, start, until)
     if server:
-        raw.comms = [c for c in fetch_comms(server) if _in_window(c.get("at"), start, until)]
+        try:
+            raw.comms = [c for c in fetch_comms(server) if _in_window(c.get("at"), start, until)]
+        except CommsUnreadError as e:
+            raw.comms_error = str(e)
     return sessions, raw
 
 
@@ -604,8 +612,13 @@ def _in_window(at, start: float, until: float) -> bool:
         return False
 
 
+class CommsUnreadError(Exception):
+    """The running server's sends could not be read; the message says why."""
+
+
 def fetch_comms(server: str) -> list[dict]:
-    """GET <server>/api/comms: the sends the running server still holds. Read only."""
+    """GET <server>/api/comms: the sends the running server still holds. Read only. Raises
+    CommsUnreadError when it can't be read, so that is not taken for "there were none"."""
     import httpx
 
     from lumbergh import agent_token
@@ -616,9 +629,13 @@ def fetch_comms(server: str) -> list[dict]:
             headers={"X-Lumbergh-Agent-Token": agent_token.read_token() or ""},
             timeout=10,
         )
-        return list(r.json().get("comms", [])) if r.status_code == 200 else []
-    except (httpx.HTTPError, ValueError):
-        return []
+        if r.status_code != 200:
+            raise CommsUnreadError(f"the server answered {r.status_code}")
+        return list(r.json().get("comms", []))
+    except httpx.HTTPError as e:
+        raise CommsUnreadError(f"no answer from the server ({type(e).__name__})") from e
+    except (ValueError, AttributeError) as e:
+        raise CommsUnreadError("the server's answer made no sense") from e
 
 
 # --- facts to events ------------------------------------------------------------------
@@ -828,7 +845,10 @@ class Timeline:
             return
         if phase == "start":
             it.rounds += 1
-        self.b.ev(t, "review", item=name, reviewer=reviewer, round=max(1, it.rounds), phase=phase,
+            it.open_rounds[reviewer] = it.rounds
+        # An end belongs to its own reviewer's start, whatever started in between.
+        round_no = it.open_rounds.get(reviewer, max(1, it.rounds))
+        self.b.ev(t, "review", item=name, reviewer=reviewer, round=round_no, phase=phase,
                   verdict=verdict, findings=findings)  # fmt: skip
 
 
@@ -853,6 +873,15 @@ def _ship_review_items(
 
 
 _VERDICT_RESULT = re.compile(r"== (SHIP|HOLD) \(")
+
+
+def _logged_findings(e: dict) -> int:
+    """How many findings a logged review had, as the live feed counts them: the log keeps
+    their ids, and a count for each severity."""
+    if isinstance(e.get("finding_ids"), list):
+        return len(e["finding_ids"])
+    counts = e.get("findings")
+    return sum(counts.values()) if isinstance(counts, dict) else 0
 
 
 class Builder:
@@ -887,10 +916,18 @@ class Builder:
         for name, rows in self.raw.reflogs.items():
             self.collect_reflog(name, rows)
         for e in self.raw.review_log:
-            self.at(parse_time(e["at"]), 3, "review_log", e)
+            self.collect_review_log(e)
         for t, tag, sha in self.raw.tags:
             self.at(t, 6, "tag", tag, sha)
         self.acts.sort(key=lambda a: (a[0], a[1]))
+
+    def collect_review_log(self, e: dict) -> None:
+        """A review job Lumbergh ran itself, logged once, when it finished."""
+        if not e.get("session") or e.get("event") or e.get("state") != "ready":
+            return
+        end = parse_time(e["at"])
+        self.at(end - float(e.get("duration_s") or 0), 3, "review_log_start", e)
+        self.at(end, 3, "review_log_end", e)
 
     def collect_transcript(self, name: str, facts: list[Fact]) -> None:
         for f in facts:
@@ -1028,32 +1065,26 @@ class Builder:
         if self.own_tip.get(name) == sha:
             self.tl.stage(t, name, "ready", note="SHIP receipt")
 
-    def on_review_log(self, t: float, e: dict) -> None:
-        """A review job Lumbergh ran itself, logged when it finished."""
-        name = e.get("session")
-        if name not in self.tl.items or e.get("event") or e.get("state") != "ready":
+    def on_review_log_start(self, t: float, e: dict) -> None:
+        name = e["session"]
+        if name not in self.tl.items:
             return
-        who = e.get("reviewer")
-        started = t - float(e.get("duration_s") or 0)
-        self.b.ev(
-            started,
-            "review",
-            item=name,
-            reviewer=who,
-            round=1,
-            phase="start",
-            verdict=None,
-            findings=None,
-        )
-        self.b.ev(
+        self.tl.review(t, name, str(e.get("reviewer") or "reviewer"), "start")
+        round_no = self.tl.items[name].rounds
+        if round_no > 1:  # the log does not say which round it was
+            self.b.guessed.append(
+                f"review of {name} at {_iso(t)}: round {round_no}, counted from its reviews so far"
+            )
+
+    def on_review_log_end(self, t: float, e: dict) -> None:
+        verdict = "ship" if e.get("verdict") == "ship" else "fix"
+        self.tl.review(
             t,
-            "review",
-            item=name,
-            reviewer=who,
-            round=1,
-            phase="end",
-            verdict="fix",
-            findings=e.get("findings"),
+            e["session"],
+            str(e.get("reviewer") or "reviewer"),
+            "end",
+            verdict,
+            _logged_findings(e),
         )
 
     def on_tag(self, t: float, tag: str, sha: str) -> None:
@@ -1189,6 +1220,7 @@ def backfill(
         "transcripts": sorted(raw.transcripts),
         "no_transcript_receivers": no_transcript,
         "comms_from_server": len(raw.comms),
+        "comms_error": raw.comms_error,
         "tags": [t[1] for t in raw.tags if since <= t[0] <= until],
         "guessed": b.guessed,
     }

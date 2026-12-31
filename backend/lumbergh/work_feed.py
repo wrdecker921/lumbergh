@@ -63,6 +63,7 @@ def _git(cwd: str, *args: str) -> str | None:
             ["git", "-C", cwd, *args],
             capture_output=True,
             text=True,
+            errors="replace",  # a diff holds files' raw bytes, not always UTF-8
             timeout=GIT_TIMEOUT,
         )
     except (OSError, subprocess.SubprocessError):
@@ -108,19 +109,20 @@ PATCH_SCAN_COMMITS = 200
 _patch_cache: dict[tuple[str, str], bool] = {}
 
 
-def _patch_ids(repo: str, patch: str) -> set[str]:
+def _patch_ids(repo: str, patch: str) -> set[str] | None:
     """`git patch-id --stable` of a diff or a `git log -p`: the change itself, whatever
-    commit or line numbers it landed with."""
+    commit or line numbers it landed with. None when git could not say."""
     try:
         out = subprocess.run(
             ["git", "-C", repo, "patch-id", "--stable"],
             input=patch,
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=GIT_TIMEOUT,
         )
     except (OSError, subprocess.SubprocessError):
-        return set()
+        return None
     return {line.split()[0] for line in out.stdout.splitlines() if line.strip()}
 
 
@@ -133,17 +135,23 @@ def _shipped_as_patches(repo: str, head: str, prod: str) -> bool:
         return _patch_cache[key]
     shipped = False
     base = _git(repo, "merge-base", head, prod)
+    answers: list = [base]
     if base and base != head:
-        cherry = (_git(repo, "cherry", prod, head, base) or "").splitlines()
+        answers.append(_git(repo, "cherry", prod, head, base))
+        cherry = (answers[-1] or "").splitlines()
         shipped = bool(cherry) and all(line.startswith("-") for line in cherry)
         if not shipped:
-            whole = _patch_ids(repo, _git(repo, "diff", "--no-color", base, head) or "")
+            patch = _git(repo, "diff", "--no-color", base, head)
+            whole = _patch_ids(repo, patch or "")
             log = _git(
                 repo, "log", "-p", "--no-merges", "--no-color",
                 f"-n{PATCH_SCAN_COMMITS}", f"{base}..{prod}",
             )  # fmt: skip
-            shipped = bool(whole) and bool(whole & _patch_ids(repo, log or ""))
-    _patch_cache[key] = shipped
+            landed = _patch_ids(repo, log or "")
+            shipped = bool(whole and landed and whole & landed)
+            answers += [patch, log, whole, landed]
+    if shipped or None not in answers:  # a git call that timed out is asked again
+        _patch_cache[key] = shipped
     return shipped
 
 

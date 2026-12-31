@@ -23,24 +23,42 @@ def say(name: str, stage: str, note: str | None = None, needs_you: str | None = 
         "needs_you": (" ".join(needs_you.split())[:NOTE_MAX] or None) if needs_you else None,
         "at": time.time(),
     }
+    if record["needs_you"] and _between_turns(name):
+        # Said from outside, with no turn running: there is no Stop to come, so the next
+        # prompt is the answer. Without this it took a second one to clear the question.
+        record["turn_ended_at"] = record["at"]
     table = get_session_data_db(name).table(_TABLE)
     table.truncate()
     table.insert(record)
     return record
 
 
-def note_hook(name: str, event: str, now: float | None = None) -> None:
+def _between_turns(name: str) -> bool:
+    """The hooks say its last turn ended and no prompt came since."""
+    docs = get_session_data_db(name).table(_PROMPT_TABLE).all()
+    ended = docs[0].get("ended_at") if docs else None
+    return ended is not None and float(ended) > float(docs[0].get("at") or 0)
+
+
+def note_hook(name: str, event: str, now: float | None = None, was_idle: bool = False) -> None:
     """Keep what answers a question even while no board is open: the Stop that ends the
-    turn which said --needs-you (stamped on the said record), and every prompt."""
+    turn which said --needs-you (stamped on the said record), and every prompt. ``was_idle``: the session was idle when
+    this came. A prompt then means the asking turn was over though no Stop said so (Esc)."""
     at = time.time() if now is None else now
     db = get_session_data_db(name)
+    if event not in ("UserPromptSubmit", "Stop"):
+        return
+    prompts = db.table(_PROMPT_TABLE)
     if event == "UserPromptSubmit":
-        prompts = db.table(_PROMPT_TABLE)
         prompts.truncate()
         prompts.insert({"at": at})
-        return
-    if event != "Stop":
-        return
+        if not was_idle:
+            return
+        at -= 0.001  # the turn was over before this prompt
+    else:
+        last = prompt_at(name)
+        prompts.truncate()
+        prompts.insert({"at": last, "ended_at": at})
     said = db.table(_TABLE)
     docs = said.all()
     open_question = docs and docs[0].get("needs_you") and not docs[0].get("turn_ended_at")

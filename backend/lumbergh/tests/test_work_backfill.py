@@ -200,6 +200,77 @@ def test_comms_from_the_server_fill_in_sends_no_transcript_showed(world, monkeyp
     assert any("end unknown" in g for g in summary["guessed"])
 
 
+def _log_reviews(world, *rows):
+    """Lines as review._log writes them: (finished, state, the review's text, finding ids)."""
+    from lumbergh import review
+
+    lines = [
+        {"at": iso(at), "session": "qua-1-alpha", "repo": "prod", "reviewer": "claude",
+         "state": state, "range": "aaaaaaaaaaaa..bbbbbbbbbbbb", "files": 1, "duration_s": 20.0,
+         "cost_usd": 0.1, "path": "/r.md", "error": None, "accepted": None, "checks": [],
+         "left_behind": [], "finding_ids": ids, **review.summarize(text)}
+        for at, state, text, ids in rows
+    ]  # fmt: skip
+    lines.append({"at": iso(T + 590), "event": "answered", "session": "qua-1-alpha"})
+    log = world["config"] / "reviews" / "log.jsonl"
+    log.write_text("".join(json.dumps(x) + "\n" for x in lines))
+
+
+def test_logged_reviews_keep_their_verdict_findings_and_round(world):
+    """ship review 3: every logged review replayed as "fix", round 1, with a dict of counts
+    where the live feed has a number."""
+    _log_reviews(
+        world,
+        (T + 540, "ready", "## Verdict\nFix first\n\n1. BLOCKER: a\n2. NIT: b\n", ["R1", "R2"]),
+        (T + 550, "error", "", []),
+        (T + 580, "ready", "## Verdict\nShip\n", []),
+    )
+    events, summary = run(world)
+    got = [
+        (e["t"], e["phase"], e["round"], e["verdict"], e["findings"])
+        for e in events
+        if e["type"] == "review" and e["reviewer"] == "claude"
+    ]
+    # neon's review of the same item was round 1.
+    assert got == [
+        (T + 520, "start", 2, None, None),
+        (T + 540, "end", 2, "fix", 2),
+        (T + 560, "start", 3, None, None),
+        (T + 580, "end", 3, "ship", 0),
+    ]
+    assert sum("counted from its reviews" in g for g in summary["guessed"]) == 2
+    assert wb.fold(events[1:])["items"][0]["rounds"] == 3
+
+
+def test_a_review_that_overlaps_another_keeps_its_own_round(world):
+    _log_reviews(world, (T + 100, "ready", "## Verdict\nShip\n", []))  # inside neon's
+    events, _ = run(world)
+    rounds = {}
+    for e in events:
+        if e["type"] == "review":
+            rounds.setdefault(e["reviewer"], []).append((e["phase"], e["round"]))
+    assert rounds["neon-rev"] == [("start", 1), ("end", 1)]
+    assert rounds["claude"] == [("start", 2), ("end", 2)]
+
+
+def test_sends_the_server_would_not_give_are_not_shown_as_none(world, monkeypatch):
+    import httpx
+
+    def summary():
+        return wb.backfill(T + 5, T + 600, config_dir=world["config"], claude_dir=world["claude"],
+                           server="http://x")[1]  # fmt: skip
+
+    def down(*_a, **_kw):
+        raise httpx.ConnectError("refused")
+
+    monkeypatch.setattr(httpx, "get", lambda *_a, **_kw: httpx.Response(401))
+    assert summary()["comms_error"] == "the server answered 401"
+    monkeypatch.setattr(httpx, "get", down)
+    assert "no answer" in summary()["comms_error"]
+    monkeypatch.setattr(httpx, "get", lambda *_a, **_kw: httpx.Response(200, json={"comms": []}))
+    assert summary()["comms_error"] is None
+
+
 def test_parsers():
     assert wb.send_in_command(
         'timeout 150 lb-send gemini-neon-reviewer "[qua-337 r2] Recheck"'
@@ -315,7 +386,7 @@ def test_lb_work_backfill_reads_local_times_and_prints_the_window(monkeypatch, c
         seen["window"] = (start, end)
         return [{"v": 1, "t": start, "type": "snapshot", "items": [], "sessions": [], "sends": []}], {
             "events": 1, "counts": {"snapshot": 1}, "transcripts": [], "no_transcript_receivers": [],
-            "comms_from_server": 0, "tags": [], "guessed": []}  # fmt: skip
+            "comms_from_server": 0, "comms_error": "the server answered 401", "tags": [], "guessed": []}  # fmt: skip
 
     monkeypatch.setattr(wb, "backfill", fake)
     monkeypatch.setattr(work_cli, "BASE", "http://127.0.0.1:9")
@@ -337,4 +408,6 @@ def test_lb_work_backfill_reads_local_times_and_prints_the_window(monkeypatch, c
         wb.parse_time("2026-12-31T12:00Z"),
         wb.parse_time("2026-12-31T18:14Z"),
     )
-    assert 'window: "2026-12-31 12:00Z to 18:14Z (06:00 to 12:14 CST)"' in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert 'window: "2026-12-31 12:00Z to 18:14Z (06:00 to 12:14 CST)"' in printed
+    assert "not read: the server answered 401" in printed

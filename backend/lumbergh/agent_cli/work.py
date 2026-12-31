@@ -74,6 +74,7 @@ def run_backfill(flags: dict) -> int:
     path = Path(out).expanduser()
     work_backfill.write(path, events)
     counts = " ".join(f"{k}={v}" for k, v in sorted(summary["counts"].items()))
+    unread = summary.get("comms_error")
     pairs = [
         ("file", str(path)),
         ("window", work_backfill.describe_window(start, end)),
@@ -81,7 +82,7 @@ def run_backfill(flags: dict) -> int:
         ("counts", counts),
         ("transcripts", ",".join(summary["transcripts"]) or "none"),
         ("no_transcript", ",".join(summary["no_transcript_receivers"]) or "none"),
-        ("comms_from_server", summary["comms_from_server"]),
+        ("comms_from_server", f"not read: {unread}" if unread else summary["comms_from_server"]),
         ("ship_tags", ",".join(summary["tags"]) or "none"),
         ("guessed", len(summary["guessed"])),
     ]
@@ -101,6 +102,8 @@ def run_scrub(src: str, dst: str, flags: dict) -> int:
     if target.resolve() == source.resolve():
         return _err("write the scrubbed copy to another file", _WORK_HELP, 2)
     map_file = Path(flags["--map"]).expanduser() if flags.get("--map") else None
+    if map_file and target.resolve() == map_file.resolve():
+        return _err("write the scrubbed copy to another file than the map", _WORK_HELP, 2)
     try:
         result = work_scrub.scrub_file(source, target, map_file)
     except (OSError, ValueError) as e:
@@ -142,8 +145,11 @@ def _write_events(resp: httpx.Response, out, stop: threading.Event, count: list[
             return
         if line.startswith("data: "):
             event = json.loads(line[len("data: ") :])
-            out.write(json.dumps(event, separators=(",", ":")) + "\n")
-            out.flush()
+            try:
+                out.write(json.dumps(event, separators=(",", ":")) + "\n")
+                out.flush()
+            except ValueError:  # the recording ended and closed the file under this line
+                return
             count[0] += 1
 
 
@@ -164,6 +170,7 @@ def _record(path: Path, deadline: float | None) -> tuple[int, str | None] | int:
         # existing recording whenever the server was down or refused.
         if resp.status_code >= 400:
             return _err(f"server said {resp.status_code}", _WORK_HELP, 1)
+        path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("w") as out:
 
             def read() -> None:

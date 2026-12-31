@@ -239,3 +239,14 @@ def test_lb_work_scrub(tmp_path):
     assert "remote-control" not in text
     assert '"lead"' in text
     assert lb.main(["work", "scrub", str(src), str(src)]) == 2  # never over the original
+
+
+def test_lb_work_scrub_does_not_write_over_its_map(tmp_path):
+    from lumbergh.agent_cli import main as cli
+
+    (tmp_path / "in.jsonl").write_text("")
+    names = tmp_path / "names.json"
+    names.write_text("{}")
+    args = ["work", "scrub", str(tmp_path / "in.jsonl"), str(names), "--map", str(names)]
+    assert cli.main(args) == 2
+    assert names.read_text() == "{}"

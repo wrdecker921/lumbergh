@@ -18,6 +18,7 @@ from lumbergh import comms, hook_state, last_reply, session_attention, usage
 from lumbergh.activity.resolve import resolve_adapter
 from lumbergh.activity.resolve import session_meta as _meta
 from lumbergh.detect import regions
+from lumbergh.idle_detector import SessionState
 from lumbergh.idle_monitor import idle_monitor, tmux_ref
 from lumbergh.tmux_pty import capture_pane_text, send_text
 
@@ -271,6 +272,7 @@ def hook_event(name: str, body: HookEventBody):
 
     Cheap and synchronous: it only records state for the next idle-monitor poll."""
     _require(name)
+    was_idle = idle_monitor.get_state(name) is SessionState.IDLE  # before this event counts
     stop = body.hook_event_name == "Stop" and bool(body.last_message)
     # A turn that ends by asking Billy goes straight to "needs you": recording the Stop
     # as idle first would show "done" for a poll and save the state twice.
@@ -286,7 +288,7 @@ def hook_event(name: str, body: HookEventBody):
         last_reply.touch_activity(name)
         from lumbergh import said_stage
 
-        said_stage.note_hook(name, body.hook_event_name)
+        said_stage.note_hook(name, body.hook_event_name, was_idle=was_idle)
     if stop and body.last_message:
         last_reply.record(name, body.last_message)
         try:

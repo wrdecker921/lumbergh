@@ -203,6 +203,8 @@ def test_the_agent_token_covers_lb_stage_and_the_feed_only():
     assert not _agent_token_covers("/api/sessions/tp-41/git/push")
     assert not _agent_token_covers("/api/sessions/tp-41/stage/x")
     assert not _agent_token_covers("/api/workspace")
+    assert _agent_token_covers("/api/comms")
+    assert not _agent_token_covers("/api/comms/x")
 
 
 def test_gather_reads_real_session_facts(monkeypatch, tmp_path):
@@ -567,3 +569,76 @@ def test_a_squash_shipped_worktree_reset_for_its_next_task_is_not_shipped(prod_a
     assert _facts(wt, prod, base)["shipped"] is True
     _git("reset", "-q", "--hard", "main", cwd=wt)
     assert _facts(wt, prod, base)["shipped"] is False
+
+
+@pytest.mark.parametrize("how", ["said while idle", "interrupted"])
+def test_one_reply_answers_a_question_no_stop_followed(monkeypatch, how):
+    """neon r1: with no Stop after the question, Billy's reply left it up, and the Stop of the
+    turn that dealt with his reply made it stick until a second prompt."""
+    import lumbergh.routers.agent as agent
+    from lumbergh import work_state as ws
+    from lumbergh.idle_detector import SessionState
+
+    name = f"tp-{how.split()[0]}"
+    state = {"now": SessionState.WORKING}
+    monkeypatch.setattr(agent, "_live_names", lambda: [name])
+    monkeypatch.setattr(agent.idle_monitor, "get_state", lambda _n: state["now"])
+    app = FastAPI()
+    app.include_router(agent.router)
+    client = TestClient(app)
+
+    def hook(event, **kw):
+        client.post(f"/api/agent/sessions/{name}/hook-event", json={"hook_event_name": event, **kw})
+
+    def asks():
+        f = {"name": name, "said": said_stage.get(name), "prompt_at": said_stage.prompt_at(name)}
+        return ws.derive(f, f["said"]["at"] + 60)["needs_you"]["on"]
+
+    hook("UserPromptSubmit", prompt="build it")
+    if how == "said while idle":
+        hook("Stop", last_message="Done.")
+        said_stage.say(name, "building", needs_you="this layout?")
+    else:
+        said_stage.say(name, "building", needs_you="this layout?")
+        hook("UserPromptSubmit", prompt="queued by another session, mid-turn")
+        assert asks()
+        state["now"] = SessionState.IDLE  # Esc: the turn is over and no Stop comes
+    assert asks()
+    hook("UserPromptSubmit", prompt="yes, that one")
+    assert not asks()
+    hook("Stop", last_message="Done.")
+    assert not asks()
+
+
+@pytest.mark.parametrize("slow", ["merge-base", "log", "patch-id"])
+def test_a_git_timeout_is_not_remembered_as_not_shipped(prod_and_branch, monkeypatch, slow):
+    """neon r1: one slow `git log -p` left a squashed ship unshipped until a restart."""
+    prod, wt, _base = prod_and_branch
+    _change(wt, "a.txt", "a")
+    head = _git("rev-parse", "HEAD", cwd=wt)
+    real, real_ids = work_feed._git, work_feed._patch_ids
+    monkeypatch.setattr(work_feed, "_git", lambda r, *a: None if a[0] == slow else real(r, *a))
+    if slow == "patch-id":
+        monkeypatch.setattr(work_feed, "_patch_ids", lambda *_a: None)
+    _change(prod, "b.txt", "b")
+    tip = _git("rev-parse", "HEAD", cwd=prod)
+    assert work_feed._shipped_as_patches(str(prod), head, tip) is False
+    assert (head, tip) not in work_feed._patch_cache
+    monkeypatch.setattr(work_feed, "_git", real)
+    monkeypatch.setattr(work_feed, "_patch_ids", real_ids)
+    work_feed._shipped_as_patches(str(prod), head, tip)
+    assert (head, tip) in work_feed._patch_cache
+
+
+def test_a_file_that_is_not_utf8_does_not_hide_the_card(prod_and_branch):
+    """ship review 1: git prints a Latin-1 file as it is; decoding it raised, and the
+    session was left out of the board."""
+    prod, wt, base = prod_and_branch
+    for repo, name in ((prod, "theirs.txt"), (wt, "mine.txt")):
+        (repo / name).write_bytes("caf\u00e9\n".encode("latin-1"))
+        _git("add", name, cwd=repo)
+        _git("commit", "-q", "-m", name, cwd=repo)
+    assert _facts(wt, prod, base)["own_work"] is True
+    _git("merge", "-q", "--squash", "feature", cwd=prod)
+    _git("commit", "-q", "-m", "squashed", cwd=prod)
+    assert _facts(wt, prod, base)["shipped"] is True
