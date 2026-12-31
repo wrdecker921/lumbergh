@@ -102,10 +102,55 @@ def _last_own_commit(workdir: str) -> str | None:
     return None
 
 
+# Prod commits looked at for a squashed ship, newest first: enough for days of ships
+# since a branch's merge base, and a bound on the work a stale base could cost.
+PATCH_SCAN_COMMITS = 200
+_patch_cache: dict[tuple[str, str], bool] = {}
+
+
+def _patch_ids(repo: str, patch: str) -> set[str]:
+    """`git patch-id --stable` of a diff or a `git log -p`: the change itself, whatever
+    commit or line numbers it landed with."""
+    try:
+        out = subprocess.run(
+            ["git", "-C", repo, "patch-id", "--stable"],
+            input=patch,
+            capture_output=True,
+            text=True,
+            timeout=GIT_TIMEOUT,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    return {line.split()[0] for line in out.stdout.splitlines() if line.strip()}
+
+
+def _shipped_as_patches(repo: str, head: str, prod: str) -> bool:
+    """Prod has this branch's change though not its commits: every commit's patch is in
+    prod (a rebased ship, `git cherry`), or the whole change is one prod commit since the
+    merge base (a squashed ship, by patch-id)."""
+    key = (head, prod)
+    if key in _patch_cache:
+        return _patch_cache[key]
+    shipped = False
+    base = _git(repo, "merge-base", head, prod)
+    if base and base != head:
+        cherry = (_git(repo, "cherry", prod, head, base) or "").splitlines()
+        shipped = bool(cherry) and all(line.startswith("-") for line in cherry)
+        if not shipped:
+            whole = _patch_ids(repo, _git(repo, "diff", "--no-color", base, head) or "")
+            log = _git(
+                repo, "log", "-p", "--no-merges", "--no-color",
+                f"-n{PATCH_SCAN_COMMITS}", f"{base}..{prod}",
+            )  # fmt: skip
+            shipped = bool(whole) and bool(whole & _patch_ids(repo, log or ""))
+    _patch_cache[key] = shipped
+    return shipped
+
+
 def git_facts(workdir: str, parent_repo: str | None) -> dict:
     """head and tree; own_work: prod (the parent repo's checked-out branch) does not
     contain the tip yet; shipped: the branch still sits on the last commit it made
-    itself, and prod contains it. Ancestry alone can't tell a shipped branch from one
+    itself, and prod contains it, or its change (squashed or rebased: same patches). Ancestry alone can't tell a shipped branch from one
     reset to a newer prod: both have a HEAD that prod contains."""
     now = time.monotonic()
     key = f"{workdir}\0{parent_repo}"
@@ -119,11 +164,14 @@ def git_facts(workdir: str, parent_repo: str | None) -> dict:
     head = facts["head"]
     prod = _git(parent_repo, "rev-parse", "HEAD") if head and parent_repo else None
     if head and prod and parent_repo:
-        if head != prod and not _is_ancestor(parent_repo, head, prod):
-            facts["own_work"] = True
-        else:
+        on_own_work = _last_own_commit(workdir) == head
+        if head == prod or _is_ancestor(parent_repo, head, prod):
             # A worktree reset to prod for its next task has moved off its last commit.
-            facts["shipped"] = _last_own_commit(workdir) == head
+            facts["shipped"] = on_own_work
+        elif on_own_work and _shipped_as_patches(parent_repo, head, prod):
+            facts["shipped"] = True  # squashed or rebased into prod
+        else:
+            facts["own_work"] = True
     _git_cache[key] = (now, facts)
     return facts
 

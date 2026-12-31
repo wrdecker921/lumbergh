@@ -257,8 +257,9 @@ def _git(*args, cwd):
 
 @pytest.fixture
 def prod_and_branch(tmp_path, monkeypatch):
-    """A prod repo and a worktree branched off it, with the git cache reset."""
+    """A prod repo and a worktree branched off it, with the git caches reset."""
     monkeypatch.setattr(work_feed, "_git_cache", {})
+    monkeypatch.setattr(work_feed, "_patch_cache", {})
     prod = tmp_path / "prod"
     prod.mkdir()
     _git("init", "-q", "-b", "main", cwd=prod)
@@ -509,3 +510,60 @@ def test_hooks_keep_the_answer_with_no_board_open(monkeypatch):
         "prompt_at": said_stage.prompt_at("tp-ans"),
     }
     assert ws.derive(f, f["prompt_at"] + 1)["needs_you"]["on"] is False
+
+
+def _change(wt, name, text):
+    (wt / name).write_text(text)
+    _git("add", name, cwd=wt)
+    _git("commit", "-q", "-m", f"change {name}", cwd=wt)
+
+
+def test_a_rebased_ship_is_shipped(prod_and_branch):
+    """The branch's commits reached prod as new commits (rebased onto a newer prod)."""
+    prod, wt, base = prod_and_branch
+    _change(wt, "a.txt", "a\n")
+    _change(wt, "b.txt", "b\n")
+    _git("commit", "-q", "--allow-empty", "-m", "prod moved", cwd=prod)
+    for sha in reversed(_git("log", "--format=%H", "-n2", cwd=wt).split()):
+        _git("cherry-pick", sha, cwd=prod)
+    assert _facts(wt, prod, base)["shipped"] is True
+
+
+def test_a_squashed_ship_is_shipped(prod_and_branch):
+    prod, wt, base = prod_and_branch
+    _change(wt, "a.txt", "a\n")
+    _change(wt, "b.txt", "b\n")
+    (prod / "other.txt").write_text("x\n")
+    _git("add", "other.txt", cwd=prod)
+    _git("commit", "-q", "-m", "prod moved", cwd=prod)
+    _git("merge", "-q", "--squash", "feature", cwd=prod)
+    _git("commit", "-q", "-m", "squashed feature", cwd=prod)
+    assert _facts(wt, prod, base)["shipped"] is True
+
+
+def test_part_of_the_work_in_prod_is_not_shipped(prod_and_branch):
+    prod, wt, base = prod_and_branch
+    _change(wt, "a.txt", "a\n")
+    _git("cherry-pick", _git("rev-parse", "HEAD", cwd=wt), cwd=prod)
+    _change(wt, "b.txt", "b\n")  # not in prod
+    facts = _facts(wt, prod, base)
+    assert (facts["shipped"], facts["own_work"]) == (False, True)
+
+
+def test_different_work_with_the_same_files_is_not_shipped(prod_and_branch):
+    prod, wt, base = prod_and_branch
+    _change(wt, "a.txt", "mine\n")
+    (prod / "a.txt").write_text("theirs\n")
+    _git("add", "a.txt", cwd=prod)
+    _git("commit", "-q", "-m", "their a", cwd=prod)
+    assert _facts(wt, prod, base)["shipped"] is False
+
+
+def test_a_squash_shipped_worktree_reset_for_its_next_task_is_not_shipped(prod_and_branch):
+    prod, wt, base = prod_and_branch
+    _change(wt, "a.txt", "a\n")
+    _git("merge", "-q", "--squash", "feature", cwd=prod)
+    _git("commit", "-q", "-m", "squashed", cwd=prod)
+    assert _facts(wt, prod, base)["shipped"] is True
+    _git("reset", "-q", "--hard", "main", cwd=wt)
+    assert _facts(wt, prod, base)["shipped"] is False
