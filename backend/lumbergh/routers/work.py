@@ -90,10 +90,20 @@ def say_stage(name: str, body: StageBody, request: Request):
     if body.stage == "queued" and not caller.is_nearby(request):
         # A review loop costs money with nobody looking: not for any device on the network.
         refused = "no review loop: those start only from this machine or over Tailscale"
+        _not_coming(name, record["at"])
         return {"session": name, **record, "ended_sends": ended, "review": refused}
     try:
         queued = review_auto.on_stage(name, body.stage, record["at"])
     except Exception as e:  # the stage is said either way; say why no review follows
         logger.warning("could not queue a review of %s", name, exc_info=True)
         queued = f"could not queue a review: {getattr(e, 'detail', None) or e}"
+        if body.stage == "queued":
+            _not_coming(name, record["at"])
     return {"session": name, **record, "ended_sends": ended, "review": queued}
+
+
+def _not_coming(name: str, at: float) -> None:
+    try:
+        review_auto.not_coming(name, at)
+    except Exception:  # the settings or the folder can't be read: the said stage stands
+        logger.warning("could not tell whether %s waits for a review", name, exc_info=True)

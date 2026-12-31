@@ -141,6 +141,9 @@ def _asked_again_during_the_loop(desk, reason, monkeypatch, work="new", seen="ol
     assert review_auto.waiting() == ["a"]
     monkeypatch.setattr(review, "work_id", lambda _w: work)
     ((loop, _, _),) = desk.started
+    loop.base = "b"
+    monkeypatch.setattr(review, "_git_ok", lambda *_a: True)
+    monkeypatch.setattr(review, "_git", lambda *_a, **_kw: "h t")
     loop.rounds = [{"round": 1, "findings": [], "work": seen, "head": "h"}]
     loop.stop_requested = stop
     loop.state, loop.reason = "done", reason
@@ -213,6 +216,9 @@ def _shipped_loop(desk, monkeypatch, now_work):
     say("a")
     review_auto.tick()
     ((loop, _, _),) = desk.started
+    loop.base = "b"
+    monkeypatch.setattr(review, "_git_ok", lambda *_a: True)
+    monkeypatch.setattr(review, "_git", lambda *_a, **_kw: "h t")
     loop.rounds = [{"round": 1, "findings": [], "work": "seen", "head": "h"}]
     loop.state, loop.reason = "done", SHIP
     loop.finished_at = review_loop.datetime.now(tz=review_loop.UTC).isoformat()
@@ -279,6 +285,11 @@ def test_a_refused_queued_is_no_longer_the_cards_stage(desk, why):
     said_stage.say("a", "queued")
     record = said_stage.get("a")
     assert work_state.derive({"name": "a", "said": record}, now)["stage"] == "queued"
+    # Said again on a place an earlier request holds: when that is refused, so is this.
+    said_stage.refuse_queued("a", record["at"] - 1)
+    f = {"name": "a", "said": said_stage.get("a")}
+    assert work_state.derive(f, now)["stage"] == "building"
+    assert work_state.derive({**f, "in_line": True}, now)["stage"] == "queued"
 
 
 def test_a_loop_started_by_hand_while_this_one_was_made_ready_goes_first(desk, monkeypatch):
@@ -303,8 +314,218 @@ def test_work_id_moves_with_commits_edits_and_new_files(tree):
     assert review.work_id(str(repo)) == seen[-1]
     _commit(repo, "second")
     seen.append(review.work_id(str(repo)))
+    # Committing "new" and the edit is the same content; "second" is not.
     assert len(set(seen)) == 4
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "empty")
+    assert review.work_id(str(repo)) == seen[-1]
     assert review.work_id(str(repo.parent / "nowhere")) is None
+
+
+def test_committing_the_reviewed_work_is_the_same_work_and_leaves_the_repo_alone(tree):
+    """ship review: a loop shipped uncommitted work, the session committed exactly that and
+    said queued, and it was reviewed and paid for again."""
+    repo, wt = tree
+    _git(repo, "worktree", "add", "-q", "-b", "x", str(wt))
+    (wt / "first").write_text("edited")
+    (wt / "dir").mkdir()
+    (wt / "dir" / "new").write_text("x")
+    before = (_git(wt, "status", "--porcelain"), _git(wt, "count-objects", "-v"))
+    reviewed = review.work_id(str(wt))
+    assert review.work_id(str(wt / "dir")) == reviewed  # wherever in the tree it is asked
+    assert (_git(wt, "status", "--porcelain"), _git(wt, "count-objects", "-v")) == before
+    _git(wt, "add", "-A")
+    _git(wt, "commit", "-q", "-m", "exactly that")
+    assert review.work_id(str(wt)) == reviewed == _git(wt, "rev-parse", "HEAD^{tree}")
+    (wt / "first").write_text("edited again")
+    assert review.work_id(str(wt)) != reviewed
+
+
+@pytest.fixture
+def shipped_wip(desk, tree, monkeypatch):
+    """a's loop shipped its worktree's one commit and uncommitted work, all of it."""
+    repo, wt = tree
+    base = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "worktree", "add", "-q", "-b", "x", str(wt))
+    _commit(wt, "one")
+    for name in ("two", "three"):
+        (wt / name).write_text(name)
+    monkeypatch.setattr(review_auto, "whole_change", lambda _w: review.Scope("since", commit=base))
+    say("a")
+    review_auto.tick()
+    ((loop, _, _),) = desk.started
+    loop.workdir, loop.base = str(wt), base
+    head = _git(wt, "rev-parse", "HEAD")
+    loop.rounds = [{"round": 1, "findings": [], "work": review.work_id(str(wt)), "head": head}]
+    loop.state, loop.reason = "done", SHIP
+    loop.finished_at = review_loop.datetime.now(tz=review_loop.UTC).isoformat()
+    time.sleep(0.01)
+    return wt, loop
+
+
+def _card(wt, loop):
+    from lumbergh import said_stage, work_state
+
+    at = said_stage.say("a", "queued")["at"]
+    answer = review_auto.on_stage("a", "queued", at)
+    facts = {
+        "name": "a",
+        "said": said_stage.get("a"),
+        "in_line": "a" in review_auto.waiting(),
+        "head": _git(wt, "rev-parse", "HEAD"),
+        "loop": {"state": "done", "reason": SHIP, "head": loop.rounds[-1]["head"],
+                 "finished_at": time.time() - 1},
+    }  # fmt: skip
+    return answer, work_state.derive(facts, time.time())["stage"]
+
+
+SAME = "no new review loop: its loop reviewed exactly this work"
+
+
+def test_queued_after_committing_shipped_work_starts_none_and_the_card_is_ready(shipped_wip):
+    wt, loop = shipped_wip
+    _git(wt, "add", "-A")
+    _git(wt, "commit", "-qm", "exactly that")
+    assert _card(wt, loop) == (SAME, "ready")
+
+
+def test_a_commit_of_only_a_part_does_not_take_the_verdict(shipped_wip):
+    """neon r1: the rest was still in the folder, so it matched, and a commit without it
+    was marked as the one the reviewer shipped."""
+    wt, loop = shipped_wip
+    _git(wt, "add", "two")
+    _git(wt, "commit", "-qm", "a part")
+    assert _card(wt, loop) == (SAME, "building")
+
+
+def test_a_loop_on_a_later_start_does_not_stand_for_the_whole_change(shipped_wip):
+    wt, loop = shipped_wip
+    loop.base = _git(wt, "rev-parse", "HEAD")  # by hand, on the last changes only
+    answer, stage = _card(wt, loop)
+    assert answer.startswith("review loop queued")
+    assert stage == "queued"
+
+
+@pytest.mark.parametrize(
+    ("scope", "whole"),
+    [
+        (None, True),
+        (review.Scope("last_n", n=1), True),
+        (review.Scope("last_n", n=1, uncommitted=False), False),
+        (review.Scope("last_n", n=1, paths=["first"]), False),
+    ],
+)
+def test_only_a_review_of_the_whole_folder_marks_its_work(tree, monkeypatch, scope, whole):
+    """neon r1: a loop on chosen paths or commits only shipped, and `queued` on the rest was
+    refused as reviewed."""
+
+    def stop_here(*_a, **_kw):
+        raise review.ReviewError("far enough")
+
+    asked = []
+    monkeypatch.setattr(review, "work_id", lambda w: asked.append(w))
+    monkeypatch.setattr(review, "build_bundle", stop_here)
+    with pytest.raises(review.ReviewError, match="far enough"):
+        review.start("s", str(tree[0]), None, None, "claude", scope)
+    assert bool(asked) is whole
+
+
+def test_a_waiting_session_has_its_folder_read_once_not_at_every_look(desk, monkeypatch):
+    _shipped_loop(desk, monkeypatch, "moved on")
+    say("a")
+    reads = []
+    monkeypatch.setattr(review, "work_id", lambda _w: reads.append(1) or "moved on")
+    desk.busy = True
+    for _ in range(4):
+        review_auto.tick()
+    assert len(reads) == 1
+    desk.busy = False
+    monkeypatch.setattr(review, "work_id", lambda _w: "seen")  # put back while it waited
+    assert review_auto.tick() is None
+    assert review_auto.waiting() == []
+
+
+def test_work_too_big_or_odd_for_a_tree_still_has_a_mark(tree, monkeypatch):
+    repo, _wt = tree
+    subprocess.run(["git", "init", "-q", str(repo / "nested")], check=True)  # no commit in it
+    odd = review.work_id(str(repo))
+    assert odd.startswith("stat:")
+    assert review.work_id(str(repo)) == odd
+    (repo / "nested").rename(repo.parent / "away")
+    monkeypatch.setattr(review, "WORK_MAX", 10)
+    (repo / "big").write_text("x" * 11)
+    big = review.work_id(str(repo))
+    assert big.startswith("stat:")
+    (repo / "big").write_text("x" * 12)
+    assert review.work_id(str(repo)) != big
+
+
+def test_reading_the_work_leaves_a_split_index_and_the_hooks_alone(tree):
+    repo, _wt = tree
+    _git(repo, "config", "core.splitIndex", "true")
+    _commit(repo, "second")
+    hook = repo / ".git" / "hooks" / "post-index-change"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text(f"#!/bin/sh\ntouch {repo.parent}/ran\n")
+    hook.chmod(0o755)
+    (repo / "new").write_text("x")
+
+    def files():
+        return sorted(p.name for p in (repo / ".git").iterdir())
+
+    before = files()
+    assert not review.work_id(str(repo)).startswith("stat:")
+    assert files() == before
+    assert not (repo.parent / "ran").exists()
+
+
+@pytest.mark.parametrize("reason", ["stopped by you", "cost limit: $2 used of $2"])
+@pytest.mark.parametrize("when", ["after the line was checked", "while made ready"])
+def test_a_loop_that_ends_between_the_checks_is_not_gone_around(desk, monkeypatch, reason, when):
+    """ship review: A's loop ended just after _settle saw it running, and A, queued again
+    during it, got a new loop and a new budget despite the Stop."""
+    say("a")
+    review_auto.tick()
+    ((loop, _, _),) = desk.started
+    time.sleep(0.01)
+    say("a")
+
+    def end():
+        loop.reason, loop.state = reason, "done"
+        loop.finished_at = review_loop.datetime.now(tz=review_loop.UTC).isoformat()
+
+    if when == "while made ready":  # a loop started and ended by hand in that moment
+        review_loop._loops.pop("a")
+
+        def slow(_w):
+            review_loop._loops["a"] = loop
+            end()
+            return review.Scope("since", commit="x")
+
+        monkeypatch.setattr(review_auto, "whole_change", slow)
+    else:
+        settle = review_auto._settle
+        monkeypatch.setattr(review_auto, "_settle", lambda: (settle(), end()))
+    assert review_auto.tick() is None
+    monkeypatch.undo()
+    assert len(desk.started) == 1
+
+
+def test_a_loop_seen_as_ended_always_has_its_time(monkeypatch):
+    seen = []
+
+    class Watched(review_loop.Loop):
+        def __setattr__(self, key, value):
+            if key == "state" and value == "done":
+                seen.append(self.finished_at)
+            super().__setattr__(key, value)
+
+    def broken(*_a):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(review_loop, "_rounds", broken)
+    review_loop.drive(Watched("a", "/w", "a", 1, 2.0), None, None)
+    assert seen
+    assert all(seen)
 
 
 @pytest.mark.usefixtures("desk")

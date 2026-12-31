@@ -140,6 +140,14 @@ def mark_interrupted() -> None:
         get(key)
 
 
+def move_verdict(loop: Loop, head: str) -> None:
+    """The work the last round reviewed is now committed as ``head``: its verdict holds
+    there, so the card does not show it as unreviewed."""
+    if loop.rounds and loop.rounds[-1].get("head") != head:
+        loop.rounds[-1]["head"] = head
+        _save(loop)
+
+
 def as_dict(loop: Loop | None) -> dict | None:
     return asdict(loop) if loop else None
 
@@ -302,9 +310,10 @@ def drive(
     cut = loop.rounds[-1].get("cut", 0) if loop.rounds else 0
     if cut:  # never let a verdict stand for files the reviewer did not see
         loop.reason += f"; {cut} file{'s' if cut != 1 else ''} not fully reviewed (too big)"
-    loop.state = "done"
     loop.waiting = None
+    # The time first: whoever sees the loop ended must find when (review_auto._covered).
     loop.finished_at = datetime.now(tz=UTC).isoformat()
+    loop.state = "done"
     _save(loop)
     logger.info(
         "review loop for %s ended after %d rounds: %s", loop.key, len(loop.rounds), loop.reason

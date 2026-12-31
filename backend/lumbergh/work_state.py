@@ -244,7 +244,7 @@ def _queue_spent(facts: dict, said: dict) -> bool:
     that was refused (said_stage.refuse_queued) waits for nothing either."""
     if said["stage"] != "queued":
         return False
-    if said.get("refused"):
+    if said.get("refused") and not facts.get("in_line"):
         return True
     loop = facts.get("loop")
     if not loop:

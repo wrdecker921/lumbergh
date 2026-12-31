@@ -22,8 +22,10 @@ its place and lets the others pass.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
+import subprocess
 import threading
 from datetime import datetime
 from typing import TYPE_CHECKING
@@ -39,7 +41,9 @@ logger = logging.getLogger(__name__)
 POLL_SECONDS = 3.0
 NOTHING = "nothing to review: no changes"
 
-_line: list[dict] = []  # {"session", "at"}, first in line first
+# {"session", "at"}, first in line first; "weighed": the end of the loop whose work was
+# compared with the folder (_settle).
+_line: list[dict] = []
 _guard = threading.RLock()
 _worker: threading.Thread | None = None
 _wake = threading.Event()
@@ -118,6 +122,20 @@ def on_stage(session: str, stage: str, at: float) -> str | None:
     return f"review loop queued, {place} ahead of it"
 
 
+def not_coming(session: str, at: float) -> bool:
+    """The `queued` said at ``at`` got no place in line for a reason on_stage does not know
+    (an outside caller, an error). Where the repo's ``loop`` is on, its card stops showing
+    it; elsewhere `queued` is only a said stage and stands. Whether a review was due."""
+    from lumbergh.routers.sessions import get_session_workdir
+
+    workdir = str(get_session_workdir(session))
+    if not review_repos.of(review_repos.repo_of(workdir))[0]["loop"]:
+        return False
+    if session not in waiting():  # an earlier request may still have its place
+        said_stage.refuse_queued(session, at)
+    return True
+
+
 def resume() -> None:
     """At server start: end the loops the restart cut, then carry on with the line."""
     review_loop.mark_interrupted()
@@ -183,12 +201,23 @@ def _settle() -> None:
         session = e["session"]
         if session not in known:
             _leave(session, "left the line, the session is gone")
-        elif why := _covered(review_loop.get(session), e["at"]):
+            continue
+        loop = review_loop.get(session)
+        ended = loop.finished_at if loop and loop.state != "running" else None
+        # The folder is read once for each ended loop, not at every look: _start reads it
+        # again before anything is paid for.
+        if why := _covered(loop, e["at"], weigh=e.get("weighed") != ended):
             _refuse(session, e["at"], why)
+        elif ended:
+            with _guard:
+                for mine in _line:
+                    if mine["session"] == session:
+                        mine["weighed"] = ended
 
 
-def _covered(loop: review_loop.Loop | None, at: float) -> str | None:
-    """Why a request made at ``at`` needs no loop of its own, given the session's last one."""
+def _covered(loop: review_loop.Loop | None, at: float, weigh: bool = True) -> str | None:
+    """Why a request made at ``at`` needs no loop of its own, given the session's last one.
+    ``weigh``: also read the folder, to see whether that loop reviewed this very work."""
     if loop is None or loop.state == "running":
         return None
     if _epoch(loop.started_at) > at:
@@ -203,10 +232,27 @@ def _covered(loop: review_loop.Loop | None, at: float) -> str | None:
         if at > ended and _prompted_since(loop.session, ended):
             return None
         return "its last loop ended without a clean ship; it needs Billy's word first"
-    seen = loop.rounds[-1].get("work") if loop.rounds else None
-    if seen and seen == review.work_id(loop.workdir):
+    if weigh and _same_work(loop):
         return "its loop reviewed exactly this work"
     return None
+
+
+def _same_work(loop: review_loop.Loop) -> bool:
+    """The folder holds exactly what the loop's last round read, and that round read all a
+    new loop would: not chosen paths or commits only (no ``work`` then), nor a range that
+    starts later."""
+    seen = loop.rounds[-1].get("work") if loop.rounds else None
+    if not seen or not loop.base or seen != review.work_id(loop.workdir):
+        return False
+    with contextlib.suppress(review.ReviewError, OSError, subprocess.SubprocessError):
+        start = whole_change(loop.workdir).commit or "HEAD"
+        if not review._git_ok(loop.workdir, "merge-base", "--is-ancestor", loop.base, start):
+            return False
+        head, tree = review._git(loop.workdir, "rev-parse", "HEAD", "HEAD^{tree}").split()
+        if tree == seen:  # all of it is committed, not only a part
+            review_loop.move_verdict(loop, head)
+        return True
+    return False
 
 
 def _prompted_since(session: str, ended: float) -> bool:
@@ -219,12 +265,29 @@ def _prompted_since(session: str, ended: float) -> bool:
     return work_state.answered(facts, "loop", ended)
 
 
+def _overtaken(session: str, last: review_loop.Loop | None) -> bool:
+    """What changed while a loop was made ready: the session said another stage, a review
+    was started by hand, or a loop on it ran and ended since ``last`` was weighed."""
+    return (
+        session not in waiting()
+        or review.busy()
+        or review_loop.any_running()
+        or review_loop.get(session) is not last
+    )
+
+
 def _start(entry: dict) -> bool:
     from lumbergh.idle_monitor import idle_monitor
 
     session = entry["session"]
     if session not in idle_monitor.live_targets():
         return False  # nobody to hand the review to; it keeps its place
+
+    # Its own loop may have ended since _settle looked, by a Stop or a limit: ask again, and
+    # below start only while that answer still holds.
+    last = review_loop.get(session)
+    if last and last.state == "running":
+        return False
 
     loop = review_loop.Loop(
         key=session,
@@ -237,16 +300,17 @@ def _start(entry: dict) -> bool:
         settings = _prepare(loop)
         if settings is None:
             return False
+        if why := _covered(last, entry["at"]):
+            _refuse(session, entry["at"], why)
+            return False
         scope = whole_change(loop.workdir)
         if not review.anything_to_review(loop.workdir, scope.commit or "HEAD"):
             _refuse(session, entry["at"], NOTHING)  # it changed while it waited
             return False
         ports = _ports(loop.workdir, settings)
         with _guard:
-            if session not in waiting():
-                return False  # it said another stage meanwhile
-            if review.busy() or review_loop.any_running():
-                return False  # started by hand while this one was made ready
+            if _overtaken(session, last):
+                return False
             review_loop.start(loop, ports, scope)
             # Under the same lock, so a `queued` said from now on is a new request.
             _leave(session, "its review loop started")

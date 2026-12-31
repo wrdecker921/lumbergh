@@ -26,7 +26,9 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from dataclasses import asdict, dataclass, field
@@ -206,7 +208,8 @@ class Job:
     # Files left out of the review because the change was too big (see Bundle.cut).
     cut_files: list[str] = field(default_factory=list)
     paths: list[str] = field(default_factory=list)
-    # The folder's state as this review began (work_id), to tell whether it moved since.
+    # The folder's content as this review began (work_id), to tell whether it moved since;
+    # None when the review left some of it out (chosen paths, or commits only).
     work: str | None = None
 
 
@@ -219,13 +222,14 @@ class ReviewError(Exception):
     pass
 
 
-def _git(workdir: str, *args: str) -> str:
+def _git(workdir: str, *args: str, env: dict[str, str] | None = None) -> str:
     r = subprocess.run(
         ["git", "-C", workdir, *args],
         capture_output=True,
         text=True,
         errors="replace",
         timeout=GIT_TIMEOUT,
+        env=env,
     )
     if r.returncode != 0:
         raise ReviewError(f"git {' '.join(args[:2])} failed: {r.stderr.strip()[:200]}")
@@ -240,18 +244,56 @@ def _git_ok(workdir: str, *args: str) -> bool:
         return False
 
 
+WORK_MAX = 100_000_000  # bytes of changed files: more is told apart without reading them
+
+
 def work_id(workdir: str) -> str | None:
-    """A mark of the folder's exact state, committed and not; None when git can't say."""
+    """A mark of the folder's exact content: the git tree it would commit to now, new files
+    included, so the same content gives the same mark, committed or not. Where git can't
+    write that tree, or the changed files are too big to read, a mark of HEAD and those
+    files' sizes and times, which a commit does change. None when git can't say."""
     try:
-        state = [_git(workdir, "rev-parse", "HEAD"), _git(workdir, "diff", "HEAD")]
-        new = _git(workdir, "ls-files", "--others", "--exclude-standard", "-z", "--full-name", ":/")
         root = Path(_git(workdir, "rev-parse", "--show-toplevel").strip())
-        for name in filter(None, new.split("\0")):
-            st = (root / name).lstat()
-            state.append(f"{name} {st.st_size} {st.st_mtime_ns}")
+        names = _git(workdir, "diff", "--name-only", "--no-relative", "-z", "HEAD")
+        names += _git(
+            workdir, "ls-files", "--others", "--exclude-standard", "-z", "--full-name", ":/"
+        )
+        size, marks = 0, [_git(workdir, "rev-parse", "HEAD")]
+        for name in filter(None, names.split("\0")):
+            try:
+                st = (root / name).lstat()
+            except FileNotFoundError:
+                marks.append(f"{name} gone")
+                continue
+            size += st.st_size
+            marks.append(f"{name} {st.st_size} {st.st_mtime_ns} {st.st_mode}")
+        if size <= WORK_MAX:
+            with contextlib.suppress(ReviewError, OSError, subprocess.SubprocessError):
+                return _tree_now(workdir)
     except (ReviewError, OSError, subprocess.SubprocessError):
         return None
-    return hashlib.sha256("\0".join(state).encode()).hexdigest()
+    return "stat:" + hashlib.sha256("\0".join(marks).encode()).hexdigest()
+
+
+def _tree_now(workdir: str) -> str:
+    """Written through an index and an object folder of its own, with no hooks and no split
+    index (its shared part lives in the git folder), so the repo is not touched."""
+    git_dir = Path(_git(workdir, "rev-parse", "--absolute-git-dir").strip())
+    objects = _git(workdir, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+    with tempfile.TemporaryDirectory(prefix="lumbergh-work-") as tmp:
+        index, own = Path(tmp) / "index", Path(tmp) / "objects"
+        own.mkdir()
+        if (git_dir / "index").is_file():  # what it knows makes the add quick
+            shutil.copy2(git_dir / "index", index)
+        env = {
+            **os.environ,
+            "GIT_INDEX_FILE": str(index),
+            "GIT_OBJECT_DIRECTORY": str(own),
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects.strip(),
+        }
+        plain = ["-c", "core.splitIndex=false", "-c", "core.hooksPath=/dev/null"]
+        _git(workdir, *plain, "add", "--all", "--", ":/", env=env)
+        return _git(workdir, *plain, "write-tree", env=env).strip()
 
 
 def _default_branch(workdir: str) -> str | None:
@@ -1152,7 +1194,9 @@ def start(
             pass  # build_bundle below says what is wrong with the scope
     if not queued and not _lock.acquire(blocking=False):
         raise ReviewError("another review is running; one at a time")
-    work = work_id(workdir)  # before the diff is read, so a change from here on counts
+    whole = scope is None or (scope.uncommitted and not scope.paths)
+    # Before the diff is read, so a change from here on counts.
+    work = work_id(workdir) if whole else None
     try:
         bundle = build_bundle(workdir, name, goal, note, scope, history)
     except Exception:
@@ -1318,7 +1362,6 @@ def parse_missed(text: str) -> list[dict]:
 
 def folder_key(path: str) -> str:
     """The job key for reviewing a folder that is not a session's (e.g. a dev worktree)."""
-    import hashlib
 
     resolved = str(Path(path).resolve())
     return "folder-" + hashlib.sha1(resolved.encode(), usedforsecurity=False).hexdigest()[:12]

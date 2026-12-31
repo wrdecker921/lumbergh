@@ -42,11 +42,12 @@ def say(
 
 
 def refuse_queued(name: str, at: float) -> None:
-    """The review that the `queued` said at ``at`` asked for will not come: it no longer
-    counts as the stage. What else was said with it (a question) stays."""
+    """The review that the `queued` said at ``at`` asked for will not come, nor for one said
+    since on that place in line: it no longer counts as the stage. What else was said with
+    it (a question) stays."""
     table = get_session_data_db(name).table(_TABLE)
     docs = table.all()
-    if docs and docs[0].get("stage") == "queued" and docs[0].get("at") == at:
+    if docs and docs[0].get("stage") == "queued" and float(docs[0].get("at") or 0) >= at:
         table.update({"refused": True})
 
 

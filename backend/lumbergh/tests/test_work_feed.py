@@ -710,6 +710,30 @@ def test_a_device_on_the_network_can_say_queued_but_starts_no_loop(stage_client,
     assert len(started) == 1
 
 
+@pytest.mark.parametrize("cause", ["outside", "error"])
+@pytest.mark.parametrize(("loop_on", "in_line"), [(True, False), (True, True), (False, False)])
+def test_a_queued_with_no_review_to_come_leaves_the_card(
+    stage_client, monkeypatch, cause, loop_on, in_line
+):
+    """ship review: these two refusals told the caller but left the card in queued. Where
+    `loop` is off queued is only a said stage, and one already in line still has its place."""
+    import lumbergh.routers.sessions as sessions
+    from lumbergh import review_auto, review_repos
+
+    def broken(*_a):
+        raise RuntimeError("no git")
+
+    monkeypatch.setattr(sessions, "get_session_workdir", lambda _n: "/w")
+    monkeypatch.setattr(review_repos, "repo_of", lambda w: w)
+    monkeypatch.setattr(review_repos, "of", lambda _r: ({"loop": loop_on}, True))
+    monkeypatch.setattr(review_auto, "waiting", lambda: ["tp-41"] if in_line else [])
+    monkeypatch.setattr(review_auto, "on_stage", broken)
+    address = "192.168.1.9" if cause == "outside" else "127.0.0.1"
+    client = TestClient(stage_client.app, client=(address, 50000))
+    assert client.post("/api/sessions/tp-41/stage", json={"stage": "queued"}).status_code == 200
+    assert bool(said_stage.get("tp-41").get("refused")) is (loop_on and not in_line)
+
+
 def test_a_file_that_is_not_utf8_does_not_hide_the_card(prod_and_branch):
     """ship review 1: git prints a Latin-1 file as it is; decoding it raised, and the
     session was left out of the board."""
