@@ -60,8 +60,9 @@ def run_backfill(flags: dict) -> int:
     if not since or not out:
         return _err("--since and --out are required", _WORK_HELP, 2)
     try:
-        start = work_backfill.parse_time(since)
-        end = work_backfill.parse_time(flags["--until"]) if flags.get("--until") else time.time()
+        start = work_backfill.parse_cli_time(since)
+        until = flags.get("--until")
+        end = work_backfill.parse_cli_time(until) if until else time.time()
     except ValueError as e:
         return _err(f"not a time: {e}", _WORK_HELP, 2)
     if end <= start:
@@ -75,6 +76,7 @@ def run_backfill(flags: dict) -> int:
     counts = " ".join(f"{k}={v}" for k, v in sorted(summary["counts"].items()))
     pairs = [
         ("file", str(path)),
+        ("window", work_backfill.describe_window(start, end)),
         ("events", summary["events"]),
         ("counts", counts),
         ("transcripts", ",".join(summary["transcripts"]) or "none"),

@@ -3,6 +3,8 @@
 `lb work backfill --since T [--until T] --out FILE.jsonl` writes the same events as the
 live feed (format v1, see work_feed), each marked "src": "backfill", opening with a
 snapshot at --since built from what was known then, so the file replays on its own.
+--since and --until are ISO times; one with no offset is the machine's local time
+(2026-12-31T06:00), Z or an offset says its zone; the run prints the window in both.
 Read only: it reads files and git, and makes one GET to the running server for the
 comms it still holds in memory. It changes nothing anywhere.
 
@@ -64,6 +66,37 @@ def parse_time(value: str | float | int) -> float:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=UTC)
     return dt.timestamp()
+
+
+def parse_cli_time(value: str) -> float:
+    """A time a person typed (--since, --until): like parse_time, except that with no
+    offset it is the machine's local time, since that is what someone typing
+    2026-12-31T06:00 means. Z and explicit offsets mean what they say."""
+    v = value.strip()
+    if re.fullmatch(r"\d+(\.\d+)?", v):
+        return float(v)
+    dt = datetime.fromisoformat(v)
+    if dt.tzinfo is None:
+        dt = dt.astimezone()  # a naive datetime read as local time
+    return dt.timestamp()
+
+
+def describe_window(since: float, until: float) -> str:
+    """The window in UTC and in the machine's zone, e.g.
+    "2026-12-31 12:00Z to 18:14Z (06:00 to 12:14 CST)"."""
+
+    def span(a: datetime, b: datetime, suffix: str) -> tuple[str, str]:
+        if a.date() == b.date():
+            return f"{a:%Y-%m-%d %H:%M}{suffix}", f"{b:%H:%M}{suffix}"
+        return f"{a:%Y-%m-%d %H:%M}{suffix}", f"{b:%Y-%m-%d %H:%M}{suffix}"
+
+    u0, u1 = (datetime.fromtimestamp(t, tz=UTC) for t in (since, until))
+    l0, l1 = (datetime.fromtimestamp(t).astimezone() for t in (since, until))
+    utc = " to ".join(span(u0, u1, "Z"))
+    a, b = span(l0, l1, "")
+    if l0.date() == l1.date():
+        a = f"{l0:%H:%M}"
+    return f"{utc} ({a} to {b} {l1.tzname()})"
 
 
 def _short(text: str, n: int = TEXT_MAX) -> str:

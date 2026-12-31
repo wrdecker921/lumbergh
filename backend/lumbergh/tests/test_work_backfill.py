@@ -264,3 +264,77 @@ def test_a_reviewer_verdict_ignores_the_prompt_it_echoes():
     reply = prompt + "\n1. a.py:3 NIT: naming\n2. b.py:9 MUST FIX: crash\nDO NOT SHIP\n"
     assert wb._verdict(reply, prompt) == ("fix", 1)
     assert wb._verdict(prompt + "\nNo findings.\n**SHIP**\n", prompt) == ("ship", 0)
+
+
+@pytest.fixture
+def central(monkeypatch):
+    """The machine's zone set to US Central for the test, then put back."""
+    import time
+
+    monkeypatch.setenv("TZ", "America/Chicago")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+@pytest.mark.usefixtures("central")
+def test_a_typed_time_with_no_offset_is_local_time():
+    """--since 2026-12-31T06:00 means 6 AM where the person is, not 6 AM UTC."""
+    assert wb.parse_cli_time("2026-12-31T06:00") == wb.parse_time("2026-12-31T12:00Z")
+    assert wb.parse_cli_time("2026-12-31 06:00") == wb.parse_time("2026-12-31T12:00Z")
+    # Z and explicit offsets mean what they say.
+    assert wb.parse_cli_time("2026-12-31T06:00Z") == wb.parse_time("2026-12-31T06:00:00+00:00")
+    assert wb.parse_cli_time("2026-12-31T06:00-06:00") == wb.parse_time("2026-12-31T12:00Z")
+    assert wb.parse_cli_time("1800000000") == 1_800_000_000.0
+    # Times read from data stay as they were: with no offset, UTC.
+    assert wb.parse_time("2026-12-31T06:00") == wb.parse_time("2026-12-31T06:00Z")
+
+
+@pytest.mark.usefixtures("central")
+def test_the_run_says_which_zone_its_window_is_in():
+    since = wb.parse_time("2026-12-31T12:00Z")
+    until = wb.parse_time("2026-12-31T18:14Z")
+    assert wb.describe_window(since, until) == "2026-12-31 12:00Z to 18:14Z (06:00 to 12:14 CST)"
+    night = wb.describe_window(
+        wb.parse_time("2026-12-30T23:00Z"), wb.parse_time("2026-12-31T09:00Z")
+    )
+    assert (
+        night == "2026-12-30 23:00Z to 2026-12-31 09:00Z (2026-12-30 17:00 to 2026-12-31 03:00 CST)"
+    )
+
+
+@pytest.mark.usefixtures("central")
+def test_lb_work_backfill_reads_local_times_and_prints_the_window(monkeypatch, capsys, tmp_path):
+    from lumbergh.agent_cli import main as lb
+    from lumbergh.agent_cli import work as work_cli
+
+    seen = {}
+
+    def fake(start, end, **_kw):
+        seen["window"] = (start, end)
+        return [{"v": 1, "t": start, "type": "snapshot", "items": [], "sessions": [], "sends": []}], {
+            "events": 1, "counts": {"snapshot": 1}, "transcripts": [], "no_transcript_receivers": [],
+            "comms_from_server": 0, "tags": [], "guessed": []}  # fmt: skip
+
+    monkeypatch.setattr(wb, "backfill", fake)
+    monkeypatch.setattr(work_cli, "BASE", "http://127.0.0.1:9")
+    out = tmp_path / "day.jsonl"
+    code = lb.main(
+        [
+            "work",
+            "backfill",
+            "--since",
+            "2026-12-31T06:00",
+            "--until",
+            "2026-12-31T12:14",
+            "--out",
+            str(out),
+        ]
+    )
+    assert code == 0
+    assert seen["window"] == (
+        wb.parse_time("2026-12-31T12:00Z"),
+        wb.parse_time("2026-12-31T18:14Z"),
+    )
+    assert 'window: "2026-12-31 12:00Z to 18:14Z (06:00 to 12:14 CST)"' in capsys.readouterr().out

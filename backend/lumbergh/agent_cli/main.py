@@ -173,7 +173,8 @@ _COMMAND_HELP = {
         "lb work record <file.jsonl> [--seconds N]  (saves the work board's event feed, "
         "one event per line, until Ctrl-C or N seconds) | lb work backfill --since <time> "
         "[--until <time>] --out <file.jsonl>  (rebuilds the feed for a past range from "
-        "transcripts, git and logs; read only; times ISO, e.g. 2026-12-31T12:00Z) | lb work scrub "
+        "transcripts, git and logs; read only; times ISO: 2026-12-31T06:00 is this machine's local "
+        "time, 2026-12-31T12:00Z or 2026-12-31T06:00-06:00 say their zone) | lb work scrub "
         "<in.jsonl> <out.jsonl> [--map names.json]  (invented names, no free text)"
     ),
 }
