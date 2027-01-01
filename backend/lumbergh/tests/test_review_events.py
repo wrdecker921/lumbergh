@@ -369,6 +369,27 @@ def test_counting_a_final_reviewers_findings(text, counts):
     assert review_events.count_labels(text) == counts
 
 
+def test_neither_reviewer_can_use_subagents(desk, final, monkeypatch):  # noqa: F811
+    """Round 1, a resumed round 2 and the ship's reviewer, as they are really started."""
+    cmds = []
+    run = review.subprocess.run
+
+    def seen(cmd, **kw):
+        if cmd[0] == "claude":
+            cmds.append(cmd)
+        return run(cmd, **kw)
+
+    monkeypatch.setattr(review.subprocess, "run", seen)
+    final.replies = [FIX, SHIP, GOOD]
+    desk.queued()
+    ship_review.review("main", "x")
+    assert len(cmds) == 3
+    assert "--resume" in cmds[1]
+    for cmd in cmds:
+        assert {"Task", "Agent"} <= set(cmd[cmd.index("--disallowedTools") + 1].split(","))
+        assert not {"Task", "Agent"} & set(cmd[cmd.index("--tools") + 1].split(","))
+
+
 # -- the hand-back and the answers --
 
 

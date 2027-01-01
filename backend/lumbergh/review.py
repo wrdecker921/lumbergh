@@ -101,7 +101,9 @@ def reviewers() -> dict[str, dict]:
 # write a file or (git grep -O) run a program. Without rules Claude Code's own check decides
 # which git commands only read, option by option, and "dontAsk" refuses the rest.
 REVIEWER_TOOLS = "Read,Grep,Glob,Bash"
-BLOCKED_TOOLS = "Edit,Write,NotebookEdit,WebFetch,WebSearch,Task,mcp__*"
+# A subagent would be a reviewer nobody set or pays attention to. Its tool is called Agent in
+# newer Claude Code and Task in older.
+BLOCKED_TOOLS = "Edit,Write,NotebookEdit,WebFetch,WebSearch,Task,Agent,mcp__*"
 # Drop everything that ties a process to a tmux pane or a Lumbergh session, so the
 # reviewer's (disabled anyway) hooks could never report as the session.
 _STRIP_ENV = ("TMUX", "TMUX_PANE", "LUMBERGH_SESSION")
