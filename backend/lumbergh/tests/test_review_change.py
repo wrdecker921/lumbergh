@@ -1,5 +1,6 @@
 """Rounds and cost belong to the change (a branch), across every review loop on it."""
 
+import os
 import subprocess
 import time
 
@@ -486,3 +487,144 @@ def test_the_card_knows_when_the_raise_is_spent(desk):
     review_auto.tick()
     desk.queued()
     assert (_loop_view("a")["needs_cap"] is not None, _loop_view("a")["cap_used"]) == (True, True)
+
+
+def rename(desk, to="x2"):
+    git(desk.wt, "branch", "-m", to)
+
+
+@pytest.mark.parametrize("amended", [False, True])
+def test_a_branch_renamed_before_a_restart_keeps_its_totals_and_still_waits(desk, amended):
+    desk.script(("fix first", 1.9))
+    desk.queued()
+    rename(desk)
+    if amended:  # the commit that was seen is on no branch any more
+        git(desk.wt, "commit", "-q", "--amend", "-m", "said better")
+    restart()
+    review_change.sweep()
+    assert (desk.change.branch, desk.change.rounds, desk.change.cost) == ("x2", 1, 1.9)
+    loop = review_loop.get("a")
+    assert review_loop.waits_for_billy(loop)
+    assert loop.change == desk.change.key
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_one_renamed_and_then_left_keeps_its_record_until_it_lands(desk, gone):
+    desk.script(("fix first", 1.9))
+    desk.queued()
+    key = desk.change.key
+    rename(desk)
+    if gone:
+        git(desk.repo, "worktree", "remove", "--force", str(desk.wt))
+    else:
+        git(desk.wt, "checkout", "-q", "-b", "other", "main")
+    restart()
+    review_change.sweep()
+    assert review_change.load(key).cost == 1.9
+    assert review_loop.waits_for_billy(review_loop.get("a"))
+    git(desk.repo, "merge", "-q", "--ff-only", "x2")
+    review_change.sweep()
+    assert review_change.load(key).cost == 0.0
+
+
+def test_a_branch_whose_name_was_once_renamed_away_hands_nothing_over(desk):
+    """Branch y was called x long ago; the x reviewed here is another one, still there."""
+    git(desk.wt, "branch", "-m", "y")
+    git(desk.wt, "checkout", "-q", "-b", "x", "main")
+    desk.script(("fix first", 1.9))
+    desk.queued()
+    git(desk.wt, "checkout", "-q", "y")
+    assert desk.change.cost == 0.0
+
+
+@pytest.mark.parametrize("how", ["says no", "is too slow"])
+def test_when_git_cant_tell_the_record_and_the_question_stay(desk, monkeypatch, how):
+    desk.script(("fix first", 1.9))
+    desk.queued()
+    key = desk.change.key
+    real = subprocess.run
+
+    def broken(cmd, **kw):
+        if cmd[0] != "git":
+            return real(cmd, **kw)
+        if how == "is too slow":
+            raise subprocess.TimeoutExpired(cmd, 1)
+        return subprocess.CompletedProcess(cmd, 128, "", "fatal: unable to read the repo")
+
+    with monkeypatch.context() as m:
+        m.setattr(review.subprocess, "run", broken)
+        restart()
+        review_change.sweep()
+        with pytest.raises((review.ReviewError, subprocess.SubprocessError)):
+            review_change.of(str(desk.wt))  # not a new change with a new budget
+    assert review_change.load(key).cost == 1.9
+    assert review_loop.waits_for_billy(review_loop.get("a"))
+
+
+def test_a_detached_change_is_forgotten_only_with_its_folder(desk):
+    git(desk.wt, "checkout", "-q", "--detach")
+    desk.script(("fix first", 1.9))
+    desk.queued()
+    key = desk.change.key
+    assert desk.change.branch.startswith("detached:")
+    git(desk.wt, "checkout", "-q", "-b", "other", "main")
+    review_change.sweep()
+    assert review_change.load(key).cost == 1.9
+    git(desk.repo, "worktree", "remove", "--force", str(desk.wt))
+    review_change.sweep()
+    assert review_change.load(key).cost == 0.0
+
+
+def renamed_long_ago(desk, old, new):
+    when = {**os.environ, "GIT_COMMITTER_DATE": "2020-01-01T00:00:00Z"}
+    who = ["-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run(
+        ["git", "-C", str(desk.wt), *who, "branch", "-m", old, new], check=True, env=when
+    )
+
+
+def test_an_old_rename_of_a_reused_name_keeps_nothing_and_hands_nothing_over(desk):
+    renamed_long_ago(desk, "x", "y")
+    git(desk.wt, "checkout", "-q", "-b", "x", "main")
+    desk.script(("fix first", 1.9))
+    desk.queued()
+    key = desk.change.key
+    git(desk.wt, "checkout", "-q", "y")
+    git(desk.repo, "branch", "-D", "x")
+    assert desk.change.cost == 0.0  # y is not the x that was reviewed
+    review_change.sweep()
+    assert review_change.load(key).cost == 0.0
+
+
+@pytest.mark.parametrize("how", ["ff", "squash"])
+def test_one_renamed_amended_and_left_lands_with_its_new_branch(desk, how):
+    desk.script(("fix first", 1.9))
+    desk.queued()
+    key = desk.change.key
+    rename(desk)
+    (desk.wt / "more").write_text("more")
+    git(desk.wt, "add", "-A")
+    git(desk.wt, "commit", "-q", "--amend", "-m", "said better")
+    git(desk.wt, "checkout", "-q", "-b", "other", "main")
+    review_change.sweep()
+    assert review_change.load(key).cost == 1.9
+    if how == "ff":
+        git(desk.repo, "merge", "-q", "--ff-only", "x2")
+    else:
+        commit(desk.repo, "meanwhile")
+        git(desk.repo, "merge", "-q", "--squash", "x2")
+        git(desk.repo, "commit", "-q", "-m", "squashed")
+    review_change.sweep()
+    assert review_change.load(key).cost == 0.0
+    assert not review_loop.waits_for_billy(review_loop.get("a"))
+
+
+@pytest.mark.parametrize("asked", ["--git-common-dir", "--show-toplevel"])
+def test_a_repo_git_cant_name_is_no_new_change(desk, monkeypatch, asked):
+    git(desk.wt, "checkout", "-q", "--detach")
+    real = review_repos._rev_parse
+    monkeypatch.setattr(
+        review_repos, "_rev_parse", lambda w, what: None if what == asked else real(w, what)
+    )
+    with pytest.raises(review.ReviewError, match="can't say"):
+        review_change.of(str(desk.wt))

@@ -13,7 +13,9 @@ limits typed there: starting one is Billy's own act.
 
 Once the change has landed (in the main checkout's branch or the default branch, squashed or
 rebased too), the next work on the same branch is a new change: its totals start at zero. A
-branch made from an unlanded one in the same folder carries its record on.
+branch made from an unlanded one in the same folder, or the same one renamed, carries its
+record on. Where git can't say whether a change has landed or its branch is gone, the record
+and a loop that waits for Billy stay as they are.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ import json
 import logging
 import subprocess
 import threading
+import time
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -39,6 +42,7 @@ logger = logging.getLogger(__name__)
 _guard = threading.RLock()
 
 COST_CAP = 2.0  # dollars per change, until a go raises it
+DETACHED = "detached:"  # a change on no branch: this and its worktree's folder
 
 
 @dataclass
@@ -58,6 +62,7 @@ class Change:
     reviewer: dict | None = None
     head: str | None = None  # the folder's commit when the last review was paid for
     tip: str | None = None  # its last commit seen, once it has one of its own
+    seen: float = 0.0  # when its branch last had this name for sure (edit)
     answers: list[dict] = field(default_factory=list)
 
 
@@ -65,13 +70,35 @@ def _dir() -> Path:
     return CONFIG_DIR / "reviews" / "changes"
 
 
+_NO_REPO = ("not a git repository", "cannot change to")
+
+
 def _identity(workdir: str) -> tuple[str, str]:
+    """Raises when git fails in a repo: a guess would be another change, with a new budget."""
     from lumbergh import review_repos
 
-    branch = ""
-    with contextlib.suppress(review.ReviewError, OSError, subprocess.SubprocessError):
+    try:
         branch = review._git(workdir, "branch", "--show-current").strip()
-    return review_repos.repo_of(workdir), branch or f"detached:{review_repos.toplevel(workdir)}"
+    except review.ReviewError as e:
+        if not any(said in str(e) for said in _NO_REPO):
+            raise
+        folder = str(Path(workdir).resolve())
+        return folder, f"{DETACHED}{folder}"
+    common = review_repos._rev_parse(workdir, "--git-common-dir")
+    top = None if branch else review_repos._rev_parse(workdir, "--show-toplevel")
+    if common is None or not (branch or top):
+        raise review.ReviewError(f"git can't say which repo {workdir} is of")
+    return review_repos.checkout_of(common), branch or f"{DETACHED}{top}"
+
+
+def _says(where: str, *args: str) -> bool:
+    """git's yes or no (exit 0 or 1). Anything else is no answer, and raises."""
+    r = subprocess.run(
+        ["git", "-C", where, *args], capture_output=True, text=True, timeout=review.GIT_TIMEOUT
+    )
+    if r.returncode not in (0, 1):
+        raise review.ReviewError(f"git {args[0]} could not tell: {r.stderr.strip()[:200]}")
+    return r.returncode == 0
 
 
 def _key(repo: str, branch: str) -> str:
@@ -125,8 +152,11 @@ def _carried_over(key: str, repo: str, branch: str, workdir: str) -> Change | No
     for old in every():
         if old.repo != repo or old.workdir != workdir:
             continue
-        if old.tip:
-            same = review._git_ok(workdir, "merge-base", "--is-ancestor", old.tip, "HEAD")
+        if branch in _renamed_to(old, repo):
+            same = True
+        elif old.tip:
+            same = _says(workdir, "cat-file", "-e", old.tip)
+            same = same and _says(workdir, "merge-base", "--is-ancestor", old.tip, "HEAD")
         else:  # reviewed uncommitted, and taken along uncommitted
             same = old.head is not None and old.head == _rev(workdir, "HEAD")
             same = same and not review._git_ok(workdir, "diff", "--quiet", "HEAD")
@@ -141,6 +171,29 @@ def _carried_over(key: str, repo: str, branch: str, workdir: str) -> Change | No
             save(old)
             return old
     return None
+
+
+def _has_branch(repo: str, branch: str) -> bool:
+    return _says(repo, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}")
+
+
+def _renamed_to(old: Change, repo: str) -> set[str]:
+    """The branches that the one of ``old``, now gone, was renamed to since it was last seen:
+    `git branch -m` leaves that in the new one's reflog, where it holds even once the commits
+    were rewritten. An older entry is of another branch that had the name before."""
+    if old.branch.startswith(DETACHED) or _has_branch(repo, old.branch):
+        return set()
+    log = review._git(
+        repo, "log", "-g", "--date=unix", "--format=%gD%x09%gs", "--branches", "--"
+    )  # refs/heads/new@{1700000000}<tab>Branch: renamed refs/heads/old to refs/heads/new
+    moved = f"Branch: renamed refs/heads/{old.branch} to "
+    found = set()
+    for line in log.splitlines():
+        where, _, said = line.partition("\t")
+        name, _, at = where.rpartition("@{")
+        if said.startswith(moved) and int(at.rstrip("}")) >= int(old.seen):
+            found.add(name.removeprefix("refs/heads/"))
+    return found
 
 
 def _trunks(workdir: str, repo: str, branch: str) -> list[str]:
@@ -176,7 +229,7 @@ def _in_trunk(workdir: str, repo: str, branch: str, sha: str) -> bool:
 
 def _landed(change: Change) -> bool:
     where = change.workdir
-    seen = change.tip and review._git_ok(where, "cat-file", "-e", change.tip)
+    seen = change.tip and _says(where, "cat-file", "-e", change.tip)
     if seen and _in_trunk(where, change.repo, change.branch, str(change.tip)):
         return True
     return _landed_unseen(change)
@@ -238,20 +291,52 @@ def charge(workdir: str, cost: float, review_done: bool) -> None:
             change.last_cost = cost
 
 
+def _deleted(change: Change) -> bool:
+    """Its branch (or, on none, its worktree) is gone for good: not renamed, and with no
+    commit of its own left on another branch. Raises when git can't tell."""
+    repo = change.repo
+    if change.branch.startswith(DETACHED):
+        folder = change.branch.removeprefix(DETACHED)
+        listed = review._git(repo, "worktree", "list", "--porcelain").splitlines()
+        return f"worktree {folder}" not in listed and not Path(folder).is_dir()
+    if _has_branch(repo, change.branch):
+        return False
+    if change.tip and _says(repo, "cat-file", "-e", change.tip):
+        if _in_checkout(repo, change.tip):
+            return True  # shipped, and deleted after
+        if review._git(repo, "for-each-ref", "--contains", change.tip, "refs/heads").strip():
+            return False
+    renamed = _renamed_to(change, repo)
+    # One with commits of its own (``tip``) is done once they landed under its new name.
+    return not renamed or bool(
+        change.tip and all(_in_checkout(repo, f"refs/heads/{name}") for name in renamed)
+    )
+
+
+def _in_checkout(repo: str, ref: str) -> bool:
+    """The main checkout has it, or its change (squashed or rebased)."""
+    from lumbergh import work_feed
+
+    sha, head = _rev(repo, ref), _rev(repo, "HEAD")
+    if not sha or not head:
+        raise review.ReviewError(f"git can't say where {ref} is")
+    return _says(repo, "merge-base", "--is-ancestor", sha, head) or work_feed._shipped_as_patches(
+        repo, sha, head
+    )
+
+
 def sweep() -> None:
     """At server start: see which changes have landed (a ship of Lumbergh restarts it), and
-    forget what a deleted branch had used."""
+    forget what a deleted branch had used. What git can't tell stays as it is."""
     for change in every():
-        with contextlib.suppress(Exception), _guard:
-            if (
-                Path(change.workdir or "/nowhere").is_dir()
-                and _identity(change.workdir)[1] == change.branch
-            ):
-                of(change.workdir)
-            elif not review._git_ok(
-                change.repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{change.branch}"
-            ):
-                _renewed(change)
+        try:
+            with _guard:
+                if Path(change.workdir or "/nowhere").is_dir():
+                    of(change.workdir)  # also carries the record over to a renamed branch
+                if load(change.key) and _deleted(change):
+                    _renewed(change)
+        except Exception as e:
+            logger.warning("the review record of %s is kept: %s", change.branch, e)
 
 
 def save(change: Change) -> None:
@@ -268,6 +353,7 @@ def edit(workdir: str) -> Iterator[Change]:
     with _guard:
         change = of(workdir)
         see_tip(change)
+        change.seen = time.time()
         yield change
         save(change)
 

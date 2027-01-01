@@ -225,8 +225,11 @@ def toplevel(workdir: str) -> str:
 def repo_of(workdir: str) -> str:
     """The main checkout's folder of the repo ``workdir`` is in (itself, outside git)."""
     common = _rev_parse(workdir, "--git-common-dir")
-    if common is None:
-        return str(Path(workdir).resolve())
+    return checkout_of(common) if common else str(Path(workdir).resolve())
+
+
+def checkout_of(common: Path) -> str:
+    """The main checkout's folder, given the repo's common git folder."""
     return str(common.parent if common.name == ".git" else common)
 
 
