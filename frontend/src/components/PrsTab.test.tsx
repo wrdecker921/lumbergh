@@ -132,6 +132,40 @@ describe('The PRs tab', () => {
     expect(screen.queryByTestId('pr-tick-31')).toBeNull()
   })
 
+  it('shows pushed commits in Merged: kind chips, fold label, count, time, no tick', async () => {
+    stub(
+      box({
+        merged: [
+          row(31, 'A merged PR', { mergedAt: '2026-12-09T09:00:00Z', tags: ['merged'] }),
+          {
+            ...row(0, 'Weekly category checks that teach the categorizer'),
+            kind: 'push',
+            number: null,
+            label: 'QUA-320',
+            commits: 16,
+            head: 'a1b2c3d4e5',
+            url: 'https://github.com/x/y/commit/a1b2c3d4e5',
+            mergedAt: '2026-12-09T09:15:00Z',
+            ci: '',
+          },
+        ],
+        other: [row(9, 'An open PR, no chip')],
+      })
+    )
+    render(<PrsTab sessionName="demo" />)
+    const pushed = await screen.findByTestId('push-row-a1b2c3d4e5')
+    expect(pushed.textContent).toContain('PUSHED')
+    expect(pushed.textContent).toContain('16 commits')
+    const link = screen.getByText('QUA-320')
+    expect(link.getAttribute('href')).toBe('https://github.com/x/y/commit/a1b2c3d4e5')
+    // The section header counts every row, and a push row offers no tick or review.
+    expect(screen.getByText(/Merged \(last 12 hours\)/).textContent).toContain('· 2')
+    expect(pushed.querySelector('input[type="checkbox"]')).toBeNull()
+    // The merged PR says its kind too; rows outside Merged say none.
+    expect(screen.getByTestId('pr-row-31').textContent).toContain('PR')
+    expect(screen.getByTestId('pr-row-9').querySelector('[data-testid="kind-pr"]')).toBeNull()
+  })
+
   it('reviews ticked PRs through the queue only: tests off for others, on for mine', async () => {
     const q = stubQueue(
       [],

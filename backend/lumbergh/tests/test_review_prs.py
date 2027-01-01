@@ -5,6 +5,7 @@ GitHub is faked twice over: ``gh`` is stubbed, and "origin" is a local bare repo
 carries ``refs/pull/7/head`` the way GitHub does.
 """
 
+import itertools
 import shutil
 import subprocess
 from pathlib import Path
@@ -370,6 +371,102 @@ def test_gh_failing_once_does_not_cost_the_list(client, gh, monkeypatch):  # noq
     monkeypatch.setattr(review_prs, "_gh_json", lambda _w, _a, **_k: None)
     assert client.get("/api/sessions/s/prs?refresh=1").json()["available"] is False
     assert client.get("/api/sessions/s/prs?any_age=1").json() == kept
+
+
+def test_the_inbox_asks_for_the_watched_branchs_recent_commits(client, gh):
+    client.get("/api/sessions/s/prs")
+    call = next(a for a in gh if a[:2] == ["api", "graphql"])
+    # The primary checkout is on main; -f keeps both values literal (no {placeholder}s).
+    pairs = list(itertools.pairwise(call))
+    assert ("-f", "branch=refs/heads/main") in pairs
+    assert ("-f", "since=2026-12-09T02:00:00+00:00") in pairs
+
+
+def test_watch_branch_is_the_primary_checkouts_branch(repo):
+    assert review_prs._watch_branch(str(repo)) == "main"
+    _git(repo, "checkout", "-q", "--detach")
+    assert review_prs._watch_branch(str(repo)) == ""
+
+
+def _commit_node(oid, headline, when):
+    return {
+        "oid": oid,
+        "messageHeadline": headline,
+        "committedDate": when,
+        "url": "https://github.com/acme/proj/commit/" + oid,
+        "associatedPullRequests": {"nodes": []},
+    }
+
+
+def test_the_watched_and_default_branch_histories_join_without_doubles(client, monkeypatch):
+    # A feature checkout's history shares its base with main; what landed on main after
+    # the branch point comes from defaultBranchRef. Each commit shows once, newest first.
+    shared = _commit_node("a" * 40, "the base both see", "2026-12-09T11:00:00+00:00")
+    payload = _graphql([])
+    payload["data"]["repository"]["pushes"] = {
+        "target": {
+            "history": {
+                "nodes": [
+                    _commit_node("b" * 40, "on the watched branch", "2026-12-09T13:00:00+00:00"),
+                    shared,
+                ]
+            }
+        }
+    }
+    payload["data"]["repository"]["defaultBranchRef"] = {
+        "target": {
+            "history": {
+                "nodes": [
+                    _commit_node(
+                        "c" * 40, "straight to main meanwhile", "2026-12-09T12:00:00+00:00"
+                    ),
+                    shared,
+                ]
+            }
+        }
+    }
+    monkeypatch.setattr(
+        review_prs,
+        "_gh_json",
+        lambda _w, a, **_k: {"login": "me"} if a[:2] == ["api", "user"] else payload,
+    )
+    prs = client.get("/api/sessions/s/prs").json()
+    merged = next(g for g in prs["groups"] if g["key"] == "merged")["rows"]
+    assert [r["label"] for r in merged] == ["b" * 7, "c" * 7, "a" * 7]
+
+
+def test_pushes_fall_back_to_the_default_branch_and_still_fill_merged(client, monkeypatch):
+    # The fork watches my-local-changes; a repo without that ref answers pushes: null,
+    # and the default branch's history stands in. With no PRs at all, the list still
+    # shows the push and stops claiming there are no pull requests.
+    payload = _graphql([])
+    payload["data"]["repository"]["pushes"] = None
+    payload["data"]["repository"]["defaultBranchRef"] = {
+        "target": {
+            "history": {
+                "nodes": [
+                    {
+                        "oid": "d" * 40,
+                        "messageHeadline": "straight to main",
+                        "committedDate": "2026-12-09T13:00:00+00:00",
+                        "url": "https://github.com/acme/proj/commit/" + "d" * 40,
+                        "associatedPullRequests": {"nodes": []},
+                    }
+                ]
+            }
+        }
+    }
+    monkeypatch.setattr(
+        review_prs,
+        "_gh_json",
+        lambda _w, a, **_k: {"login": "me"} if a[:2] == ["api", "user"] else payload,
+    )
+    prs = client.get("/api/sessions/s/prs").json()
+    merged = next(g for g in prs["groups"] if g["key"] == "merged")["rows"]
+    assert [(r["kind"], r["label"], r["title"]) for r in merged] == [
+        ("push", "d" * 7, "straight to main")
+    ]
+    assert prs["reason"] is None
 
 
 def test_without_gh_there_is_no_inbox(client, monkeypatch):

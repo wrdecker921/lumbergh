@@ -18,7 +18,13 @@ Groups, top to bottom; a PR appears once, in the first group it qualifies for:
              or other reviewers (after your approval) are next.
 3. approved - approved by GitHub's review rules, not merged yet; your own say "yours".
 4. merged  - everything merged in the last MERGED_HOURS; the ones you were involved in
-             are tagged "you" and listed first.
+             are tagged "you" and listed first. The repo's other pushed commits from the
+             same window sit here too ("what did we just ship", also on repos that
+             commit straight to main or ship without PRs), folded: a commit that belongs
+             to a PR the tab knows - open, or a merged row it shows - makes no row of
+             its own; commits covered by a ship/* tag fold into one row per tag; other
+             commits that share a Linear key (QUA-123) fold into one row per key; the
+             rest are one row per commit.
 5. other   - everything else open that is not a draft (drafts are counted, not listed).
 
 An approval of yours that stands is never your move; only a re-request, an @mention
@@ -35,6 +41,9 @@ STALE_DAYS = 7
 MERGED_HOURS = 12
 OPEN_LIMIT = 50
 MERGED_LIMIT = 30
+# Default-branch history is capped so a busy day cannot balloon the call.
+COMMIT_LIMIT = 100
+SHIP_TAG_LIMIT = 25
 
 _PR_FIELDS = """
   number title url isDraft createdAt updatedAt mergedAt additions deletions
@@ -53,14 +62,35 @@ _PR_FIELDS = """
       __typename ... on User { login } ... on Team { slug name } } } } }
 """
 
-# One call: open PRs, and the most recently updated merged ones (a PR merged in the last
-# MERGED_HOURS was updated at least that recently, so it is in this window).
+_COMMIT_FIELDS = (
+    "{ target { ... on Commit {"
+    f" history(since: $since, first: {COMMIT_LIMIT}) {{ nodes {{"
+    " oid messageHeadline committedDate url"
+    " associatedPullRequests(first: 5) { nodes { url } }"
+    " } } } } }"
+)
+
+# One call: open PRs, the most recently updated merged ones (a PR merged in the last
+# MERGED_HOURS was updated at least that recently, so it is in this window), the watched
+# branch's commits of the window, and the newest ship/* tags (this fork's own ships; any
+# other repo simply has none). ``pushes`` is the branch the repo's primary checkout is on
+# (where this machine's pushes land - the fork ships on my-local-changes while GitHub's
+# default branch stayed upstream's main); defaultBranchRef is the fallback when that
+# branch is not on GitHub.
 QUERY = (
-    "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {"
+    "query($owner: String!, $name: String!, $since: GitTimestamp!, $branch: String!) {"
+    " repository(owner: $owner, name: $name) {"
     f" open: pullRequests(states: OPEN, first: {OPEN_LIMIT},"
     " orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {" + _PR_FIELDS + "} }"
     f" merged: pullRequests(states: MERGED, first: {MERGED_LIMIT},"
     " orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {" + _PR_FIELDS + "} }"
+    " pushes: ref(qualifiedName: $branch) "
+    + _COMMIT_FIELDS
+    + " defaultBranchRef "
+    + _COMMIT_FIELDS
+    + f' ships: refs(refPrefix: "refs/tags/ship/", first: {SHIP_TAG_LIMIT},'
+    " orderBy: {field: TAG_COMMIT_DATE, direction: DESC}) { nodes {"
+    " name target { oid ... on Tag { target { oid } } } } }"
     " } }"
 )
 
@@ -248,6 +278,7 @@ def _ci(pr: dict) -> str:
 def _row(pr: dict, branch: str | None, me: str) -> dict:
     author = _login(pr)
     return {
+        "kind": "pr",
         "number": pr.get("number"),
         "title": str(pr.get("title") or ""),
         "url": str(pr.get("url") or ""),
@@ -395,6 +426,119 @@ def _place(pr: dict, me: str, teams: set[str], now: datetime, branch: str | None
     return "other", (created,), row
 
 
+# A Linear key in a commit headline: QUA-123. Two to six letters standing alone —
+# not the tail of "non-UTF-8" — and not a standard that reads like a key (UTF-8, SHA-256).
+_TICKET = re.compile(r"(?<![A-Za-z0-9-])([A-Z]{2,6})-(\d+)\b")
+_NOT_TICKETS = frozenset(
+    {"UTF", "SHA", "ISO", "RFC", "CVE", "HTTP", "TLS", "SSL", "OSC", "ANSI", "AES", "CRC"}
+    # Words a headline uses with a number that are not trackers either.
+    | {"GPT", "PR"}
+)
+
+
+def _ticket(headline: str) -> str | None:
+    """The first Linear key in the headline, or None."""
+    for m in _TICKET.finditer(headline):
+        if m.group(1) not in _NOT_TICKETS:
+            return m.group(0)
+    return None
+
+
+def _ship_targets(ships: list[dict]) -> dict[str, str]:
+    """Commit oid -> ship tag name; an annotated tag's commit is behind its Tag object.
+
+    GitHub returns the ref name with or without the queried prefix's tail depending on
+    the prefix asked; either way the label reads ship/<date>-<n>.
+    """
+    out: dict[str, str] = {}
+    for ref in ships:
+        name = str(ref.get("name") or "")
+        if not name:
+            continue
+        if not name.startswith("ship/"):
+            name = "ship/" + name
+        target = ref.get("target") or {}
+        oid = str(((target.get("target") or {}).get("oid")) or target.get("oid") or "")
+        if oid:
+            # Newest first (TAG_COMMIT_DATE DESC): two tags on one commit keep the newest.
+            out.setdefault(oid, name)
+    return out
+
+
+def _push_row(kind: str, label: str, fold: list[dict]) -> dict:
+    """One row for pushed commits folded together; ``fold`` is newest first."""
+    newest = fold[0]
+    oid = str(newest.get("oid") or "")
+    return {
+        "kind": "push",
+        "number": None,
+        "title": str(newest.get("messageHeadline") or ""),
+        "url": str(newest.get("url") or ""),
+        "label": oid[:7] if kind == "commit" else label,
+        "commits": len(fold),
+        "author": "",
+        "createdAt": None,
+        "updatedAt": newest.get("committedDate"),
+        "mergedAt": newest.get("committedDate"),
+        "draft": False,
+        "head": oid,
+        "commit": oid,
+        "additions": 0,
+        "deletions": 0,
+        "approved": False,
+        "own": False,
+        "mine": False,
+        "ci": "",
+        "tags": [],
+        "detail": "",
+        "move": False,
+    }
+
+
+def _pushed(
+    commits: list[dict],
+    ships: list[dict],
+    pr_urls: set[str],
+    merged_after: datetime,
+) -> list[tuple[tuple, dict]]:
+    """The repo's pushed commits of the window as folded merged-group rows.
+
+    ``commits`` is branch history, newest first. A commit that belongs to a PR the tab
+    knows - open, or a merged row it shows - makes no row of its own. The rest fold:
+    from a ship/* tag's target commit until the next older tag, into that tag's row;
+    by the Linear key in the headline; else one row per commit. The window goes by
+    committedDate (history(since:) filters server-side by it), so a fast-forward ship
+    of older commits shows only the ones committed inside the window.
+    """
+    tags = _ship_targets(ships)
+    folds: dict[tuple[str, str], list[dict]] = {}
+    ship: str | None = None
+    for c in commits:
+        oid = str(c.get("oid") or "")
+        # The tag opens its segment even when its own commit falls outside the window.
+        if oid in tags:
+            ship = tags[oid]
+        when = _t(c.get("committedDate"))
+        # history(since:) already cut the window, but it moves while the list is cached.
+        if not when or when < merged_after:
+            continue
+        if any(str(p.get("url") or "") in pr_urls for p in _nodes(c, "associatedPullRequests")):
+            continue
+        if ship:
+            folds.setdefault(("ship", ship), []).append(c)
+            continue
+        ticket = _ticket(str(c.get("messageHeadline") or ""))
+        key = ("ticket", ticket) if ticket else ("commit", oid)
+        folds.setdefault(key, []).append(c)
+    out = []
+    for (kind, label), fold in folds.items():
+        row = _push_row(kind, label, fold)
+        newest = _t(fold[0].get("committedDate"))
+        # Below the merged PRs you were involved in, with the rest, newest first.
+        out.append(((1, -(newest.timestamp() if newest else 0.0)), row))
+    return out
+
+
 def triage(
     open_prs: list[dict],
     merged_prs: list[dict],
@@ -402,10 +546,14 @@ def triage(
     teams: set[str],
     now: datetime,
     branch: str | None = None,
+    commits: list[dict] | None = None,
+    ships: list[dict] | None = None,
 ) -> dict:
     """{groups: [{key, title, rows}], needs: count, drafts_hidden}."""
     groups: dict[str, list[tuple[tuple, dict]]] = {k: [] for k, _ in GROUPS}
     drafts_hidden = 0
+    # Commits of any open PR - hidden drafts included - never read as pushed work.
+    pr_urls: set[str] = {str(pr.get("url") or "") for pr in open_prs} - {""}
     for pr in open_prs:
         placed = _place(pr, me, teams, now, branch)
         if placed is None:
@@ -421,7 +569,9 @@ def triage(
         row = _row(pr, branch, me)
         mine = _involved(pr, me, teams)
         row["tags"] = ["merged", "you"] if mine else ["merged"]
+        pr_urls.add(row["url"])
         groups["merged"].append(((0 if mine else 1, -merged_at.timestamp()), row))
+    groups["merged"] += _pushed(commits or [], ships or [], pr_urls, merged_after)
     out = [
         {
             "key": key,

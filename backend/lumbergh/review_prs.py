@@ -26,7 +26,7 @@ import shutil
 import subprocess
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from lumbergh import auto_fetch, review, review_pr
@@ -193,11 +193,44 @@ def _repo_key(workdir: str) -> str | None:
     return str(Path(key).resolve()) if key else None
 
 
+def _watch_branch(workdir: str) -> str:
+    """The branch the repo's primary checkout is on: where this machine's pushes land
+    (the fork ships on my-local-changes while GitHub's default branch stayed main).
+    Empty when there is none (detached, bare): the query then resolves no ref. A
+    feature-branch checkout is fine: its history joins the default branch's (_commits),
+    and commits of its open PR never make rows (pr_triage)."""
+    key = _repo_key(workdir)
+    if not key:
+        return ""
+    try:
+        return _git(key, "branch", "--show-current", timeout=10)
+    except review.ReviewError:
+        return ""
+
+
+def _commits(repo: dict) -> list[dict]:
+    """The watched branch's and the default branch's recent commits as one list, newest
+    first, each once. The watched branch carries this machine's pushes; the default
+    branch adds what landed there after a feature checkout branched off."""
+    seen: set[str] = set()
+    out: list[dict] = []
+    for ref in (repo.get("pushes"), repo.get("defaultBranchRef")):
+        history = (((ref or {}).get("target") or {}).get("history")) or {}
+        for c in history.get("nodes") or []:
+            if isinstance(c, dict) and str(c.get("oid") or "") not in seen:
+                seen.add(str(c.get("oid") or ""))
+                out.append(c)
+    out.sort(key=lambda c: str(c.get("committedDate") or ""), reverse=True)
+    return out
+
+
 def _fetch(workdir: str) -> dict:
     """What GitHub says of the repo's PRs: the same from every worktree of it."""
     from lumbergh import pr_triage
 
     fork = _your_fork(workdir)
+    now = pr_triage.now_utc()
+    since = (now - timedelta(hours=pr_triage.MERGED_HOURS)).isoformat()
     raw = _gh_json(
         workdir,
         [
@@ -207,6 +240,11 @@ def _fetch(workdir: str) -> dict:
             f"owner={fork[1]}" if fork else "owner={owner}",
             "-F",
             f"name={fork[2]}" if fork else "name={repo}",
+            # -f, not -F: these are literal strings, no {placeholder} or @file handling.
+            "-f",
+            f"since={since}",
+            "-f",
+            f"branch=refs/heads/{_watch_branch(workdir)}",
             "-f",
             "query=" + pr_triage.QUERY,
         ],
@@ -221,9 +259,11 @@ def _fetch(workdir: str) -> dict:
         "available": True,
         "open": [p for p in (repo.get("open") or {}).get("nodes") or [] if isinstance(p, dict)],
         "merged": [p for p in (repo.get("merged") or {}).get("nodes") or [] if isinstance(p, dict)],
+        "commits": _commits(repo),
+        "ships": [s for s in (repo.get("ships") or {}).get("nodes") or [] if isinstance(s, dict)],
         "login": _login(workdir) or "",
         "teams": _my_teams(workdir),
-        "at": pr_triage.now_utc(),
+        "at": now,
     }
 
 
@@ -237,12 +277,21 @@ def _sorted_for(workdir: str, found: dict) -> dict:
         branch = _git(workdir, "branch", "--show-current", timeout=10) or None
     except review.ReviewError:
         branch = None
+    box = pr_triage.triage(
+        found["open"],
+        found["merged"],
+        found["login"],
+        found["teams"],
+        found["at"],
+        branch,
+        commits=found.get("commits") or [],
+        ships=found.get("ships") or [],
+    )
+    shown = found["open"] or any(g["rows"] for g in box["groups"])
     return {
         "available": True,
-        **pr_triage.triage(
-            found["open"], found["merged"], found["login"], found["teams"], found["at"], branch
-        ),
-        "reason": None if found["open"] or found["merged"] else "No open pull requests.",
+        **box,
+        "reason": None if shown else "No open pull requests.",
         "fetched_at": found["at"].isoformat(),
         "login": found["login"],
     }

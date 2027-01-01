@@ -91,8 +91,28 @@ MY_TEAM = {"__typename": "Team", "slug": "data-eng", "name": "Data Eng"}
 OTHER_TEAM = {"__typename": "Team", "slug": "platform", "name": "Platform"}
 
 
-def run(open_prs, merged=()):
-    return t.triage(list(open_prs), list(merged), ME, TEAMS, NOW)
+def run(open_prs, merged=(), commits=(), ships=()):
+    return t.triage(
+        list(open_prs), list(merged), ME, TEAMS, NOW, commits=list(commits), ships=list(ships)
+    )
+
+
+def commit(oid, headline="a change", *, age_h=2.0, prs=()):
+    """A node of the watched branch's history, as the query returns it."""
+    return {
+        "oid": oid,
+        "messageHeadline": headline,
+        "committedDate": iso(age_h),
+        "url": f"https://github.com/acme/proj/commit/{oid}",
+        "associatedPullRequests": {
+            "nodes": [{"url": f"https://github.com/acme/proj/pull/{n}"} for n in prs]
+        },
+    }
+
+
+def ship(name, oid, *, annotated=True):
+    """A ship/* tag ref: annotated tags hide their commit behind a Tag object."""
+    return {"name": name, "target": {"target": {"oid": oid}} if annotated else {"oid": oid}}
 
 
 def group(result, key):
@@ -385,3 +405,120 @@ def test_a_later_comment_does_not_take_back_a_reviewers_verdict():
     assert where(run([pr(210, author=ME, reviews=said)]), 210)[1]["tags"] == ["changes requested"]
     said.append(("sam", "APPROVED", 1, ""))
     assert where(run([pr(210, author=ME, reviews=said)]), 210)[1]["tags"] == ["1 approval"]
+
+
+def test_pushed_commits_join_the_merged_group_folded_by_linear_key():
+    commits = [
+        commit("a" * 40, "QUA-320 teach the categorizer", age_h=1),
+        commit("b" * 40, "QUA-320 weekly category checks", age_h=2),
+        commit("c" * 40, "alerts push when the whole sync fails", age_h=3),
+    ]
+    rows = group(run([], commits=commits), "merged")
+    assert [(r["kind"], r["label"], r["commits"], r["title"]) for r in rows] == [
+        ("push", "QUA-320", 2, "QUA-320 teach the categorizer"),
+        ("push", "c" * 7, 1, "alerts push when the whole sync fails"),
+    ]
+    # The fold speaks as its newest commit: its time, its link.
+    assert rows[0]["mergedAt"] == iso(1)
+    assert rows[0]["url"].endswith("a" * 40)
+
+
+def test_ship_tags_fold_their_commits_into_one_row_per_tag():
+    commits = [
+        commit("a" * 40, "fix(review): the receipt and the cap", age_h=1),
+        commit("b" * 40, "feat(review): reviews in the session dialogs", age_h=2),
+        commit("c" * 40, "docs: the neon reviewer is renamed", age_h=3),
+    ]
+    # GitHub gives the name bare under the asked prefix; an unannotated tag has no Tag shell.
+    ships = [ship("2027-01-01-2", "a" * 40), ship("ship/2027-01-01-1", "c" * 40, annotated=False)]
+    rows = group(run([], commits=commits, ships=ships), "merged")
+    assert [(r["label"], r["commits"], r["title"]) for r in rows] == [
+        ("ship/2027-01-01-2", 2, "fix(review): the receipt and the cap"),
+        ("ship/2027-01-01-1", 1, "docs: the neon reviewer is renamed"),
+    ]
+
+
+def test_a_merged_prs_commits_show_only_inside_its_row():
+    merged_mine = pr(31, merged_h=3, reviews=[(ME, "APPROVED", 5, "")])
+    merged_other = pr(33, merged_h=2)
+    commits = [
+        commit("a" * 40, "QUA-9 straight to main", age_h=1),
+        commit("b" * 40, "the squash of PR 33", age_h=2, prs=[33]),
+        commit("c" * 40, "came in with a PR the tab does not show", age_h=2.5, prs=[99]),
+    ]
+    rows = group(run([], [merged_mine, merged_other], commits=commits), "merged")
+    # The one you were involved in still leads; pushes and the rest follow newest first;
+    # PR 33's own commit makes no row, and one of an unshown PR still shows.
+    assert [(r["kind"], r["label"] if r["kind"] == "push" else r["number"]) for r in rows] == [
+        ("pr", 31),
+        ("push", "QUA-9"),
+        ("pr", 33),
+        ("push", "c" * 7),
+    ]
+
+
+def test_an_open_prs_commits_make_no_push_row():
+    # The primary checkout may sit on a feature branch: its commits belong to the open
+    # PR, not to "what did we just ship" - hidden drafts included.
+    commits = [
+        commit("a" * 40, "work on the open PR", age_h=1, prs=[7]),
+        commit("d" * 40, "draft work", age_h=1.5, prs=[8]),
+        commit("b" * 40, "a real push", age_h=2),
+    ]
+    rows = group(run([pr(7), pr(8, draft=True)], commits=commits), "merged")
+    assert [(r["kind"], r["label"]) for r in rows] == [("push", "b" * 7)]
+
+
+def test_pushed_commits_outside_the_window_drop_off():
+    commits = [commit("a" * 40, "fresh", age_h=1), commit("b" * 40, "stale", age_h=13)]
+    rows = group(run([], commits=commits), "merged")
+    assert [r["title"] for r in rows] == ["fresh"]
+
+
+def test_standards_that_read_like_keys_are_not_tickets():
+    commits = [
+        commit("a" * 40, "parse UTF-8 names in SHA-256 digests", age_h=1),
+        commit("b" * 40, "more UTF-8 work", age_h=2),
+        commit("c" * 40, "teach non-UTF-8 QUA-7 paths", age_h=3),
+    ]
+    rows = group(run([], commits=commits), "merged")
+    # UTF-8 and SHA-256 fold nothing together; a real key later in the headline still counts.
+    assert [(r["label"], r["commits"]) for r in rows] == [
+        ("a" * 7, 1),
+        ("b" * 7, 1),
+        ("QUA-7", 1),
+    ]
+
+
+def test_two_ship_tags_on_one_commit_keep_the_newest():
+    commits = [commit("a" * 40, "the bundle", age_h=1)]
+    # Newest first, as TAG_COMMIT_DATE DESC returns them.
+    ships = [ship("2027-01-01-2", "a" * 40), ship("2027-01-01-1", "a" * 40)]
+    rows = group(run([], commits=commits, ships=ships), "merged")
+    assert [r["label"] for r in rows] == ["ship/2027-01-01-2"]
+
+
+def test_a_ship_tag_on_a_merged_prs_commit_still_opens_its_segment():
+    merged = pr(33, merged_h=2)
+    commits = [
+        commit("a" * 40, "the squash of PR 33", age_h=2, prs=[33]),
+        commit("b" * 40, "an older push under the same ship", age_h=3),
+    ]
+    ships = [ship("2027-01-01-1", "a" * 40)]
+    rows = group(run([], [merged], commits=commits, ships=ships), "merged")
+    # The tagged commit shows only inside PR 33's row, but its tag still folds the rest.
+    assert [(r["kind"], r["label"] if r["kind"] == "push" else r["number"]) for r in rows] == [
+        ("pr", 33),
+        ("push", "ship/2027-01-01-1"),
+    ]
+    assert rows[1]["commits"] == 1
+    assert rows[1]["title"] == "an older push under the same ship"
+
+
+def test_a_push_row_never_counts_as_a_move_or_a_reviewable_pr():
+    rows = group(run([], commits=[commit("a" * 40)]), "merged")
+    assert rows[0]["number"] is None
+    assert rows[0]["move"] is False
+    assert rows[0]["mergedAt"] is not None
+    res = run([], commits=[commit("a" * 40)])
+    assert res["needs"] == 0

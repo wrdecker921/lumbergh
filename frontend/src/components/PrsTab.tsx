@@ -7,9 +7,8 @@ import { QueueLeftovers, QueueTag, QueueButtons } from './PrQueue'
 import { usePrQueue, type PrQueue, type QueueItem } from '../hooks/usePrQueue'
 import { ReviewedTag, type Reviewed } from './PrReviewed'
 
-/** One pull request, as the backend's PR inbox (lumbergh.pr_triage) lists it. */
-export interface PrRow {
-  number: number
+/** What every row of the backend's PR inbox (lumbergh.pr_triage) carries. */
+interface RowBase {
   title: string
   author: string
   createdAt: string | null
@@ -38,10 +37,29 @@ export interface PrRow {
   reviewed?: Reviewed
 }
 
+/** A pull request. */
+export interface PrRow extends RowBase {
+  kind?: 'pr'
+  number: number
+}
+
+/** Commits pushed to the watched branch without a merged PR, folded into one row of
+ * the Merged section. */
+export interface PushRow extends RowBase {
+  kind: 'push'
+  number: null
+  /** What the fold goes by - a ship/* tag, a Linear key, or a short sha. */
+  label: string
+  /** How many commits the row folds together. */
+  commits: number
+}
+
+export type InboxRow = PrRow | PushRow
+
 export interface PrGroup {
   key: 'stale' | 'needs' | 'mine' | 'author' | 'approved' | 'merged' | 'other'
   title: string
-  rows: PrRow[]
+  rows: InboxRow[]
 }
 
 export interface PrInbox {
@@ -60,6 +78,12 @@ function age(iso: string | null): string {
   if (!iso) return ''
   const days = Math.floor((Date.now() - Date.parse(iso)) / 86_400_000)
   return days < 1 ? 'today' : `${days}d`
+}
+
+/** A push row's time: within the 12-hour window "today" says nothing, the clock does. */
+function clock(iso: string | null): string {
+  if (!iso) return ''
+  return new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
 }
 
 /** `refresh` asks GitHub; else the list there is, however old: the tab shows its age. */
@@ -96,7 +120,7 @@ function PrFacts({ p }: { p: PrRow }) {
   )
 }
 
-const canReview = (p: PrRow) => !p.own && !p.mergedAt
+const canReview = (p: InboxRow) => p.kind !== 'push' && !p.own && !p.mergedAt
 
 /** Tick a PR to review it (one or many, through the queue). */
 function PrTick({ n, queue }: { n: number; queue: PrQueue }) {
@@ -141,9 +165,69 @@ function labels(p: PrRow, queued: boolean) {
   return { tags, reviewed }
 }
 
+/** What kind of row this is, said once, in the Merged section only: a merged pull
+ * request, or commits pushed to the watched branch without one. */
+function KindChip({ kind }: { kind: 'pr' | 'push' }) {
+  const push = kind === 'push'
+  return (
+    <span
+      className={`shrink-0 self-center px-1.5 py-0.5 rounded text-[10px] font-semibold tracking-wide ${
+        push ? 'bg-success/20 text-success' : 'bg-action/20 text-action'
+      }`}
+      data-testid={`kind-${kind}`}
+    >
+      {push ? 'PUSHED' : 'PR'}
+    </span>
+  )
+}
+
+/** Commits pushed to the watched branch without a merged PR, folded into one row: the
+ * label it folds by (a ship tag, a Linear key, or a short sha), the newest headline,
+ * the count and the clock time. */
+function PushItem({ p }: { p: PushRow }) {
+  return (
+    <li
+      className="px-3 py-2 border-b border-border-subtle hover:bg-control-bg"
+      data-testid={`push-row-${p.head}`}
+    >
+      <div className="flex items-baseline gap-2 min-w-0">
+        <KindChip kind="push" />
+        <a
+          href={p.url}
+          target="_blank"
+          rel="noreferrer"
+          className="shrink-0 font-mono text-text-tertiary hover:underline"
+          title="Open on GitHub"
+          data-track="pr.open_pushed"
+        >
+          {p.label}
+        </a>
+        <span className="flex-1 min-w-0 truncate text-text-primary" title={p.title}>
+          {p.title}
+        </span>
+      </div>
+      <div className="mt-1 flex items-center gap-2 text-xs text-text-tertiary">
+        {p.commits > 1 && <span>{p.commits} commits</span>}
+        <span>{clock(p.mergedAt ?? null)}</span>
+      </div>
+    </li>
+  )
+}
+
 /** One PR: tick, CI dot, number and title, then author, age, size, why it is here, and where
  * its review stands. */
-function PrItem({ p, queue, sessionName }: { p: PrRow; sessionName: string; queue: PrQueue }) {
+function PrItem({
+  p,
+  queue,
+  sessionName,
+  merged = false,
+}: {
+  p: PrRow
+  sessionName: string
+  queue: PrQueue
+  /** In the Merged section every row says its kind: this one is a PR. */
+  merged?: boolean
+}) {
   const queued = queue.items.get(p.number)
   const { tags, reviewed } = labels(p, queued !== undefined)
   const dot = CI_DOT[p.ci ?? '']
@@ -156,6 +240,7 @@ function PrItem({ p, queue, sessionName }: { p: PrRow; sessionName: string; queu
       data-move={p.move ? 'yes' : undefined}
     >
       <div className="flex items-baseline gap-2 min-w-0">
+        {merged && <KindChip kind="pr" />}
         {canReview(p) && !queued && <PrTick n={p.number} queue={queue} />}
         {dot && (
           <span
@@ -247,9 +332,19 @@ function PrList({
             {g.title} <span className="font-normal text-text-secondary">· {g.rows.length}</span>
           </h3>
           <ul>
-            {g.rows.map((p) => (
-              <PrItem key={p.number} p={p} queue={queue} sessionName={sessionName} />
-            ))}
+            {g.rows.map((p) =>
+              p.kind === 'push' ? (
+                <PushItem key={p.head} p={p} />
+              ) : (
+                <PrItem
+                  key={p.number}
+                  p={p}
+                  queue={queue}
+                  sessionName={sessionName}
+                  merged={g.key === 'merged'}
+                />
+              )
+            )}
           </ul>
         </section>
       ))}
@@ -431,9 +526,11 @@ export default function PrsTab({
     }
   }, [queued, sessionName, apply])
 
-  const rows = (inbox?.groups ?? []).flatMap((g) => g.rows)
+  const prs = (inbox?.groups ?? [])
+    .flatMap((g) => g.rows)
+    .filter((p): p is PrRow => p.kind !== 'push')
   // A tick left on a PR the queue has since taken is not counted again.
-  const ticked = rows.filter(
+  const ticked = prs.filter(
     (p) => canReview(p) && queue.ticked.has(p.number) && !queue.items.has(p.number)
   )
   return (
@@ -466,7 +563,7 @@ export default function PrsTab({
         <p className="px-3 py-2 text-xs text-danger">{problem ?? queue.problem}</p>
       )}
       <div className="flex-1 min-h-0 overflow-y-auto">
-        {inbox && <QueueLeftovers queue={queue} shown={new Set(rows.map((p) => p.number))} />}
+        {inbox && <QueueLeftovers queue={queue} shown={new Set(prs.map((p) => p.number))} />}
         <PrList
           inbox={inbox}
           runChecks={runChecks}
