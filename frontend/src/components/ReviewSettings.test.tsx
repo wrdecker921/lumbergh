@@ -52,7 +52,9 @@ function stub(info: unknown, put = () => answer({})) {
       if (init?.method) sent.push({ method: init.method, url, body: JSON.parse(String(init.body)) })
       if (init?.method === 'PUT') return put()
       if (init?.method === 'POST')
-        return answer({ name: 'app', existing: sent.filter((s) => s.method === 'POST').length > 1 })
+        return sent.filter((s) => s.method === 'POST').length > 1
+          ? answer({ detail: "Session 'app' already exists" }, 409) // as the server does
+          : answer({ name: 'app' })
       if (url.includes('/review/repos')) {
         asked.push(url.split('?')[1])
         return info ? answer(info) : answer({ detail: 'not a git folder' }, 400)
@@ -185,7 +187,7 @@ describe('the Review section of the create dialog', () => {
     fireEvent.click(screen.getByTestId('create-session-submit'))
     await waitFor(() => expect(onClose).toHaveBeenCalled())
     expect(onCreated).toHaveBeenCalledTimes(1)
-    expect(sent.map((s) => s.method)).toEqual(['POST', 'PUT', 'POST', 'PUT'])
-    expect(sent[3].body).toEqual({ path: '/home/me/app', settings: { loop: true } })
+    expect(sent.map((s) => s.method)).toEqual(['POST', 'PUT', 'PUT'])
+    expect(sent[2].body).toEqual({ path: '/home/me/app', settings: { loop: true } })
   })
 })

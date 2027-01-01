@@ -44,6 +44,12 @@ class AnswerError(Exception):
         self.status = status
 
 
+def _in_line(loop: review_loop.Loop) -> bool:
+    """Billy said go, and it waits for its turn."""
+    went = loop.state != "running" and (loop.answer or {}).get("answer") == "go"
+    return went and loop.session in review_auto.waiting()
+
+
 def _loop_of(session: str) -> review_loop.Loop:
     """The loop an answer for ``session`` is for: its own, or one on a worktree it owns."""
     found = [review_loop.get(session)]
@@ -57,7 +63,7 @@ def _loop_of(session: str) -> review_loop.Loop:
         if review_loop.waits_for_billy(loop):
             return loop
     for loop in loops:
-        if loop.state != "running" and review_loop.parked(loop):
+        if loop.state != "running" and (review_loop.parked(loop) or _in_line(loop)):
             return loop
     if any(loop.state == "running" for loop in loops):
         raise AnswerError(409, "its review loop is still running; Stop it from its Review panel")
@@ -126,12 +132,17 @@ def needs_cap(loop: review_loop.Loop) -> float | None:
     return review_loop.cap_needed(loop, review_change.of(loop.workdir).last_cost)
 
 
+def _raised(loop: review_loop.Loop) -> bool:
+    """A loop started by hand has a cap of its own, and so a raise of its own."""
+    return any(a.get("cap") is not None for a in loop.answers)
+
+
 def _check_cap(loop: review_loop.Loop, cap: float | None) -> None:
     need = needs_cap(loop)
     if cap is None and need is None:
         return
     spent = f"${review_loop.used(loop):.2f} used of ${loop.cost_limit:.2f}"
-    if review_change.of(loop.workdir).cap_raised:
+    if review_change.of(loop.workdir).cap_raised if loop.auto else _raised(loop):
         why = f"{spent}, and the cap was raised once already"
         raise AnswerError(409, f"{why}: stop it, or start a loop by hand with limits of its own")
     least = need or loop.cost_limit
@@ -162,9 +173,8 @@ def _allow(loop: review_loop.Loop, change: review_change.Change, cap: float | No
             change.rounds_ok = loop.max_rounds
     if cap is not None:
         loop.cost_limit = cap
-        change.cap_raised = True
         if loop.auto:
-            change.cap = cap
+            change.cap, change.cap_raised = cap, True
 
 
 def _check_form(what: str, note: str | None, cap: float | None) -> None:
@@ -184,8 +194,11 @@ def answer(
     _check_form(what, note, cap)
     with _guard:
         loop = _loop_of(session)
-        if what == "stop" and not review_loop.waits_for_billy(loop):
+        if _in_line(loop) and what == "go":
+            raise AnswerError(409, "it has its go, and waits for its turn")
+        if what == "stop" and review_loop.parked(loop):
             raise AnswerError(409, "it is already stopped")
+        review_loop.adopt(loop)
         did = "parked; go or pivot carries it on"
         if what == "go":
             did = _go(loop, note, cap)
@@ -210,6 +223,7 @@ def answer(
             elif what == "stop":
                 review_memory.drop(change)
         review_loop.record_answer(loop, record)
+        review_auto.take_out(loop)  # a go he now takes back
         if what == "go" and not did.startswith("accepted"):
             ahead = review_auto.carry_on(loop)
             did += f", {ahead} ahead of it" if ahead else ""

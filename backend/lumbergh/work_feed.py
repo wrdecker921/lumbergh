@@ -280,7 +280,12 @@ def _elsewhere(loop) -> str | None:
     key = f"{loop.workdir}\0{loop.change}"
     hit = _changes_seen.get(key)
     if not hit or now - hit[0] >= GIT_REFRESH_SECONDS:
-        hit = _changes_seen[key] = (now, review_change.is_of(loop.change, loop.workdir))
+        try:
+            here = review_change.is_of(loop.change, loop.workdir)
+        except Exception:  # its record can't be read: the card still shows, and asks
+            logger.warning("could not tell which change %s is on", loop.key, exc_info=True)
+            here = True
+        hit = _changes_seen[key] = (now, here)
     return None if hit[1] else "another branch"
 
 

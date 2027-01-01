@@ -226,7 +226,11 @@ _checks_lock = threading.Lock()  # one project test run at a time, among the que
 
 
 class ReviewError(Exception):
-    pass
+    """``cost``: what a reviewer that ran and failed had used, if it said."""
+
+    def __init__(self, *args: object, cost: float | None = None):
+        super().__init__(*args)
+        self.cost = cost
 
 
 class NoTalkError(ReviewError):
@@ -995,7 +999,8 @@ def _run_pass(
             raise NoTalkError(detail) from e
         raise ReviewError(f"claude exited {r.returncode}: {detail}") from e
     if out.get("is_error") or not out.get("result"):
-        raise ReviewError(f"the reviewer failed: {str(out.get('result') or out)[:300]}")
+        why = f"the reviewer failed: {str(out.get('result') or out)[:300]}"
+        raise ReviewError(why, cost=_own_cost(out.get("total_cost_usd"), talk))
     return str(out["result"]).strip(), _own_cost(out.get("total_cost_usd"), talk)
 
 
@@ -1377,6 +1382,7 @@ def _run(
     except Exception as e:
         job.duration_s = time.monotonic() - t0
         job.error = str(e)
+        job.cost_usd = job.cost_usd or getattr(e, "cost", None)
         logger.warning("review of %s failed: %s", name, e)
     finally:
         job.left_behind = review_checks.touched(before, review_checks.snapshot(workdir))

@@ -139,7 +139,7 @@ def test_stop_parks_it_until_a_go(desk):
     assert review_loop.parked(review_loop.get("a"))
     review_answer.answer("a", "go", None, "Billy", "card")
     assert review_auto.waiting() == ["a"]
-    with pytest.raises(review_answer.AnswerError, match="no review loop of a waits"):
+    with pytest.raises(review_answer.AnswerError, match="waits for its turn"):
         review_answer.answer("a", "go", None, "Billy", "card")
 
 
@@ -200,7 +200,16 @@ def client(monkeypatch):
     app = FastAPI()
     app.include_router(work.router)
     monkeypatch.setattr(work.caller, "is_nearby", lambda _r: True)
-    return TestClient(app)
+    return TestClient(app, headers={"origin": "http://testserver"})
+
+
+def test_an_answer_from_nobody_is_not_billys(desk, client):
+    loop = ended(desk, World([("fix first", 0.1)], [(ASKS, True)]))
+    script = TestClient(client.app)
+    for headers in ({}, {"x-lumbergh-agent-token": "t"}, {"origin": "https://elsewhere.example"}):
+        r = script.post("/api/sessions/a/answer", json={"answer": "go"}, headers=headers)
+        assert r.status_code == 403
+    assert review_loop.waits_for_billy(loop)
 
 
 def test_the_endpoint_says_who_and_from_where(desk, client):
@@ -245,6 +254,12 @@ def test_lb_answer_sends_the_session_it_runs_in(monkeypatch, capsys):
     body = {"answer": "go", "note": "yes do", "cap": 4.0, "as_session": "bill"}
     assert sent == [("POST", "/api/sessions/a/answer", body)]
     assert "did: ok" in capsys.readouterr().out
+    monkeypatch.delenv("LUMBERGH_SESSION")
+    monkeypatch.setenv("TMUX_PANE", "%1")
+    here = subprocess.CompletedProcess([], 0, "worker\n", "")
+    monkeypatch.setattr(work_cli.subprocess, "run", lambda *_a, **_k: here)
+    cli.main(["answer", "a", "go"])
+    assert sent[-1][2]["as_session"] == "worker"
     assert cli.main(["answer", "a"]) == 2
     assert cli.main(["answer", "a", "go", "--cap", "lots"]) == 2
 

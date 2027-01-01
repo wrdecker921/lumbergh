@@ -92,6 +92,13 @@ def carry_on(loop: review_loop.Loop) -> int:
     return ahead
 
 
+def take_out(loop: review_loop.Loop) -> None:
+    """Billy's newest answer replaces the go this loop waited in line with."""
+    with _guard:
+        if any(e.get("resume") == loop.key for e in _line):
+            _leave(loop.session, "left the line, Billy answered again")
+
+
 def _leave(session: str, why: str, gone: bool = True) -> None:
     """``gone``: False leaves a loop that Billy's go carries on where it is."""
     with _guard:
@@ -411,7 +418,7 @@ def _resume(entry: dict) -> bool:
             scope = whole_change(loop.workdir)
         ports = ports_for(loop)
         with _guard:
-            if review.busy() or review_loop.any_running():
+            if review.busy() or review_loop.any_running() or session not in waiting():
                 return False
             review_loop.resume(loop, ports, scope)
             _leave(session, "its review loop carries on")
@@ -434,6 +441,7 @@ def _prepare(loop: review_loop.Loop) -> dict | None:
             _leave(loop.session, "left the line, its repo's loop setting is off")
         return None  # a settings file broken by a bad edit does not cost it its place
     change = review_change.of(loop.workdir)
+    loop.change = change.key
     loop.rounds_each = settings["rounds"]
     loop.max_rounds = change.rounds_ok or settings["rounds"]
     loop.cost_limit = change.cap

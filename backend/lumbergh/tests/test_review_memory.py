@@ -214,3 +214,17 @@ def test_the_repos_model_is_used_and_another_one_starts_a_conversation(desk, cla
     assert [round_on(m) for m in (None, "opus", "opus", "haiku")] == [
         ("sonnet", False), ("opus", False), ("opus", True), ("haiku", False),
     ]  # fmt: skip
+
+
+def test_a_failed_run_says_what_it_used(desk, claude, monkeypatch):  # noqa: F811
+    out = json.dumps({"is_error": True, "result": "over budget", "total_cost_usd": 1.2})
+    failed = subprocess.CompletedProcess([], 1, out, "")
+    real = claude.run
+    monkeypatch.setattr(
+        review.subprocess,
+        "run",
+        lambda cmd, **kw: failed if cmd[0] == "claude" else real(cmd, **kw),
+    )
+    with pytest.raises(review.ReviewError) as e:
+        one(desk)
+    assert e.value.cost == 1.2

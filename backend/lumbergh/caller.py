@@ -144,6 +144,13 @@ def only_own_page(request: Request) -> None:
         raise HTTPException(status_code=403, detail="counts are only taken from Lumbergh's page")
 
 
+def from_own_page(request: Request) -> bool:
+    """A browser showing Lumbergh's page sent it: not `lb`, and not a script that says nothing
+    of where it comes from. (One on this machine could lie; this stops a mistake, not that.)"""
+    headers = request.headers
+    return "origin" in headers and "x-lumbergh-agent-token" not in headers and own_page(headers)
+
+
 def is_nearby(request: Request) -> bool:
     """It comes from this machine or over Tailscale, and not through the dev page from outside."""
     server = request.scope.get("server") or (None, None)

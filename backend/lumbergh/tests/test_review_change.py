@@ -265,3 +265,132 @@ def test_a_queued_loop_takes_the_repos_model(desk):
     desk.script(("ship", 0.1))
     desk.queued()
     assert review_loop.get("a").model == "opus"
+
+
+def on_main(desk, tmp_path, remote):
+    """Session ``a`` in the main checkout, on main."""
+    desk.wt = desk.repo
+    if remote:
+        git(tmp_path, "init", "-q", "--bare", "-b", "main", "up.git")
+        git(desk.repo, "remote", "add", "origin", str(tmp_path / "up.git"))
+        git(desk.repo, "push", "-q", "origin", "main")
+        git(desk.repo, "remote", "set-head", "origin", "main")
+
+
+@pytest.mark.parametrize("committed_first", [True, False])
+def test_on_main_a_change_lands_when_it_is_pushed(desk, tmp_path, committed_first):
+    on_main(desk, tmp_path, remote=True)
+    desk.script(("ship", 0.5), ("ship", 0.5))
+    if not committed_first:
+        (desk.repo / "first").write_text("edited")
+    assert desk.queued(new_work=committed_first)[1] == "a"
+    if not committed_first:
+        commit(desk.repo, "later")
+    assert desk.change.cost == 0.5  # not pushed yet
+    git(desk.repo, "push", "-q", "origin", "main")
+    assert (desk.change.rounds, desk.change.cost) == (0, 0.0)
+    assert desk.queued()[1] == "a"
+    assert desk.change.cost == 0.5
+
+
+def test_on_a_main_without_a_remote_committing_is_landing_but_answers_nothing(desk, tmp_path):
+    on_main(desk, tmp_path, remote=False)
+    desk.script(("ship", 0.5), ("fix first", 0.5))
+    (desk.repo / "first").write_text("edited")
+    desk.queued(new_work=False)
+    assert desk.change.cost == 0.5
+    commit(desk.repo, "one")
+    assert desk.change.cost == 0.0
+    (desk.repo / "first").write_text("again")
+    desk.queued(new_work=False)
+    commit(desk.repo, "two")
+    assert desk.change.cost == 0.5
+    assert review_loop.waits_for_billy(review_loop.get("a"))
+
+
+def test_an_older_loop_counts_once_he_answers_it(desk):
+    desk.script(("ship", 0.3))
+    old = review_loop.Loop("a", str(desk.wt), "a", 2, 2.0, state="done", reason="cost limit")
+    old.rounds, old.cost = [{"round": 1, "cost": 0.4, "findings": [], "verdict": "fix first"}], 0.4
+    commit(desk.wt, "work")
+    review_loop._loops["a"] = old
+    review_answer.answer("a", "go", None, "Billy", "card")
+    assert (desk.change.rounds, desk.change.cost) == (1, 0.4)
+    assert review_auto.tick() == "a"
+    assert (desk.change.rounds, desk.change.cost) == (2, pytest.approx(0.7))
+
+
+def test_a_loop_that_failed_before_it_began_counts_after_a_go(desk, monkeypatch):
+    real = review_auto.whole_change
+
+    def too_far(_w):
+        raise review.ReviewError("too many commits")
+
+    monkeypatch.setattr(review_auto, "whole_change", too_far)
+    (desk.wt / "first").write_text("edited")
+    loop = review_loop.Loop("a", "", "a", 1, 0.0, auto=True)
+    review_auto._prepare(loop)
+    review_loop.fail(loop, "could not start")
+    monkeypatch.setattr(review_auto, "whole_change", real)
+    desk.script(("ship", 0.3))
+    review_answer.answer("a", "go", None, "Billy", "card")
+    review_auto.tick()
+    assert (desk.change.rounds, desk.change.cost) == (1, 0.3)
+
+
+def test_a_raise_of_a_loop_by_hand_leaves_the_changes_own(desk):
+    desk.script(("fix first", 0.9))
+    commit(desk.wt, "work")
+    loop = review_loop.Loop("a", str(desk.wt), "a", 2, 1.0)
+    review_loop.start(loop, desk.world, review.Scope())
+    review_answer.answer("a", "go", None, "Billy", "card", 3)
+    assert (loop.cost_limit, desk.change.cap, desk.change.cap_raised) == (3, 2.0, False)
+    assert review_answer._raised(loop)
+
+
+def test_stop_ends_the_loop_even_when_the_record_cant_be_read(desk):
+    commit(desk.wt, "work")
+    loop = review_loop.Loop("a", str(desk.wt), "a", 1, 2.0, stop_requested=True)
+    loop.change = review_change.key_of(str(desk.wt))
+    path = review_change._dir() / f"{loop.change}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{not json")
+    assert review_loop.drive(loop, desk.world, review.Scope()).state == "done"
+
+
+def test_uncommitted_work_taken_to_a_new_branch_keeps_its_totals(desk):
+    desk.script(("ship", 0.5))
+    (desk.wt / "first").write_text("edited")
+    desk.queued(new_work=False)
+    git(desk.wt, "checkout", "-q", "-b", "other")
+    assert desk.change.cost == 0.5
+
+
+@pytest.mark.parametrize("then", ["stop", "pivot"])
+def test_a_go_can_be_taken_back_while_it_waits_in_line(desk, then):
+    desk.script(("fix first", 0.1), ("ship", 0.1))
+    desk.queued()
+    review_answer.answer("a", "go", None, "Billy", "card")
+    with pytest.raises(review_answer.AnswerError, match="waits for its turn"):
+        review_answer.answer("a", "go", None, "Billy", "card")
+    review_answer.answer("a", then, "x", "Billy", "card")
+    assert review_auto.waiting() == []
+    assert review_auto.tick() is None
+    assert len(desk.world.started) == 1
+
+
+def test_a_review_that_failed_is_paid_for_too(desk, monkeypatch):
+    def fails(key, *_a):
+        desk.world.jobs[key] = review.Job("error", "claude", "t", error="budget", cost_usd=0.7)
+
+    monkeypatch.setattr(desk.world, "start_review", fails)
+    desk.queued()
+    assert (desk.change.rounds, desk.change.cost) == (0, 0.7)
+
+
+def test_a_card_stays_when_the_record_cant_be_read(desk, monkeypatch):
+    desk.script(("fix first", 0.1))
+    desk.queued()
+    monkeypatch.setattr(work_feed, "_changes_seen", {})
+    (review_change._dir() / f"{desk.change.key}.json").write_text("{not json")
+    assert work_feed._elsewhere(review_loop.get("a")) is None

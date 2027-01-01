@@ -13,6 +13,7 @@ board's replay loads such a file.
 
 import json
 import os
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -76,6 +77,19 @@ def run_stage(positional: list, flags: dict) -> int:
     return 0
 
 
+def _tmux_session() -> str | None:
+    """The tmux session this runs in, for one started without LUMBERGH_SESSION."""
+    pane = os.environ.get("TMUX_PANE")
+    if not pane:
+        return None
+    try:
+        cmd = ["tmux", "display-message", "-p", "-t", pane, "#{session_name}"]
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=2, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.strip() or None
+
+
 def run_answer(positional: list, flags: dict) -> int:
     if len(positional) != 2:
         return _err("give a session and go, stop or pivot", _ANSWER_HELP, 2)
@@ -89,7 +103,7 @@ def run_answer(positional: list, flags: dict) -> int:
         "answer": what,
         "note": flags.get("--note"),
         "cap": dollars,
-        "as_session": os.environ.get("LUMBERGH_SESSION") or None,
+        "as_session": os.environ.get("LUMBERGH_SESSION") or _tmux_session(),
     }
     resp = _request("POST", f"/api/sessions/{session}/answer", json=body, timeout=30)
     d = resp.json()

@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from lumbergh import review, review_auto, review_loop, review_pr, review_repos
+from lumbergh import review, review_auto, review_change, review_loop, review_pr, review_repos
 from lumbergh.idle_monitor import idle_monitor
 from lumbergh.routers import sessions
 
@@ -46,6 +46,8 @@ def desk(tmp_path, monkeypatch):
     monkeypatch.setattr(review_repos, "repo_of", lambda w: w)
     monkeypatch.setattr(review_repos, "of", lambda _r: (d.settings, d.usable))
     monkeypatch.setattr(review_pr, "find", lambda _w: None)
+    # One change per session here, whatever a test's fake git says (test_review_change).
+    monkeypatch.setattr(review_change, "is_of", lambda *_a: True)
     monkeypatch.setattr(review, "busy", lambda: d.busy)
     monkeypatch.setattr(review_auto, "whole_change", lambda _w: review.Scope("since", commit="x"))
     monkeypatch.setattr(review, "anything_to_review", lambda *_a: d.changed)

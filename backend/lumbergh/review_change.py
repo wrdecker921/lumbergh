@@ -55,6 +55,7 @@ class Change:
     cap_raised: bool = False
     # The loop reviewer's conversation on it (review_memory): id, reviewer, cwd, folder, spent.
     reviewer: dict | None = None
+    head: str | None = None  # the folder's commit when the last review was paid for
     tip: str | None = None  # its last commit seen, once it has one of its own
     answers: list[dict] = field(default_factory=list)
 
@@ -121,9 +122,14 @@ def _carried_over(key: str, repo: str, branch: str, workdir: str) -> Change | No
     """The record of the branch this one was made from in the same folder, if that work has
     not landed: a new name does not buy a new budget."""
     for old in every():
-        if old.repo != repo or old.workdir != workdir or not old.tip:
+        if old.repo != repo or old.workdir != workdir:
             continue
-        if review._git_ok(workdir, "merge-base", "--is-ancestor", old.tip, "HEAD"):
+        if old.tip:
+            same = review._git_ok(workdir, "merge-base", "--is-ancestor", old.tip, "HEAD")
+        else:  # reviewed uncommitted, and taken along uncommitted
+            same = old.head is not None and old.head == _rev(workdir, "HEAD")
+            same = same and not review._git_ok(workdir, "diff", "--quiet", "HEAD")
+        if same:
             if _landed(old):
                 continue
             from lumbergh import review_loop
@@ -145,7 +151,7 @@ def _trunks(workdir: str, repo: str, branch: str) -> list[str]:
     if repo != review_repos.toplevel(workdir):
         found.append(_rev(repo, "HEAD"))
     default = review._default_branch(workdir)
-    if default and default.split("/", 1)[-1] != branch:
+    if default and default != branch:  # on main itself, origin/main is where it lands
         found.append(_rev(workdir, default))
     return [t for t in found if t]
 
@@ -168,9 +174,29 @@ def _in_trunk(workdir: str, repo: str, branch: str, sha: str) -> bool:
 
 
 def _landed(change: Change) -> bool:
-    if not change.tip or not review._git_ok(change.workdir, "cat-file", "-e", change.tip):
+    where = change.workdir
+    seen = change.tip and review._git_ok(where, "cat-file", "-e", change.tip)
+    if seen and _in_trunk(where, change.repo, change.branch, str(change.tip)):
+        return True
+    return _landed_unseen(change)
+
+
+def _landed_unseen(change: Change) -> bool:
+    """Reviewed before it was committed, so no commit of its own was ever seen: it has landed
+    when the folder is at a newer commit that is in a trunk, with nothing left uncommitted. On
+    a main branch with no remote, committing is landing. Never while a loop on it runs, waits
+    for Billy or is stopped: a commit is no answer."""
+    from lumbergh import review_loop
+
+    where, head = change.workdir, _rev(change.workdir, "HEAD")
+    if not change.head or not head or head == change.head:
         return False
-    return _in_trunk(change.workdir, change.repo, change.branch, change.tip)
+    if change.branch != review._default_branch(where) and (
+        change.tip or not _in_trunk(where, change.repo, change.branch, head)
+    ):
+        return False
+    clean = review._git_ok(where, "diff", "--quiet", "HEAD")
+    return clean and not review_loop.open_on(change.key)
 
 
 def _renewed(change: Change) -> Change:
@@ -204,6 +230,7 @@ def charge(workdir: str, cost: float, review_done: bool) -> None:
     """A reviewer run of a loop on this change ended: count it, on disk, before anything
     else happens."""
     with edit(workdir) as change:
+        change.head = _rev(workdir, "HEAD")
         change.cost = round(change.cost + cost, 6)
         if review_done:
             change.rounds += 1

@@ -224,8 +224,9 @@ export default function CreateSessionModal({
   const [description, setDescription] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [isCreating, setIsCreating] = useState(false)
-  /** The session was made, but the dialog stays for what went wrong after it. */
-  const [made, setMade] = useState(false)
+  /** The session that is there already, when the dialog stays because its repo's review
+   * settings were not saved. The server would refuse to make it twice. */
+  const [made, setMade] = useState<{ name: string; repo: string; existing?: boolean } | null>(null)
   const [manualEntry, setManualEntry] = useState(false)
   const formRef = useRef<HTMLFormElement>(null)
 
@@ -335,8 +336,24 @@ export default function CreateSessionModal({
     })
 
   const handleClose = () => {
-    if (made) onCreated()
+    if (made && !made.existing) onCreated()
     onClose()
+  }
+
+  /** The last step: save the settings, then go to the session. Run again by itself. */
+  const finish = async (there: { name: string; repo: string; existing?: boolean }) => {
+    const problem = await review.save({ path: there.repo })
+    if (problem) {
+      // Callers may take the dialog away on onCreated: not before he has read this.
+      setMade(there)
+      setError(`The session is there. ${problem}`)
+      return
+    }
+    // An already-existing session is not an error: just go to it, without
+    // telling the caller a session was created.
+    if (!there.existing) onCreated()
+    onClose()
+    navigate(`/session/${there.name}`)
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -347,6 +364,8 @@ export default function CreateSessionModal({
     setError(null)
 
     try {
+      if (made) return await finish(made)
+
       const body: Record<string, unknown> = {
         name: slug,
         description: description.trim(),
@@ -366,20 +385,8 @@ export default function CreateSessionModal({
       )
 
       const data = await postSession(body)
-      // After it, since a new repo exists only now. If this fails the dialog stays and says
-      // so; Create again finds the session there and tries only this.
-      const problem = await review.save({ path: repo })
-      if (problem) {
-        // Callers may take the dialog away on onCreated: not before he has read this.
-        setMade(made || !data.existing)
-        setError(`The session is there. ${problem}`)
-        return
-      }
-      // An already-existing session is not an error: just go to it, without
-      // telling the caller a session was created.
-      if (made || !data.existing) onCreated()
-      onClose()
-      navigate(`/session/${data.name}`)
+      // After it, since a new repo exists only now.
+      await finish({ name: data.name, repo, existing: data.existing })
     } catch (err) {
       setError(errorMessage(err))
     } finally {
@@ -573,7 +580,7 @@ export default function CreateSessionModal({
               data-testid="create-session-submit"
               variant="primary"
             >
-              {isCreating ? 'Creating...' : 'Create Session'}
+              {made ? 'Save review settings' : isCreating ? 'Creating...' : 'Create Session'}
             </Button>
           </div>
         </form>

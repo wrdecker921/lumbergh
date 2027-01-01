@@ -400,7 +400,10 @@ def drive(
     if cut:  # never let a verdict stand for files the reviewer did not see
         loop.reason += f"; {cut} file{'s' if cut != 1 else ''} not fully reviewed (too big)"
     if loop.stop_requested and loop.change:
-        review_memory.forget(loop.workdir)
+        try:
+            review_memory.forget(loop.workdir)
+        except Exception:  # an unreadable record must not leave the loop running
+            logger.warning("could not drop the reviewer's memory of %s", loop.key, exc_info=True)
     loop.waiting = None
     # The time first: whoever sees the loop ended must find when (review_auto._covered).
     loop.finished_at = datetime.now(tz=UTC).isoformat()
@@ -462,6 +465,7 @@ def _review(loop, ports, scope, timeout) -> tuple[review.Job | None, str | None]
         return None, _stopped_or(loop, "the review did not finish in time")
     job = ports.job(loop.key)
     if job.state != "ready":
+        _charge(loop, job.cost_usd)
         return None, f"the review failed: {job.error or job.state}"
     if first:
         loop.base = job.base
@@ -737,6 +741,33 @@ def ask(loop: Loop) -> str | None:
     n = loop.round or len(loop.rounds)
     where = f" in round {n} of {loop.max_rounds}" if n else ""  # 0: it never started
     return _cap(f"review loop stopped{where}: {why}. {_still_open(loop)}", ASK_MAX)
+
+
+def adopt(loop: Loop) -> None:
+    """Count a loop that is on no change yet, with all it has used: one from before changes
+    were counted, or one that failed before it began."""
+    if loop.change:
+        return
+    if not loop.workdir:
+        from lumbergh.routers.sessions import get_session_workdir
+
+        loop.workdir = str(get_session_workdir(loop.session))
+    with review_change.edit(loop.workdir) as change:
+        loop.prior_rounds, loop.prior_cost = change.rounds, change.cost
+        if loop.auto:
+            loop.max_rounds, loop.cost_limit = change.rounds_ok or loop.max_rounds, change.cap
+        change.rounds += len(loop.rounds)
+        change.cost = round(change.cost + loop.cost, 6)
+        loop.change = change.key
+    _save(loop)
+
+
+def open_on(change: str) -> bool:
+    """A loop on it runs, waits for Billy or was stopped by him."""
+    return any(
+        loop.state == "running" or waits_for_billy(loop) or parked(loop)
+        for loop in _of_change(change)
+    )
 
 
 def change_renamed(old: str, new: str) -> None:

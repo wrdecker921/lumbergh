@@ -296,8 +296,7 @@ class RepoSettingsBody(BaseModel):
 @router.put("/review/repos")
 def save_repo_settings(body: RepoSettingsBody, request: Request):
     """Billy, from Lumbergh's page: they decide what gets reviewed and what it may cost."""
-    from_page = "origin" in request.headers and "x-lumbergh-agent-token" not in request.headers
-    if not (from_page and caller.own_page(request.headers) and caller.is_nearby(request)):
+    if not (caller.from_own_page(request) and caller.is_nearby(request)):
         why = (
             "review settings are only changed on Lumbergh's page, on this machine or over Tailscale"
         )

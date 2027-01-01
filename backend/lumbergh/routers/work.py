@@ -124,12 +124,16 @@ def answer_loop(name: str, body: AnswerBody, request: Request):
         why = "answers are only taken from this machine or over Tailscale"
         raise HTTPException(status_code=403, detail={"error": why})
     by = body.as_session
+    from_page = caller.from_own_page(request)
+    if not by and not from_page:
+        why = "say who passes it on: run `lb answer` in the coordinator's session, or use the card"
+        raise HTTPException(status_code=403, detail={"error": why})
     if by:
         meta = get_stored_sessions().get(by) or {}
         if work_state.kind_of(by, meta.get("workdir"), meta.get("kind")) != "coordinator":
             why = f"{by} can't answer for Billy; he answers on the card or through the PC"
             raise HTTPException(status_code=403, detail={"error": why})
-    source = "PC" if "x-lumbergh-agent-token" in request.headers else "card"
+    source = "card" if from_page else "PC"
     try:
         return review_answer.answer(name, body.answer, body.note, by or "Billy", source, body.cap)
     except review_answer.AnswerError as e:
