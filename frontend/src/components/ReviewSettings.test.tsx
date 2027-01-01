@@ -43,7 +43,7 @@ const answer = (body: unknown, status = 200) =>
   }) as Response
 
 /** A backend that keeps what it was sent; `put` is how it answers a save. */
-function stub(info: unknown, put = () => answer({})) {
+function stub(info: unknown, put: () => Response | Promise<Response> = () => answer({})) {
   const sent: { method: string; url: string; body: unknown }[] = []
   const asked: string[] = []
   vi.stubGlobal(
@@ -133,6 +133,31 @@ describe('the Review section of the edit dialog', () => {
     await screen.findByText('Review settings not saved: fix it first')
     expect(onSave).not.toHaveBeenCalled()
     expect(onCancel).not.toHaveBeenCalled()
+  })
+
+  it('saves once when Save is clicked twice, and can be tried again after a problem', async () => {
+    let finish: (r: Response) => void = () => {}
+    const { sent } = stub(
+      { ...INFO, repo: '/home/me/app', settings: DEFAULTS },
+      () => new Promise<Response>((done) => (finish = done))
+    )
+    const { onCancel } = open()
+    await screen.findByTestId('review-settings')
+    fireEvent.click(screen.getByLabelText(/^Review loop/))
+    const save = screen.getByText('Save') as HTMLButtonElement
+    const form = save.closest('form') as HTMLFormElement
+    fireEvent.submit(form)
+    fireEvent.submit(form) // Enter in a field, which a disabled button does not stop in time
+    await waitFor(() => expect(save.disabled).toBe(true))
+    fireEvent.submit(form)
+    expect(sent).toHaveLength(1)
+    finish(answer({ detail: 'busy' }, 500))
+    await screen.findByText('Review settings not saved: busy')
+    expect(save.disabled).toBe(false)
+    fireEvent.click(save)
+    await waitFor(() => expect(sent).toHaveLength(2))
+    finish(answer({}))
+    await waitFor(() => expect(onCancel).toHaveBeenCalledTimes(1))
   })
 
   it('is not there for a folder outside git, and nothing is saved', async () => {

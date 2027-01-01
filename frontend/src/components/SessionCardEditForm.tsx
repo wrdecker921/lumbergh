@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { getApiBase } from '../config'
 import AgentProviderSelect from './create-session/AgentProviderSelect'
 import ReviewSettings from './ReviewSettings'
@@ -49,6 +49,9 @@ export default function SessionCardEditForm({
 
   const review = useReviewSettings({ session: sessionName })
   const [error, setError] = useState<string | null>(null)
+  // The ref stops a second submit that comes before the button is drawn disabled.
+  const saving = useRef(false)
+  const [busy, setBusy] = useState(false)
 
   useEffect(() => {
     fetch(`${getApiBase()}/settings`)
@@ -68,7 +71,12 @@ export default function SessionCardEditForm({
     e.preventDefault()
     e.stopPropagation()
 
+    if (saving.current) return
+    saving.current = true
+    setBusy(true)
     const problem = await review.save({ session: sessionName })
+    saving.current = false
+    setBusy(false)
     setError(problem)
     if (problem) return // the form stays open, with everything typed in it
 
@@ -217,7 +225,8 @@ export default function SessionCardEditForm({
           </button>
           <button
             type="submit"
-            className="px-3 py-1 text-sm bg-action hover:bg-action/80 text-white rounded-[var(--radius-md)] transition-colors"
+            disabled={busy}
+            className="px-3 py-1 text-sm bg-action hover:bg-action/80 text-white rounded-[var(--radius-md)] transition-colors disabled:opacity-50"
           >
             Save
           </button>
