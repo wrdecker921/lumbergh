@@ -1,8 +1,18 @@
 """What belongs to a change (one branch of one repo), across every review loop on it.
 
 A loop is one run; the change is what Billy approves. Its record keeps the goal he last gave
-it (a pivot), and every answer he gave, with who passed it on, when and from where. Kept on
-disk, one file per change, so a restart loses nothing.
+it (a pivot), every answer he gave, with who passed it on, when and from where, and what its
+reviews have used: rounds and dollars. `queued`, go and pivot all draw on the same totals, so
+saying `queued` again buys nothing. Only Billy moves the limits: a go allows another set of
+rounds and can raise the cost cap once; a pivot starts the rounds again. Kept on disk, one
+file per change, so a restart loses nothing.
+
+A loop started by hand from the Review dialog counts in the totals too, but runs within the
+limits typed there: starting one is Billy's own act.
+
+Once the change has landed (in the main checkout's branch or the default branch, squashed or
+rebased too), the next work on the same branch is a new change: its totals start at zero. A
+branch made from an unlanded one in the same folder carries its record on.
 """
 
 from __future__ import annotations
@@ -14,6 +24,7 @@ import logging
 import subprocess
 import threading
 from dataclasses import asdict, dataclass, field, fields
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from lumbergh import review
@@ -21,11 +32,12 @@ from lumbergh.constants import CONFIG_DIR
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
 _guard = threading.RLock()
+
+COST_CAP = 2.0  # dollars per change, until a go raises it
 
 
 @dataclass
@@ -33,7 +45,15 @@ class Change:
     key: str
     repo: str  # the main checkout's folder
     branch: str  # or "detached:<worktree folder>"
+    workdir: str = ""
     goal: str | None = None  # what the last pivot said it is now
+    rounds: int = 0  # finished reviews, since the start or the last pivot
+    rounds_ok: int | None = None  # how many a go has allowed; None: the repo's setting
+    cost: float = 0.0  # every reviewer run of every loop on it
+    last_cost: float = 0.0  # the last review's: what the next is taken to cost
+    cap: float = COST_CAP
+    cap_raised: bool = False
+    tip: str | None = None  # its last commit seen, once it has one of its own
     answers: list[dict] = field(default_factory=list)
 
 
@@ -70,9 +90,137 @@ def load(key: str) -> Change | None:
 
 
 def of(workdir: str) -> Change:
-    repo, branch = _identity(workdir)
-    key = _key(repo, branch)
-    return load(key) or Change(key=key, repo=repo, branch=branch)
+    """The change ``workdir`` is on, as it stands now: a new one when the last has landed."""
+    with _guard:
+        repo, branch = _identity(workdir)
+        key = _key(repo, branch)
+        change = load(key) or _carried_over(key, repo, branch, workdir)
+        if change is None:
+            return Change(key=key, repo=repo, branch=branch, workdir=workdir)
+        change.workdir = workdir
+        return _renewed(change) if _landed(change) else change
+
+
+def is_of(key: str, workdir: str) -> bool:
+    """``key`` is the change ``workdir`` is on (one carried over to a new branch is)."""
+    return of(workdir).key == key
+
+
+def _all() -> list[Change]:
+    found = []
+    for path in sorted(_dir().glob("*.json")):
+        with contextlib.suppress(OSError, ValueError, TypeError):
+            if change := load(path.stem):
+                found.append(change)
+    return found
+
+
+def _carried_over(key: str, repo: str, branch: str, workdir: str) -> Change | None:
+    """The record of the branch this one was made from in the same folder, if that work has
+    not landed: a new name does not buy a new budget."""
+    for old in _all():
+        if old.repo != repo or old.workdir != workdir or not old.tip:
+            continue
+        if review._git_ok(workdir, "merge-base", "--is-ancestor", old.tip, "HEAD"):
+            if _landed(old):
+                continue
+            from lumbergh import review_loop
+
+            review_loop.change_renamed(old.key, key)
+            (_dir() / f"{old.key}.json").unlink(missing_ok=True)
+            old.key, old.branch = key, branch
+            _save(old)
+            return old
+    return None
+
+
+def _trunks(workdir: str, repo: str, branch: str) -> list[str]:
+    """The commits a change lands in: the main checkout's (prod, on a fork) and the default
+    branch's, but never the change's own branch."""
+    from lumbergh import review_repos
+
+    found = []
+    if repo != review_repos.toplevel(workdir):
+        found.append(_rev(repo, "HEAD"))
+    default = review._default_branch(workdir)
+    if default and default.split("/", 1)[-1] != branch:
+        found.append(_rev(workdir, default))
+    return [t for t in found if t]
+
+
+def _rev(where: str, ref: str) -> str | None:
+    try:
+        return review._git(where, "rev-parse", "--verify", "--quiet", ref).strip() or None
+    except (review.ReviewError, OSError, subprocess.SubprocessError):
+        return None
+
+
+def _in_trunk(workdir: str, repo: str, branch: str, sha: str) -> bool:
+    from lumbergh import work_feed
+
+    return any(
+        review._git_ok(workdir, "merge-base", "--is-ancestor", sha, trunk)
+        or work_feed._shipped_as_patches(workdir, sha, trunk)
+        for trunk in _trunks(workdir, repo, branch)
+    )
+
+
+def _landed(change: Change) -> bool:
+    if not change.tip or not review._git_ok(change.workdir, "cat-file", "-e", change.tip):
+        return False
+    return _in_trunk(change.workdir, change.repo, change.branch, change.tip)
+
+
+def _renewed(change: Change) -> Change:
+    """Landed: what comes next on this branch is a new change. The answers stay on record."""
+    from lumbergh import review_loop
+
+    logger.info("review totals of %s start again: its last change has landed", change.branch)
+    review_loop.change_landed(change.key)
+    fresh = Change(
+        key=change.key,
+        repo=change.repo,
+        branch=change.branch,
+        workdir=change.workdir,
+        answers=change.answers,
+    )
+    _save(fresh)
+    return fresh
+
+
+def see_tip(change: Change) -> None:
+    """Remember the change's last commit, once it has one that no trunk has."""
+    head = _rev(change.workdir, "HEAD")
+    if not head or head == change.tip:
+        return
+    if not _in_trunk(change.workdir, change.repo, change.branch, head):
+        change.tip = head
+
+
+def charge(workdir: str, cost: float, review_done: bool) -> None:
+    """A reviewer run of a loop on this change ended: count it, on disk, before anything
+    else happens."""
+    with edit(workdir) as change:
+        change.cost = round(change.cost + cost, 6)
+        if review_done:
+            change.rounds += 1
+            change.last_cost = cost
+
+
+def sweep() -> None:
+    """At server start: see which changes have landed (a ship of Lumbergh restarts it), and
+    forget what a deleted branch had used."""
+    for change in _all():
+        with contextlib.suppress(Exception), _guard:
+            if (
+                Path(change.workdir or "/nowhere").is_dir()
+                and _identity(change.workdir)[1] == change.branch
+            ):
+                of(change.workdir)
+            elif not review._git_ok(
+                change.repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{change.branch}"
+            ):
+                _renewed(change)
 
 
 def _save(change: Change) -> None:
@@ -88,6 +236,7 @@ def edit(workdir: str) -> Iterator[Change]:
     """The change ``workdir`` is on, saved when the block ends without an error."""
     with _guard:
         change = of(workdir)
+        see_tip(change)
         yield change
         _save(change)
 

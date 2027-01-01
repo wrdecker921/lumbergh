@@ -9,19 +9,26 @@ export interface LoopAsk {
   /** You stopped it: a go or a pivot still carries it on. */
   parked?: boolean
   open?: { id: string | null; severity: string | null; text: string }[]
+  /** The change's cost cap has no room for a review: the least new cap a go must give. */
+  needs_cap?: number | null
   /** Lumbergh's page with the change's diff. */
   diff?: string | null
 }
 
 type Answer = 'go' | 'stop' | 'pivot'
 
-async function send(session: string, answer: Answer, note: string): Promise<string | null> {
+async function send(
+  session: string,
+  answer: Answer,
+  note: string,
+  cap: number | null
+): Promise<string | null> {
   let res: Response
   try {
     res = await fetch(`${getApiBase()}/sessions/${encodeURIComponent(session)}/answer`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ answer, note: note.trim() || null }),
+      body: JSON.stringify({ answer, note: note.trim() || null, ...(cap ? { cap } : {}) }),
     })
   } catch {
     return 'could not reach Lumbergh (is the server running?)'
@@ -35,6 +42,7 @@ async function send(session: string, answer: Answer, note: string): Promise<stri
  * This (or `lb answer`) is the only thing that moves it on; typing in the session is not. */
 export function LoopAnswer({ loop, onAnswered }: { loop: LoopAsk; onAnswered: () => void }) {
   const [note, setNote] = useState('')
+  const [cap, setCap] = useState(loop.needs_cap ? String(Math.ceil(loop.needs_cap)) : '')
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   if (!loop.asks && !loop.parked) return null
@@ -42,7 +50,7 @@ export function LoopAnswer({ loop, onAnswered }: { loop: LoopAsk; onAnswered: ()
   const answer = async (what: Answer) => {
     setBusy(true)
     setProblem(null)
-    const why = await send(loop.session, what, note)
+    const why = await send(loop.session, what, note, what === 'go' ? Number(cap) || null : null)
     setBusy(false)
     if (why) setProblem(why)
     else onAnswered()
@@ -89,6 +97,22 @@ export function LoopAnswer({ loop, onAnswered }: { loop: LoopAsk; onAnswered: ()
         placeholder="Note for the session (a pivot needs one: what the goal is now)"
         className="w-full h-16 p-2 rounded bg-bg-sunken border border-border-default text-text-primary"
       />
+      {loop.needs_cap != null && (
+        <label className="flex items-center gap-1 text-xs text-text-secondary">
+          Go raises this change's cost cap, once, to $
+          <input
+            type="number"
+            min={loop.needs_cap}
+            max={20}
+            step={0.5}
+            value={cap}
+            onChange={(e) => setCap(e.target.value)}
+            aria-label="New cost cap"
+            className="w-16 px-1 py-0.5 rounded bg-bg-sunken border border-border-default text-text-primary"
+          />
+          (at least ${loop.needs_cap.toFixed(2)})
+        </label>
+      )}
       {problem && (
         <p role="alert" className="text-xs text-danger">
           {problem}

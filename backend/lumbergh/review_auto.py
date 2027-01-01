@@ -2,8 +2,9 @@
 
 With ``loop`` on for the session's repo (lumbergh.review_repos), saying `queued` puts the
 session in line for a review loop on its worktree: the whole change against main,
-uncommitted work included, with the repo's reviewer, rounds and checks, and
-review_loop.DEFAULT_COST as the cost limit.
+uncommitted work included, with the repo's reviewer and checks. The rounds and the cost
+limit are the change's (review_change), shared by every loop on it: with none left the loop
+ends at once, unpaid, and asks Billy.
 
 One review runs at a time, so the line waits for any running review or loop to end, then
 starts the next in the order they arrived. The line is kept on disk: a restart carries on
@@ -126,7 +127,7 @@ def on_stage(session: str, stage: str, at: float) -> str | None:
         return None
     if _carrying_on(session):
         return "its review loop is about to carry on, as Billy answered"
-    why = _covered(review_loop.get(session), at)
+    why = _covered(_last_loop(session, workdir), at)
     if not why and not review_loop.running(session) and _nothing_to_review(workdir):
         why = NOTHING
     if why:
@@ -168,6 +169,7 @@ def not_coming(session: str, at: float) -> bool:
 def resume() -> None:
     """At server start: end the loops the restart cut, then carry on with the line."""
     review_loop.mark_interrupted()
+    threading.Thread(target=review_change.sweep, daemon=True, name="review-sweep").start()
     try:
         data = json.loads(_file().read_text())
         kept = [
@@ -237,7 +239,7 @@ def _settle() -> None:
             continue
         if e.get("resume"):
             continue
-        loop = review_loop.get(session)
+        loop = _last_loop(session)
         ended = loop.finished_at if loop and loop.state != "running" else None
         # The folder is read once for each ended loop, not at every look: _start reads it
         # again before anything is paid for.
@@ -272,6 +274,17 @@ def _covered(loop: review_loop.Loop | None, at: float, weigh: bool = True) -> st
     if weigh and _same_work(loop):
         return "its loop reviewed exactly this work"
     return None
+
+
+def _last_loop(session: str, workdir: str | None = None) -> review_loop.Loop | None:
+    """The session's last loop, if it was on the change its folder is on now."""
+    from lumbergh.routers.sessions import get_session_workdir
+
+    loop = review_loop.get(session)
+    if loop is None or loop.state == "running" or not loop.change:
+        return loop
+    here = workdir or str(get_session_workdir(session))
+    return loop if review_change.is_of(loop.change, here) else None
 
 
 def _same_work(loop: review_loop.Loop) -> bool:
@@ -323,20 +336,19 @@ def _start(entry: dict) -> bool:
         workdir="",
         session=session,
         max_rounds=1,
-        cost_limit=review_loop.DEFAULT_COST,
+        cost_limit=0.0,  # the change's, in _prepare
         auto=True,
     )
     try:
         settings = _prepare(loop)
         if settings is None:
             return False
-        if why := _covered(last, entry["at"]):
+        scope = whole_change(loop.workdir)
+        if why := _not_needed(loop, scope, entry["at"]):
             _refuse(session, entry["at"], why)
             return False
-        scope = whole_change(loop.workdir)
-        if not review.anything_to_review(loop.workdir, scope.commit or "HEAD"):
-            _refuse(session, entry["at"], NOTHING)  # it changed while it waited
-            return False
+        if why := _no_room(loop):
+            return _ask_first(loop, last, scope, why)
         ports = ports_for(loop)
         with _guard:
             if _overtaken(session, last):
@@ -353,6 +365,35 @@ def _start(entry: dict) -> bool:
         _leave(session, "could not start")
         return False
     return True
+
+
+def _not_needed(loop: review_loop.Loop, scope: review.Scope, at: float) -> str | None:
+    """Asked again when its turn comes: the work may have changed while it waited."""
+    if why := _covered(_last_loop(loop.session, loop.workdir), at):
+        return why
+    return None if review.anything_to_review(loop.workdir, scope.commit or "HEAD") else NOTHING
+
+
+def _no_room(loop: review_loop.Loop) -> str | None:
+    """Why the change has no review left to pay for, before any is started."""
+    if loop.prior_rounds >= loop.max_rounds:
+        return f"reached {loop.max_rounds} rounds on this change"
+    if review_loop.cap_needed(loop, review_change.of(loop.workdir).last_cost):
+        spent = f"${loop.prior_cost:.2f} used of ${loop.cost_limit:.2f}"
+        return f"cost limit: {spent} on this change, and another round would pass it"
+    return None
+
+
+def _ask_first(loop, last: review_loop.Loop | None, scope: review.Scope, why: str) -> bool:
+    """End the loop before it starts, so its card asks Billy."""
+    loop.change = review_change.key_of(loop.workdir)
+    loop.round, loop.base = loop.prior_rounds, scope.commit
+    loop.head = review._git(loop.workdir, "rev-parse", "HEAD").strip()
+    with _guard:
+        if not _overtaken(loop.session, last):
+            review_loop.end(loop, why)
+            _leave(loop.session, f"left the line, {why}")
+    return False
 
 
 def _resume(entry: dict) -> bool:
@@ -390,7 +431,11 @@ def _prepare(loop: review_loop.Loop) -> dict | None:
         if usable:
             _leave(loop.session, "left the line, its repo's loop setting is off")
         return None  # a settings file broken by a bad edit does not cost it its place
-    loop.max_rounds = settings["rounds"]
+    change = review_change.of(loop.workdir)
+    loop.rounds_each = settings["rounds"]
+    loop.max_rounds = change.rounds_ok or settings["rounds"]
+    loop.cost_limit = change.cap
+    loop.prior_rounds, loop.prior_cost = change.rounds, change.cost
     loop.reviewer, loop.run_checks = settings["reviewer"], settings["checks"]
     return settings
 

@@ -69,7 +69,7 @@ FLAGS = {
     "prefs": {"--reason"},
     "todo": {"--repo", "--description"},
     "stage": {"--note", "--needs-you", "--attach"},
-    "answer": {"--note"},
+    "answer": {"--note", "--cap"},
     "work": {"--seconds", "--since", "--until", "--out", "--map"},
 }
 _BOOL_FLAGS = {
@@ -173,9 +173,9 @@ _COMMAND_HELP = {
         "a review loop if the repo has them on)"
     ),
     "answer": (
-        'lb answer <session> go|stop|pivot [--note "<his words>"]  (Billy\'s answer to a review '
+        'lb answer <session> go|stop|pivot [--note "<his words>"] [--cap <dollars>]  (Billy\'s answer to a review '
         "loop that waits for him, and only his: go carries it on, stop parks it, pivot sends the "
-        "note to the session as the new goal)"
+        "note to the session as the new goal; --cap, with go, raises the change's cost cap once)"
     ),
     "work": (
         "lb work record <file.jsonl> [--seconds N]  (saves the work board's event feed, "

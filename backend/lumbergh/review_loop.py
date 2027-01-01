@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 from urllib.parse import quote
 
-from lumbergh import review, review_reply
+from lumbergh import review, review_change, review_reply
 from lumbergh.last_reply import billy_list
 
 if TYPE_CHECKING:
@@ -45,7 +45,7 @@ logger = logging.getLogger(__name__)
 
 MAX_ROUNDS = 5
 MAX_COST = 20.0
-DEFAULT_COST = 2.0  # the dialog's default, and the limit of a loop `queued` starts
+DEFAULT_COST = review_change.COST_CAP  # the dialog's default
 POLL_SECONDS = 3.0
 REVIEW_TIMEOUT = review.TIMEOUT_SECONDS + 300
 IDLE_TIMEOUT = 600  # waiting for the session to be idle enough to take the hand-back
@@ -88,6 +88,13 @@ class Loop:
     # A go's words are still to be told to the session (or its next hand-back is).
     answering: bool = False
     change: str | None = None  # review_change.Change.key
+    # What the change had used before this loop (review_change): a loop `queued` starts has
+    # the change's limits, so max_rounds and cost_limit count these in. 0 for one started by
+    # hand, which has limits of its own.
+    prior_rounds: int = 0
+    prior_cost: float = 0.0
+    rounds_each: int = 0  # how many rounds more a go allows; 0: max_rounds
+    head: str | None = None  # the work that waits, when it ended before any review of it
     # How it was started, to carry it on the same way after a go.
     auto: bool = False  # by `lb stage queued` (review_auto), not by hand
     reviewer: str = review.DEFAULT_REVIEWER
@@ -292,12 +299,37 @@ def _round_note(r: dict, room: int) -> str | None:
     return None
 
 
+def used(loop: Loop) -> float:
+    """Dollars counted against cost_limit."""
+    return loop.prior_cost + loop.cost
+
+
+def rounds_used(loop: Loop) -> int:
+    return loop.prior_rounds + len(loop.rounds)
+
+
+def _charge(loop: Loop, cost: float | None, review_done: bool = False) -> None:
+    loop.cost += cost or 0.0
+    _save(loop)
+    if loop.change:
+        review_change.charge(loop.workdir, cost or 0.0, review_done)
+
+
+def cap_needed(loop: Loop, last_cost: float) -> float | None:
+    """The least cost limit a go needs for one more review, when this one has no room."""
+    last = (loop.rounds[-1].get("cost") if loop.rounds else None) or last_cost
+    need = used(loop) + last
+    return (
+        round(need + 0.005, 2) if need > loop.cost_limit or used(loop) >= loop.cost_limit else None
+    )
+
+
 def _recheck_note(loop: Loop) -> str:
     """What round N+1's reviewer is told about the earlier rounds: the instructions
     first, then the rounds; when it must be cut, the newest rounds are kept whole (every
     finding and outcome, shortened) and the oldest are left out."""
     head = (
-        f"This is round {len(loop.rounds) + 1} of a review loop. The session was asked to "
+        f"This is round {rounds_used(loop) + 1} of a review loop. The session was asked to "
         "fix only the findings it confirmed, with a commit each. For each earlier finding "
         "below say whether it is now fixed, still open or worse, then list any new issues "
         "as usual. " + review.RERAISE + ' (A finding marked "judge it afresh" was not '
@@ -412,8 +444,9 @@ def _rounds(loop, ports, scope, review_timeout, idle_timeout, answer_timeout) ->
 
 def _review(loop, ports, scope, timeout) -> tuple[review.Job | None, str | None]:
     """One fresh review; (the job, None) to go on, or (None, why the loop ends)."""
-    n = loop.round = len(loop.rounds) + 1
-    if n == 1:
+    n = loop.round = rounds_used(loop) + 1
+    first = not loop.rounds
+    if first:
         note, this_scope = _billys_words(loop) or None, scope
     else:
         note = "\n".join(filter(None, [_billys_words(loop), _recheck_note(loop)]))
@@ -427,9 +460,8 @@ def _review(loop, ports, scope, timeout) -> tuple[review.Job | None, str | None]
     job = ports.job(loop.key)
     if job.state != "ready":
         return None, f"the review failed: {job.error or job.state}"
-    if n == 1:
+    if first:
         loop.base = job.base
-    loop.cost += job.cost_usd or 0.0
     verdict = review.summarize(job.review or "")["verdict"]
     loop.rounds.append(
         {
@@ -443,7 +475,7 @@ def _review(loop, ports, scope, timeout) -> tuple[review.Job | None, str | None]
             "work": job.work,
         }
     )
-    _save(loop)
+    _charge(loop, job.cost_usd, review_done=True)
     if verdict == "ship":
         done = f"reviewer says ship after {n} round{'s' if n > 1 else ''}"
         return (job if job.findings else None), done
@@ -451,9 +483,9 @@ def _review(loop, ports, scope, timeout) -> tuple[review.Job | None, str | None]
         return None, "stopped by you"
     if n >= loop.max_rounds:
         return None, f"reached {loop.max_rounds} rounds; the last review's findings are still open"
-    if loop.cost + (job.cost_usd or 0.0) > loop.cost_limit:  # judged before any fixing
+    if used(loop) + (job.cost_usd or 0.0) > loop.cost_limit:  # judged before any fixing
         return None, (
-            f"cost limit: ${loop.cost:.2f} used of ${loop.cost_limit:.2f}, and another "
+            f"cost limit: ${used(loop):.2f} used of ${loop.cost_limit:.2f}, and another "
             "round would pass it; the last review's findings are still open"
         )
     return job, None
@@ -499,9 +531,9 @@ def _fix(loop, ports, job, idle_timeout, answer_timeout) -> str | None:
         )
     if entry["head_after"] == job.head:
         return "the session made no new commits this round"
-    if loop.cost + (job.cost_usd or 0.0) > loop.cost_limit:  # the reply may have used it
+    if used(loop) + (job.cost_usd or 0.0) > loop.cost_limit:  # the reply may have used it
         return (
-            f"cost limit: ${loop.cost:.2f} used of ${loop.cost_limit:.2f}, and another "
+            f"cost limit: ${used(loop):.2f} used of ${loop.cost_limit:.2f}, and another "
             "round would pass it"
         )
     return None
@@ -529,7 +561,7 @@ def _reply(loop: Loop, ports: Ports, job, entry: dict) -> None:
     if not items:
         return
     ids = [i["id"] for i in items]
-    budget = review_reply.budget_for(loop.cost_limit - loop.cost)
+    budget = review_reply.budget_for(loop.cost_limit - used(loop))
     if budget < review_reply.REPLY_MIN_USD:
         entry["reply_skipped"] = "cost limit"
         entry["outcomes"] = {
@@ -552,8 +584,7 @@ def _reply(loop: Loop, ports: Ports, job, entry: dict) -> None:
             i: {"state": "disputed", "stood": False, "why": f"no reply: {e}"} for i in ids
         }
     entry["reply_cost"] = cost
-    loop.cost += cost or 0.0
-    _save(loop)
+    _charge(loop, cost)
 
 
 def _ship_left(loop, ports, job, done, idle_timeout, answer_timeout) -> str:
@@ -655,7 +686,7 @@ def diff_link(loop: Loop) -> str | None:
     review read, and what the session has committed since."""
     page = f"/session/{quote(loop.session, safe='')}?tab=git&focus=panel"
     last = loop.rounds[-1] if loop.rounds else {}
-    head = last.get("head_after") or last.get("head")
+    head = last.get("head_after") or last.get("head") or loop.head
     if loop.base and head and loop.base != head:
         return f"{page}&compare={loop.base}..{head}"
     return page
@@ -665,7 +696,7 @@ def _still_open(loop: Loop) -> str:
     """What a finished loop leaves open: the session's own list for Billy, else the
     findings nobody fixed or withdrew."""
     if not loop.rounds:
-        return "no review was finished"
+        return "the latest work is not reviewed" if loop.head else "no review was finished"
     last = loop.rounds[-1]
     if last.get("asks"):
         return str(last["asks"])
@@ -705,9 +736,38 @@ def ask(loop: Loop) -> str | None:
     return _cap(f"review loop stopped{where}: {why}. {_still_open(loop)}", ASK_MAX)
 
 
+def change_renamed(old: str, new: str) -> None:
+    for loop in _of_change(old):
+        loop.change = new
+        _save(loop)
+
+
+def change_landed(key: str) -> None:
+    """The work its loops were on has shipped, which only Billy does: they ask nothing more,
+    and hold up no review of what comes next."""
+    for loop in _of_change(key):
+        if loop.state != "running":
+            at = datetime.now(tz=UTC).isoformat()
+            loop.answer = {"answer": "shipped", "note": None, "by": None, "from": None, "at": at}
+            _save(loop)
+
+
+def _of_change(key: str) -> list[Loop]:
+    try:
+        keys = {p.stem for p in _dir().glob("*.json")} | set(_loops)
+    except OSError:
+        keys = set(_loops)
+    return [loop for k in sorted(keys) if (loop := get(k)) and loop.change == key]
+
+
 def fail(loop: Loop, why: str) -> None:
     """Record a loop that could not even start, so its end is seen like any other."""
-    loop.state, loop.reason = "done", f"the loop failed: {why}"
+    end(loop, f"the loop failed: {why}")
+
+
+def end(loop: Loop, reason: str) -> None:
+    """End a loop that is not running, with a reason that asks Billy."""
+    loop.state, loop.reason = "done", reason
     loop.finished_at = datetime.now(tz=UTC).isoformat()
     loop.answer = None  # a go that could not be carried out is asked again
     _loops[loop.key] = loop
@@ -792,9 +852,8 @@ class LivePorts:
 
 def start(loop: Loop, ports: Ports, scope: review.Scope) -> Loop:
     """Begin a loop in a background thread; one per key."""
-    from lumbergh import review_change
-
-    check_limits(loop.max_rounds, loop.cost_limit)
+    if not loop.auto:  # the other kind has its change's, which a go can have moved
+        check_limits(loop.max_rounds, loop.cost_limit)
     loop.change = review_change.key_of(loop.workdir)
     loop.scope = asdict(scope)
     with _guard:

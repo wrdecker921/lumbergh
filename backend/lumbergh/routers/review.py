@@ -13,6 +13,7 @@ from lumbergh import (
     agent_restart,
     hook_state,
     review,
+    review_answer,
     review_auto,
     review_change,
     review_checks,
@@ -76,10 +77,18 @@ def _loop_view(key: str) -> dict | None:
     loop = review_loop.get(key)
     if loop is None:
         return None
+    here = (
+        loop.state != "running"
+        and Path(loop.workdir).is_dir()
+        and (not loop.change or review_change.is_of(loop.change, loop.workdir))
+    )
+    waits = here and review_loop.waits_for_billy(loop)
+    parked = here and review_loop.parked(loop)
     return {
         **(review_loop.as_dict(loop) or {}),
-        "asks": review_loop.ask(loop) if review_loop.waits_for_billy(loop) else None,
-        "parked": review_loop.parked(loop),
+        "asks": review_loop.ask(loop) if waits else None,
+        "parked": parked,
+        "needs_cap": review_answer.needs_cap(loop) if waits or parked else None,
         "open": review_loop.open_brief(loop) if loop.state != "running" else [],
         "diff": review_loop.diff_link(loop),
     }
@@ -418,13 +427,15 @@ def _start_loop(key: str, workdir: str, session: str, body: LoopBody, folder: st
         cost_limit=body.cost_limit,
         reviewer=body.reviewer or review.DEFAULT_REVIEWER,
         folder=folder,
+        rounds_each=body.max_rounds,
     )
     waiting = review_loop.get(key)
+    asked = bool(waiting and review_loop.waits_for_billy(waiting))
     try:
         review_loop.start(loop, review_auto.ports_for(loop), _scope(body))
     except review_loop.LoopError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    if waiting and review_loop.waits_for_billy(waiting):
+    if asked:
         # Starting another by hand is his answer to the one that waited: kept as such.
         with review_change.edit(workdir) as change:
             change.answers.append(

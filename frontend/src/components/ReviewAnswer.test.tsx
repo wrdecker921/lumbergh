@@ -64,6 +64,18 @@ describe('A review loop that waits for you', () => {
     await waitFor(() => expect(screen.queryByTestId('loop-answer')).toBeNull())
   })
 
+  it('asks for the new cost cap when the change is out of money', async () => {
+    const sent = stub({ ...LOOP, needs_cap: 2.31, prior_rounds: 2, prior_cost: 1.5 })
+    render(<ReviewChangesButton sessionName="api" />)
+    fireEvent.click(await screen.findByText('Review needs you'))
+    expect((screen.getByLabelText('New cost cap') as HTMLInputElement).value).toBe('3')
+    expect(screen.getByTestId('review-loop-summary').textContent).toContain('$2.10 of $2.00')
+    fireEvent.change(screen.getByLabelText('New cost cap'), { target: { value: '4' } })
+    fireEvent.click(screen.getByText('Go'))
+    await waitFor(() => expect(sent).toHaveLength(1))
+    expect(sent[0].body).toEqual({ answer: 'go', note: null, cap: 4 })
+  })
+
   it('needs a note for a pivot', async () => {
     stub(LOOP)
     render(<ReviewChangesButton sessionName="api" />)

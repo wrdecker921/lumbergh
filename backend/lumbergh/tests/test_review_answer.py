@@ -241,11 +241,12 @@ def test_lb_answer_sends_the_session_it_runs_in(monkeypatch, capsys):
     monkeypatch.setattr(
         work_cli, "_request", lambda m, p, **kw: sent.append((m, p, kw["json"])) or Resp()
     )
-    assert cli.main(["answer", "a", "go", "--note", "yes do"]) == 0
-    body = {"answer": "go", "note": "yes do", "as_session": "bill"}
+    assert cli.main(["answer", "a", "go", "--note", "yes do", "--cap", "$4"]) == 0
+    body = {"answer": "go", "note": "yes do", "cap": 4.0, "as_session": "bill"}
     assert sent == [("POST", "/api/sessions/a/answer", body)]
     assert "did: ok" in capsys.readouterr().out
     assert cli.main(["answer", "a"]) == 2
+    assert cli.main(["answer", "a", "go", "--cap", "lots"]) == 2
 
 
 def test_a_blocked_reply_is_told_apart_from_a_prompt_over_a_restart(tmp_path, monkeypatch):

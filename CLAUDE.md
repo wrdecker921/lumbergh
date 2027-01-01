@@ -255,6 +255,9 @@ when it exists, so the settings stay out of the repo and out of every other shel
   moves it on: not typing in the session, not a new `queued`. He answers on its card (the Review
   panel) or through the PC: `lb answer <session> go|stop|pivot [--note "<his words>"]`. A
   session never runs `lb answer` itself; the server takes it only from a coordinator.
+- Rounds and the $2 cost cap belong to the change (the branch), over every loop on it
+  (`review_change.py`): saying `queued` again buys nothing, a go allows another set of rounds and
+  can raise the cap once (`--cap <dollars>`), a pivot starts only the rounds again.
 - Ask for Billy only for a new look or layout, with a mock or screenshot attached, or for a
   change to the goal: `lb stage <session> <stage> --needs-you "<one line>" --attach <file>`
   (`--attach` can be repeated).

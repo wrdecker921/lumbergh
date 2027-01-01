@@ -80,9 +80,15 @@ def run_answer(positional: list, flags: dict) -> int:
     if len(positional) != 2:
         return _err("give a session and go, stop or pivot", _ANSWER_HELP, 2)
     session, what = positional
+    cap = flags.get("--cap")
+    try:
+        dollars = float(cap.lstrip("$")) if cap is not None else None
+    except ValueError:
+        return _err(f"--cap takes dollars, not `{cap}`", _ANSWER_HELP, 2)
     body = {
         "answer": what,
         "note": flags.get("--note"),
+        "cap": dollars,
         "as_session": os.environ.get("LUMBERGH_SESSION") or None,
     }
     resp = _request("POST", f"/api/sessions/{session}/answer", json=body, timeout=30)
@@ -91,7 +97,9 @@ def run_answer(positional: list, flags: dict) -> int:
         detail = d.get("detail", {})
         msg = detail.get("error") if isinstance(detail, dict) else str(detail)
         return _err(msg or f"server said {resp.status_code}", _ANSWER_HELP, 1)
-    pairs = [(k, d[k]) for k in ("session", "answer", "note", "by", "from", "did") if d.get(k)]
+    pairs = [
+        (k, d[k]) for k in ("session", "answer", "note", "cap", "by", "from", "did") if d.get(k)
+    ]
     _emit(render_object(pairs))
     return 0
 

@@ -5,10 +5,13 @@ stage. The answer comes from a card (the Review panel) or from the PC (``lb answ
 kept with the loop and with its change (review_change): which, the text, who, when, where from.
 
 go     the loop carries on where it stopped: findings the session never got, or asked about,
-       are handed to it with Billy's words; else the next review runs, told his words.
+       are handed to it with Billy's words; else the next review runs, told his words. Out of
+       rounds, it allows another set. Out of money, it must say a new cost cap, once per
+       change.
 stop   parked. Nothing runs until a later go or pivot.
 pivot  the goal is now the note: it is typed into the session, and the change's goal is
-       updated. The session says `queued` when it is done.
+       updated. Its rounds start again; its cost does not. The session says `queued` when it
+       is done.
 """
 
 from __future__ import annotations
@@ -46,6 +49,9 @@ def _loop_of(session: str) -> review_loop.Loop:
     if owned := review.owned(session):
         found.append(review_loop.get(owned[0]))
     loops = [loop for loop in found if loop]
+    loops = [
+        loop for loop in loops if loop.state == "running" or not loop.change or _on_its_change(loop)
+    ]
     for loop in loops:
         if review_loop.waits_for_billy(loop):
             return loop
@@ -55,6 +61,10 @@ def _loop_of(session: str) -> review_loop.Loop:
     if any(loop.state == "running" for loop in loops):
         raise AnswerError(409, "its review loop is still running; Stop it from its Review panel")
     raise AnswerError(409, f"no review loop of {session} waits for an answer")
+
+
+def _on_its_change(loop: review_loop.Loop) -> bool:
+    return loop.change is not None and review_change.is_of(loop.change, loop.workdir)
 
 
 def free_to_type(session: str) -> str | None:
@@ -108,34 +118,79 @@ def _settled(loop: review_loop.Loop) -> bool:
         return False
 
 
-def _go(loop: review_loop.Loop, note: str | None) -> str:
+def needs_cap(loop: review_loop.Loop) -> float | None:
+    """The least new cost cap a go must give, or None when there is room for a review."""
+    if _settled(loop):
+        return None
+    return review_loop.cap_needed(loop, review_change.of(loop.workdir).last_cost)
+
+
+def _check_cap(loop: review_loop.Loop, cap: float | None) -> None:
+    need = needs_cap(loop)
+    if cap is None and need is None:
+        return
+    spent = f"${review_loop.used(loop):.2f} used of ${loop.cost_limit:.2f}"
+    if review_change.of(loop.workdir).cap_raised:
+        why = f"{spent}, and the cap was raised once already"
+        raise AnswerError(409, f"{why}: stop it, or start a loop by hand with limits of its own")
+    least = need or loop.cost_limit
+    if cap is None:
+        raise AnswerError(409, f"{spent}: a go needs a new cap, at least ${least:.2f}")
+    if not (loop.cost_limit < cap and least <= cap <= review_loop.MAX_COST):
+        top = f"${review_loop.MAX_COST:.0f}"
+        raise AnswerError(400, f"the new cap must be above ${loop.cost_limit:.2f}, at least "
+                          f"${least:.2f} and at most {top}")  # fmt: skip
+
+
+def _go(loop: review_loop.Loop, note: str | None, cap: float | None) -> str:
     if not _settled(loop):
+        _check_cap(loop, cap)
         return "the loop carries on"
+    if cap is not None:
+        raise AnswerError(400, "the reviewer said ship: there is no review left to pay for")
     if note:
         _tell(loop.session, f"Billy's answer to the review loop on {loop.workdir}: go. {note}")
     return "accepted: the reviewer said ship and nothing has changed since"
 
 
-def answer(session: str, what: str, note: str | None, by: str, source: str) -> dict:
+def _allow(loop: review_loop.Loop, change: review_change.Change, cap: float | None) -> None:
+    """Move the limits as a go does, for the loop and, when they are its change's, there."""
+    if review_loop.rounds_used(loop) >= loop.max_rounds:
+        loop.max_rounds = review_loop.rounds_used(loop) + (loop.rounds_each or loop.max_rounds)
+        if loop.auto:
+            change.rounds_ok = loop.max_rounds
+    if cap is not None:
+        loop.cost_limit = cap
+        change.cap_raised = True
+        if loop.auto:
+            change.cap = cap
+
+
+def answer(
+    session: str, what: str, note: str | None, by: str, source: str, cap: float | None = None
+) -> dict:
     """Record Billy's answer and act on it. Nothing is recorded when it can't be acted on."""
     note = " ".join((note or "").split())[:NOTE_MAX] or None
     if what not in ANSWERS:
         raise AnswerError(400, f"answer with one of: {', '.join(ANSWERS)}")
     if what == "pivot" and not note:
         raise AnswerError(400, "a pivot needs a note: what the goal is now")
+    if cap is not None and what != "go":
+        raise AnswerError(400, "only a go raises the cost cap")
     with _guard:
         loop = _loop_of(session)
         if what == "stop" and not review_loop.waits_for_billy(loop):
             raise AnswerError(409, "it is already stopped")
         did = "parked; go or pivot carries it on"
         if what == "go":
-            did = _go(loop, note)
+            did = _go(loop, note, cap)
         elif what == "pivot":
             _tell(loop.session, _pivot_line(loop, note or ""))
             did = "sent to the session, and the goal is updated"
         record = {
             "answer": what,
             "note": note,
+            **({"cap": cap} if cap is not None else {}),
             "by": by,
             "from": source,
             "at": datetime.now(tz=UTC).isoformat(),
@@ -144,7 +199,9 @@ def answer(session: str, what: str, note: str | None, by: str, source: str) -> d
         with review_change.edit(loop.workdir) as change:
             change.answers.append(record)
             if what == "pivot":
-                change.goal = note
+                change.goal, change.rounds, change.rounds_ok = note, 0, None
+            elif what == "go" and not did.startswith("accepted"):
+                _allow(loop, change, cap)
         review_loop.record_answer(loop, record)
         if what == "go" and not did.startswith("accepted"):
             ahead = review_auto.carry_on(loop)

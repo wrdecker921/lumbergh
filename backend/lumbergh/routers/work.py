@@ -108,6 +108,8 @@ def say_stage(name: str, body: StageBody, request: Request):
 class AnswerBody(BaseModel):
     answer: str
     note: str | None = Field(default=None, max_length=review_answer.NOTE_MAX)
+    # With go: the change's new cost cap in dollars, once per change.
+    cap: float | None = None
     # The session `lb answer` ran in ($LUMBERGH_SESSION), if any: who passes the answer on.
     as_session: str | None = Field(default=None, max_length=200)
 
@@ -129,7 +131,7 @@ def answer_loop(name: str, body: AnswerBody, request: Request):
             raise HTTPException(status_code=403, detail={"error": why})
     source = "PC" if "x-lumbergh-agent-token" in request.headers else "card"
     try:
-        return review_answer.answer(name, body.answer, body.note, by or "Billy", source)
+        return review_answer.answer(name, body.answer, body.note, by or "Billy", source, body.cap)
     except review_answer.AnswerError as e:
         raise HTTPException(status_code=e.status, detail={"error": str(e)}) from e
 

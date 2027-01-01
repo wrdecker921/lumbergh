@@ -39,6 +39,9 @@ export interface ReviewLoop extends LoopAsk {
   state: string // running | done | interrupted
   reason: string | null
   cost: number
+  /** What earlier loops on the same change used; max_rounds and cost_limit count it in. */
+  prior_rounds?: number
+  prior_cost?: number
   /** What a running loop waits for now: "the review", "the session to be idle", ... */
   waiting?: string | null
   rounds: {
@@ -154,14 +157,16 @@ function useReview(target: Target) {
   return { job, loop, folder, worktrees, prMoved, refresh }
 }
 
+const roundNow = (loop: ReviewLoop) => (loop.prior_rounds ?? 0) + Math.max(1, loop.rounds.length)
+
 function loopLook(loop: ReviewLoop) {
   return {
     running: true,
     ready: true,
     label:
       loop.waiting === 'the session to be idle'
-        ? `Loop: round ${Math.max(1, loop.rounds.length)} of ${loop.max_rounds}, waiting for idle…`
-        : `Loop: round ${Math.max(1, loop.rounds.length)} of ${loop.max_rounds}…`,
+        ? `Loop: round ${roundNow(loop)} of ${loop.max_rounds}, waiting for idle…`
+        : `Loop: round ${roundNow(loop)} of ${loop.max_rounds}…`,
     title: loop.waiting
       ? `A review loop is running, waiting for ${loop.waiting}: open it to see the rounds or stop it`
       : 'A review loop is running: open it to see the rounds or stop it',
@@ -1244,7 +1249,9 @@ function LoopTrail({ loop }: { loop: ReviewLoop }) {
         })}
       </ol>
       <p className="mt-1 text-text-tertiary">
-        Reviewer cost ~${loop.cost.toFixed(2)} of ${loop.cost_limit.toFixed(2)} · fixes go to{' '}
+        Reviewer cost ~${((loop.prior_cost ?? 0) + loop.cost).toFixed(2)} of $
+        {loop.cost_limit.toFixed(2)}
+        {loop.prior_cost ? ' for this change, earlier loops included' : ''} · fixes go to{' '}
         {loop.session}
       </p>
     </>
@@ -1268,8 +1275,7 @@ function LoopPanel({
     <Modal onClose={onClose}>
       <div className="p-4 space-y-2 text-sm" data-testid="review-loop-panel">
         <h2 className="font-semibold text-text-primary">
-          Review loop on {targetLabel(target)}: round {Math.max(1, loop.rounds.length)} of{' '}
-          {loop.max_rounds}
+          Review loop on {targetLabel(target)}: round {roundNow(loop)} of {loop.max_rounds}
         </h2>
         {loop.waiting && (
           <p className="text-xs text-text-primary" data-testid="review-loop-waiting">

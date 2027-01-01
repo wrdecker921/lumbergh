@@ -253,18 +253,35 @@ def _loop_facts(name: str) -> dict | None:
     return {
         "state": loop.state,
         "reason": loop.reason,
-        "rounds": len(loop.rounds),
+        "rounds": review_loop.rounds_used(loop),
         # The tip the last round reviewed: a ship verdict is for that tip only.
         "head": (loop.rounds[-1].get("head") if loop.rounds else None),
         "waiting": loop.waiting,
         "started_at": _epoch(loop.started_at),
         "finished_at": _epoch(loop.finished_at),
         "ask": review_loop.ask(loop),
-        "answer": (loop.answer or {}).get("answer"),
+        "answer": (loop.answer or {}).get("answer") or _elsewhere(loop),
         "open": review_loop.open_brief(loop) if loop.state != "running" else [],
         "review": loop.rounds[-1].get("path") if loop.rounds else None,
         "diff": review_loop.diff_link(loop),
     }
+
+
+_changes_seen: dict[str, tuple[float, bool]] = {}
+
+
+def _elsewhere(loop) -> str | None:
+    """A loop that asks, on a branch its folder has left: it is not this card's to ask."""
+    from lumbergh import review_change
+
+    if loop.state == "running" or not loop.change or not Path(loop.workdir).is_dir():
+        return None
+    now = time.monotonic()
+    key = f"{loop.workdir}\0{loop.change}"
+    hit = _changes_seen.get(key)
+    if not hit or now - hit[0] >= GIT_REFRESH_SECONDS:
+        hit = _changes_seen[key] = (now, review_change.is_of(loop.change, loop.workdir))
+    return None if hit[1] else "another branch"
 
 
 def session_facts(name: str, meta: dict, live: dict, stored_by_workdir: dict) -> dict:
