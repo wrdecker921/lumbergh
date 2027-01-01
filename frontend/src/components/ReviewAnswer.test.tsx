@@ -76,6 +76,25 @@ describe('A review loop that waits for you', () => {
     expect(sent[0].body).toEqual({ answer: 'go', note: null, cap: 4 })
   })
 
+  it('suggests no cap above the most there is, $20', async () => {
+    const sent = stub({ ...LOOP, needs_cap: 19.31 })
+    render(<ReviewChangesButton sessionName="api" />)
+    fireEvent.click(await screen.findByText('Review needs you'))
+    expect((screen.getByLabelText('New cost cap') as HTMLInputElement).value).toBe('20')
+    fireEvent.click(screen.getByText('Go'))
+    await waitFor(() => expect(sent).toHaveLength(1))
+    expect(sent[0].body).toEqual({ answer: 'go', note: null, cap: 20 })
+  })
+
+  it('offers no go when another review needs more than $20', async () => {
+    stub({ ...LOOP, needs_cap: 20.4 })
+    render(<ReviewChangesButton sessionName="api" />)
+    fireEvent.click(await screen.findByText('Review needs you'))
+    expect(screen.queryByLabelText('New cost cap')).toBeNull()
+    expect((screen.getByText('Go') as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByTestId('loop-answer').textContent).toContain('more than the $20')
+  })
+
   it('offers no raise of the cap, and no go, once it was raised', async () => {
     stub({ ...LOOP, needs_cap: 2.31, cap_used: true, uncounted: 1 })
     render(<ReviewChangesButton sessionName="api" />)

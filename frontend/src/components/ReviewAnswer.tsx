@@ -17,6 +17,9 @@ export interface LoopAsk {
   diff?: string | null
 }
 
+/** The most a cost cap can be: MAX_COST in backend/lumbergh/review_loop.py. */
+const MAX_CAP = 20
+
 type Answer = 'go' | 'stop' | 'pivot'
 
 async function send(
@@ -40,16 +43,27 @@ async function send(
   return data.detail?.error ?? `${res.status}`
 }
 
+const suggestedCap = (least: number | null | undefined) =>
+  least ? String(Math.min(Math.ceil(least), MAX_CAP)) : ''
+
+/** Why no go can pay for another review: the server would refuse any cap. */
+function noMoneyWhy(loop: LoopAsk): string | null {
+  if (loop.needs_cap == null) return null
+  if (loop.cap_used) return 'The cost cap is used up and was raised once already'
+  if (loop.needs_cap <= MAX_CAP) return null
+  return `Another review needs a cost cap of more than the $${MAX_CAP} there can be`
+}
+
 /** A loop that stopped and waits for you: what is open, the diff, and go, stop or pivot.
  * This (or `lb answer`) is the only thing that moves it on; typing in the session is not. */
 export function LoopAnswer({ loop, onAnswered }: { loop: LoopAsk; onAnswered: () => void }) {
   const [note, setNote] = useState('')
-  const [cap, setCap] = useState(loop.needs_cap ? String(Math.ceil(loop.needs_cap)) : '')
+  const [cap, setCap] = useState(suggestedCap(loop.needs_cap))
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   if (!loop.asks && !loop.parked) return null
   const open = loop.open ?? []
-  const noMoney = loop.needs_cap != null && !!loop.cap_used
+  const noMoney = noMoneyWhy(loop)
   const answer = async (what: Answer) => {
     setBusy(true)
     setProblem(null)
@@ -102,8 +116,7 @@ export function LoopAnswer({ loop, onAnswered }: { loop: LoopAsk; onAnswered: ()
       />
       {noMoney && (
         <p className="text-xs text-text-secondary">
-          The cost cap is used up and was raised once already, so Go is off. Start a loop by hand to
-          review with limits of its own.
+          {noMoney}, so Go is off. Start a loop by hand to review with limits of its own.
         </p>
       )}
       {loop.needs_cap != null && !noMoney && (
@@ -112,7 +125,7 @@ export function LoopAnswer({ loop, onAnswered }: { loop: LoopAsk; onAnswered: ()
           <input
             type="number"
             min={loop.needs_cap}
-            max={20}
+            max={MAX_CAP}
             step={0.5}
             value={cap}
             onChange={(e) => setCap(e.target.value)}
@@ -147,7 +160,7 @@ export function LoopAnswer({ loop, onAnswered }: { loop: LoopAsk; onAnswered: ()
           'Go',
           'The loop carries on where it stopped',
           'bg-action text-white hover:opacity-90',
-          noMoney
+          !!noMoney
         )}
       </div>
     </div>
