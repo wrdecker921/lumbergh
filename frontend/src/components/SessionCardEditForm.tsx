@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'react'
 import { getApiBase } from '../config'
 import AgentProviderSelect from './create-session/AgentProviderSelect'
+import ReviewSettings from './ReviewSettings'
+import { useReviewSettings } from '../hooks/useReviewSettings'
 
 interface SessionUpdate {
   displayName?: string
@@ -45,6 +47,9 @@ export default function SessionCardEditForm({
     currentTabVisibility || { git: true, files: true, todos: true, prompts: true, shared: true }
   )
 
+  const review = useReviewSettings({ session: sessionName })
+  const [error, setError] = useState<string | null>(null)
+
   useEffect(() => {
     fetch(`${getApiBase()}/settings`)
       .then((res) => res.json())
@@ -59,9 +64,13 @@ export default function SessionCardEditForm({
       .catch(() => {})
   }, [currentTabVisibility])
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     e.stopPropagation()
+
+    const problem = await review.save({ session: sessionName })
+    setError(problem)
+    if (problem) return // the form stays open, with everything typed in it
 
     const updates: SessionUpdate = {}
     const trimmedName = editName.trim()
@@ -196,6 +205,8 @@ export default function SessionCardEditForm({
             </div>
           )}
         </div>
+        <ReviewSettings review={review} />
+        {error && <div className="text-danger text-sm">{error}</div>}
         <div className="flex justify-end gap-2">
           <button
             type="button"

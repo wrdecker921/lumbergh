@@ -258,3 +258,10 @@ def test_a_deleted_branchs_totals_are_forgotten_at_server_start(desk):
     git(desk.repo, "branch", "-D", "x")
     review_change.sweep()
     assert review_change.load(key).cost == 0.0
+
+
+def test_a_queued_loop_takes_the_repos_model(desk):
+    desk.settings["model"] = "opus"
+    desk.script(("ship", 0.1))
+    desk.queued()
+    assert review_loop.get("a").model == "opus"

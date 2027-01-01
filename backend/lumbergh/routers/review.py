@@ -4,13 +4,14 @@ lumbergh.review). Every endpoint is a sync def: they run git and tmux."""
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, ValidationError
 
 from lumbergh import (
     agent_restart,
+    caller,
     hook_state,
     review,
     review_answer,
@@ -262,21 +263,52 @@ def review_busy():
 
 
 @router.get("/review/repos")
-def review_repo_settings(session: str | None = None):
+def review_repo_settings(session: str | None = None, path: str | None = None):
     """The per-repo review settings (lumbergh.review_repos): every repo in the file, what
-    is wrong with it, and with ``session`` the ones that session's repo gets. Read only:
-    they are changed in the file, never from here."""
-    repos, problems, _usable = review_repos.load()
+    is wrong with it, what the dialogs offer, and with ``session`` or ``path`` (a git folder)
+    the ones that repo gets."""
+    repos, problems, usable = review_repos.load()
     out = {
         "file": str(review_repos.config_file()),
         "problems": problems,
         "defaults": review_repos.DEFAULTS,
         "repos": repos,
+        "usable": usable,
+        "brands": review_repos.brands(),
+        "max_rounds": review_loop.MAX_ROUNDS,
     }
-    if session:
-        repo = review_repos.repo_of(str(get_session_workdir(session)))
+    if session or path:
+        repo = _settings_repo(session, path)
         out |= {"repo": repo, "settings": repos.get(repo, review_repos.DEFAULTS)}
     return out
+
+
+def _settings_repo(session: str | None, path: str | None) -> str:
+    return review_repos.repo_of(_folder(path or str(get_session_workdir(session or ""))))
+
+
+class RepoSettingsBody(BaseModel):
+    session: str | None = None
+    path: str | None = None
+    settings: dict[str, Any]
+
+
+@router.put("/review/repos")
+def save_repo_settings(body: RepoSettingsBody, request: Request):
+    """Billy, from Lumbergh's page: they decide what gets reviewed and what it may cost."""
+    from_page = "origin" in request.headers and "x-lumbergh-agent-token" not in request.headers
+    if not (from_page and caller.own_page(request.headers) and caller.is_nearby(request)):
+        why = (
+            "review settings are only changed on Lumbergh's page, on this machine or over Tailscale"
+        )
+        raise HTTPException(status_code=403, detail=why)
+    if not (body.session or body.path):
+        raise HTTPException(status_code=400, detail="say which repo: a session or a path")
+    repo = _settings_repo(body.session, body.path)
+    try:
+        return {"repo": repo, "settings": review_repos.save(repo, body.settings)}
+    except review_repos.SettingsError as e:
+        raise HTTPException(status_code=e.status, detail=str(e)) from e
 
 
 @router.get("/review/folder")
@@ -419,13 +451,16 @@ def _start_loop(key: str, workdir: str, session: str, body: LoopBody, folder: st
         raise HTTPException(status_code=409, detail="another review is running; one at a time")
     if session not in idle_monitor.live_targets():
         raise HTTPException(status_code=404, detail=f"no live session named {session}")
+    reviewer = body.reviewer or review.DEFAULT_REVIEWER
+    wants, _usable = review_repos.of(review_repos.repo_of(workdir))
     loop = review_loop.Loop(
         key=key,
         workdir=workdir,
         session=session,
         max_rounds=body.max_rounds,
         cost_limit=body.cost_limit,
-        reviewer=body.reviewer or review.DEFAULT_REVIEWER,
+        reviewer=reviewer,
+        model=wants["model"] if wants["reviewer"] == reviewer else None,
         folder=folder,
         rounds_each=body.max_rounds,
     )

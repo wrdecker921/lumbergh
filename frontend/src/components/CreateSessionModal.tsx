@@ -8,6 +8,8 @@ import ExistingRepoForm from './create-session/ExistingRepoForm'
 import NewRepoForm from './create-session/NewRepoForm'
 import WorktreeForm from './create-session/WorktreeForm'
 import AgentProviderSelect from './create-session/AgentProviderSelect'
+import ReviewSettings from './ReviewSettings'
+import { useReviewSettings } from '../hooks/useReviewSettings'
 
 interface Props {
   onClose: () => void
@@ -183,6 +185,15 @@ function locationPayload(
   }
 }
 
+/** The repo folder the chosen mode works on: whose review settings the dialog shows. */
+function repoPath(
+  mode: SessionMode,
+  f: { workdir: string; newRepoPath: string; parentRepo: string }
+): string {
+  if (mode === 'existing') return f.workdir.trim()
+  return mode === 'new' ? f.newRepoPath : f.parentRepo.trim()
+}
+
 /** Says what a fork inherits, so "New Session" and "Fork Session" are not the
  * same dialog with a different heading. */
 function ForkNotice({ forkFrom }: { forkFrom?: string }) {
@@ -213,6 +224,8 @@ export default function CreateSessionModal({
   const [description, setDescription] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [isCreating, setIsCreating] = useState(false)
+  /** The session was made, but the dialog stays for what went wrong after it. */
+  const [made, setMade] = useState(false)
   const [manualEntry, setManualEntry] = useState(false)
   const formRef = useRef<HTMLFormElement>(null)
 
@@ -282,6 +295,10 @@ export default function CreateSessionModal({
 
   const slug = deriveSlug(name, mode, workdir, projectSlug, parentRepo)
 
+  const repo = repoPath(mode, { workdir, newRepoPath, parentRepo })
+  // A new repo is not there to ask about yet: its section starts from the defaults.
+  const review = useReviewSettings(mode === 'new' ? {} : { path: repo })
+
   // Debounced directory validation for manual entry
   useEffect(() => {
     if (!manualEntry || !workdir.trim() || mode !== 'existing') {
@@ -317,6 +334,11 @@ export default function CreateSessionModal({
       newBranchName,
     })
 
+  const handleClose = () => {
+    if (made) onCreated()
+    onClose()
+  }
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!isValid()) return
@@ -344,9 +366,18 @@ export default function CreateSessionModal({
       )
 
       const data = await postSession(body)
+      // After it, since a new repo exists only now. If this fails the dialog stays and says
+      // so; Create again finds the session there and tries only this.
+      const problem = await review.save({ path: repo })
+      if (problem) {
+        // Callers may take the dialog away on onCreated: not before he has read this.
+        setMade(made || !data.existing)
+        setError(`The session is there. ${problem}`)
+        return
+      }
       // An already-existing session is not an error: just go to it, without
       // telling the caller a session was created.
-      if (!data.existing) onCreated()
+      if (made || !data.existing) onCreated()
       onClose()
       navigate(`/session/${data.name}`)
     } catch (err) {
@@ -360,16 +391,16 @@ export default function CreateSessionModal({
     <div
       role="dialog"
       aria-modal="true"
-      className="fixed inset-0 bg-bg-overlay backdrop-blur-[8px] flex items-center justify-center z-50 p-4"
+      className="fixed inset-0 bg-bg-overlay backdrop-blur-[8px] flex overflow-y-auto z-50 p-4"
     >
       <div
-        className="bg-bg-surface rounded-[var(--radius-2xl)] shadow-[var(--shadow-high)] w-full max-w-md border border-border-default"
+        className="bg-bg-surface rounded-[var(--radius-2xl)] shadow-[var(--shadow-high)] w-full max-w-md m-auto border border-border-default"
         data-testid="create-session-modal"
       >
         <div className="flex items-center justify-between p-4 border-b border-border-default">
           <h2 className="text-lg font-semibold text-text-primary">{modalTitle(forkFrom)}</h2>
           <button
-            onClick={onClose}
+            onClick={handleClose}
             className="w-7 h-7 rounded-full bg-control-bg hover:bg-control-bg-hover flex items-center justify-center text-text-tertiary hover:text-text-primary transition-colors cursor-pointer"
           >
             <X size={20} />
@@ -524,12 +555,14 @@ export default function CreateSessionModal({
             )}
           </div>
 
+          <ReviewSettings review={review} />
+
           {error && <div className="text-danger text-sm">{error}</div>}
 
           <div className="flex justify-end gap-3 pt-2">
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleClose}
               className="px-4 py-2 text-text-tertiary hover:text-text-primary transition-colors"
             >
               Cancel

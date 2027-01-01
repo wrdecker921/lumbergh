@@ -189,6 +189,7 @@ def test_a_loop_asks_for_memory_and_no_other_review_does(desk, monkeypatch):  # 
     # The final reviewer, even where the change has a conversation.
     one(desk)
     seen = []
+    monkeypatch.setattr(ship_review, "_model", lambda: "opus")
     monkeypatch.setattr(
         ship_review.subprocess,
         "run",
@@ -200,3 +201,16 @@ def test_a_loop_asks_for_memory_and_no_other_review_does(desk, monkeypatch):  # 
     ship_review._run_reviewer("p", desk.wt)
     assert "--no-session-persistence" in seen[0]
     assert not {"--resume", "--session-id", "--continue"} & set(seen[0])
+
+
+def test_the_repos_model_is_used_and_another_one_starts_a_conversation(desk, claude):  # noqa: F811
+    def round_on(model):
+        memory = review_memory.Remembered(str(desk.wt), "claude", model)
+        job = review.Job("running", "claude", "now", model=model)
+        review._ask_reviewer(job, str(desk.wt), "R", memory)
+        cmd = claude.cmds[-1]
+        return cmd[cmd.index("--model") + 1], "--resume" in cmd
+
+    assert [round_on(m) for m in (None, "opus", "opus", "haiku")] == [
+        ("sonnet", False), ("opus", False), ("opus", True), ("haiku", False),
+    ]  # fmt: skip

@@ -10,7 +10,7 @@ from lumbergh import review, review_auto, review_loop, review_pr, review_repos
 from lumbergh.idle_monitor import idle_monitor
 from lumbergh.routers import sessions
 
-ON = {"loop": True, "reviewer": "claude", "rounds": 2, "checks": False, "finish": "direct"}
+ON = {**review_repos.DEFAULTS, "loop": True, "rounds": 2, "checks": False}
 
 
 class Desk:

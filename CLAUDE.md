@@ -247,7 +247,8 @@ when it exists, so the settings stay out of the repo and out of every other shel
 ## Work stages and automatic reviews (for sessions)
 
 - When your work is done, run `lb stage <session> queued`. Where the repo has `loop` on
-  (`~/.config/lumbergh/review/repos.json`, see `review_repos.py`), that starts a review loop:
+  (Review in a session's create and edit dialogs, kept in `~/.config/lumbergh/review/repos.json`,
+  see `review_repos.py`), that starts a review loop:
   a fresh review of the whole change, you fix what you confirm, and again until it says ship
   or a limit is reached. With nothing changed, or nothing since a clean ship, it starts none
   and says so. Elsewhere it only says the stage. Nothing pushes or ships.

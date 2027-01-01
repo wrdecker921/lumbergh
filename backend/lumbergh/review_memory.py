@@ -112,22 +112,24 @@ def _keep(workdir: str, talk: review.Talk) -> None:
 class Remembered:
     """Runs a loop's review in its change's conversation."""
 
-    def __init__(self, workdir: str, reviewer: str):
+    def __init__(self, workdir: str, reviewer: str, model: str | None = None):
         self._workdir = workdir
         self._reviewer = reviewer
+        # Another model starts a conversation of its own.
+        self._who = f"{reviewer} on {model}" if model else reviewer
 
     def run(self, once: Callable[[review.Talk | None], Result]) -> Result:
         passes = review.reviewers()[self._reviewer]["passes"]
         if len(passes) != 1 or passes[0].get("kind") != "claude_cli":
             return once(None)  # several passes have no one conversation
-        talk = _begin(self._workdir, self._reviewer)
+        talk = _begin(self._workdir, self._who)
         try:
             return self._run(once, talk)
         except review.NoTalkError:
             if not talk.resume:
                 raise
             logger.info("the reviewer's conversation on %s is gone; starting fresh", self._workdir)
-            return self._run(once, _begin(self._workdir, self._reviewer))
+            return self._run(once, _begin(self._workdir, self._who))
 
     def _run(self, once: Callable[[review.Talk | None], Result], talk: review.Talk) -> Result:
         review.live_talks[talk.id] = review.review_root(self._workdir)

@@ -99,9 +99,10 @@ _AGENT_TOKEN_PREFIXES = ("/api/agent", "/api/bill", "/api/worktrees", "/api/work
 # being paid for.
 #
 # `/api/comms` (who sent to whom, and when) is what `lb work backfill` reads; `/api/work`
-# already shows the same sends. `/api/review/repos` is the read-only per-repo review
-# settings; it has no writing verb.
+# already shows the same sends. `/api/review/repos` is the per-repo review settings: the
+# token reads them, and only Billy, on the page, writes them (_AGENT_TOKEN_READS).
 _AGENT_TOKEN_PATHS = ("/api/sessions", "/api/comms", "/api/review/repos")
+_AGENT_TOKEN_READS = ("/api/review/repos",)
 
 
 # `lb stage` says one session's stage and `lb answer` passes on Billy's answer to its review
@@ -126,6 +127,8 @@ def _agent_token_covers(path: str) -> bool:
 def _agent_token_authorized(scope, path: str) -> bool:
     """True if this request is on the agent surface and carries a valid agent token."""
     if not _agent_token_covers(path):
+        return False
+    if path in _AGENT_TOKEN_READS and scope.get("method", "GET") not in ("GET", "HEAD"):
         return False
     for key, val in scope.get("headers", []):
         if key == b"x-lumbergh-agent-token" and agent_token.verify(val.decode()):

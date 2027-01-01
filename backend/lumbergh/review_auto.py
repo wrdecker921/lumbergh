@@ -439,6 +439,7 @@ def _prepare(loop: review_loop.Loop) -> dict | None:
     loop.cost_limit = change.cap
     loop.prior_rounds, loop.prior_cost = change.rounds, change.cost
     loop.reviewer, loop.run_checks = settings["reviewer"], settings["checks"]
+    loop.model = settings["model"]
     return settings
 
 
@@ -453,6 +454,7 @@ def ports_for(loop: review_loop.Loop) -> review_loop.LivePorts:
         owner=loop.session if loop.folder else None,  # the fixing session's row shows the loop
         goal=review_change.goal(loop.workdir, review_pr.goal(review_pr.find(loop.workdir))),
         run_checks=loop.run_checks,
+        model=loop.model,
     )
 
 

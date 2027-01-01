@@ -73,6 +73,8 @@ DEFAULT_REVIEWERS: dict[str, dict] = {
     },
 }
 DEFAULT_REVIEWER = "claude"
+# What Billy can pick per repo (review_repos); a reviewer's passes name their own otherwise.
+CLAUDE_MODELS = ("haiku", "sonnet", "opus")
 _TEMPLATES = Path(__file__).parent / "review_templates"
 
 
@@ -166,6 +168,7 @@ class Job:
     state: str  # running | ready | error | sent | answered | dismissed
     reviewer: str
     started_at: str
+    model: str | None = None  # the repo's choice for its loops; None: the reviewer's own
     finished_at: str | None = None
     path: str | None = None
     review: str | None = None
@@ -918,7 +921,11 @@ read a file again before you cite it."""
 
 
 def run_reviewer(
-    reviewer: str, workdir: str, request: str, talk: Talk | None = None
+    reviewer: str,
+    workdir: str,
+    request: str,
+    talk: Talk | None = None,
+    model: str | None = None,
 ) -> tuple[str, float | None, list[str]]:
     """Run the reviewer's passes; returns (review, total cost if known, each pass's raw output).
 
@@ -926,7 +933,7 @@ def run_reviewer(
     "previous"`` also gets the previous pass's answer (a finder feeding a verifier), and
     when the last pass is chained its answer is the review; otherwise the answers are
     joined under headings until a filter step exists to merge them. ``talk``: the
-    conversation to run in, for a reviewer of one pass.
+    conversation to run in, for a reviewer of one pass. ``model`` replaces the passes' own.
     """
     spec = reviewers()[reviewer]
     if spec.get("filter"):
@@ -934,6 +941,8 @@ def run_reviewer(
     raws: list[str] = []
     total: float | None = None
     for step in spec["passes"]:
+        if model:
+            step = {**step, "model": model}
         prompt = template(step["prompt"]).strip() + "\n\n" + request
         if step.get("input") == "previous" and raws:
             prompt += "\n\n## Previous pass's answer\n\n" + raws[-1]
@@ -1093,7 +1102,8 @@ def _save(workdir: str, name: str, job: Job, bundle: Bundle) -> Path:
     header = (
         f"# Review of {label}{' (folder ' + str(job.folder) + ')' if job.folder else ''}\n\n"
         + (f"- Pull request #{job.pr} at {(job.head or '')[:8]}\n" if job.pr else "")
-        + f"- Reviewer: {reviewers()[job.reviewer]['label']}\n"
+        + f"- Reviewer: {reviewers()[job.reviewer]['label']}"
+        + f"{f', run on {job.model}' if job.model else ''}\n"
         f"- Range: {bundle.base[:12]}..{bundle.head[:12]} (plus uncommitted work)\n"
         f"- Files: {len(bundle.files)}"
         f"{f'; NOT REVIEWED IN FULL (too big): {len(bundle.cut)} - ' + ', '.join(bundle.cut) if bundle.cut else ''}"
@@ -1225,6 +1235,7 @@ def start(
     earlier: bool = True,
     history: str | None = None,
     memory: Remembered | None = None,
+    model: str | None = None,
 ) -> Job:
     """Begin a review in a background thread; raises ReviewError if it can't start.
     ``queued``: started by the PR queue (review_queue), which caps its own reviews, so it
@@ -1260,6 +1271,7 @@ def start(
     job = Job(
         state="running",
         reviewer=reviewer,
+        model=model,
         started_at=datetime.now(tz=UTC).isoformat(),
         head=bundle.head,
         base=bundle.base,
@@ -1308,13 +1320,16 @@ def _count_first_pass(name: str, job: Job) -> None:
 
 
 def _ask_reviewer(
-    reviewer: str, workdir: str, prompt: str, memory: Remembered | None
+    job: Job, workdir: str, prompt: str, memory: Remembered | None
 ) -> tuple[str, float | None, list[str]]:
-    if memory is None:
-        return run_reviewer(reviewer, workdir, prompt)
-    return memory.run(
-        lambda talk: run_reviewer(reviewer, workdir, prompt, *([talk] if talk else []))
-    )
+    def once(talk: Talk | None) -> tuple[str, float | None, list[str]]:
+        if job.model:
+            return run_reviewer(job.reviewer, workdir, prompt, talk, job.model)
+        if talk:
+            return run_reviewer(job.reviewer, workdir, prompt, talk)
+        return run_reviewer(job.reviewer, workdir, prompt)
+
+    return memory.run(once) if memory else once(None)
 
 
 def _run(
@@ -1348,7 +1363,7 @@ def _run(
         if job.ci:
             section += "\n\n" + job.ci
         prompt = bundle.prompt.replace(CHECKS_SLOT, section)
-        job.review, job.cost_usd, job.raw = _ask_reviewer(job.reviewer, workdir, prompt, memory)
+        job.review, job.cost_usd, job.raw = _ask_reviewer(job, workdir, prompt, memory)
         job.duration_s = time.monotonic() - t0
         # Save the review before anything else touches it, so a later failure can't lose it.
         job.path = str(_save(workdir, name, job, bundle))

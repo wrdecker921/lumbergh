@@ -8,7 +8,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from lumbergh import review_repos
+from lumbergh import review_repos, ship_review
 from lumbergh.routers import review as review_router
 
 
@@ -29,7 +29,8 @@ def test_a_missing_file_means_the_defaults_and_the_log_says_so_once(caplog):
         "review settings: no repos.json; using the defaults"
     ]
     assert review_repos.DEFAULTS == {
-        "loop": False, "reviewer": "claude", "rounds": 3, "checks": True, "finish": "direct",
+        "loop": False, "reviewer": "claude", "model": None, "final_reviewer": "claude",
+        "final_model": "opus", "rounds": 3, "checks": True, "finish": "direct",
     }  # fmt: skip
 
 
@@ -50,6 +51,10 @@ def test_a_bad_file_means_the_defaults_and_is_not_usable(config, text, caplog):
         ("rounds", True),
         ("reviewer", "nobody"),
         ("reviewer", ["claude"]),
+        ("model", "gpt"),
+        ("model", ["opus"]),
+        ("final_reviewer", "gemini"),
+        ("final_model", None),
         ("checks", 1),
         ("finish", "ship"),
         ("finish", []),
@@ -70,6 +75,7 @@ def test_a_bad_key_costs_only_itself(config):
 
 
 def test_a_worktree_uses_its_main_checkout(config, tmp_path, monkeypatch):
+    monkeypatch.setattr(review_router.Path, "home", lambda: tmp_path)
     repo, tree = tmp_path / "app", tmp_path / "trees" / "x"
     for args in (
         ["init", "-q", str(repo)],
@@ -92,3 +98,102 @@ def test_a_worktree_uses_its_main_checkout(config, tmp_path, monkeypatch):
     assert (got["repo"], got["settings"]["loop"], got["problems"]) == (str(repo), True, [])
     assert "settings" not in client.get("/api/review/repos").json()
     assert client.post("/api/review/repos", json={}).status_code == 405
+
+
+PAGE = "http://localhost:8420"
+
+
+@pytest.fixture
+def page(tmp_path, monkeypatch):
+    """Lumbergh's page on this machine, and session ``s`` in a repo of its own."""
+    repo = tmp_path / "app"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(review_router, "get_session_workdir", lambda _n: repo)
+    app = FastAPI()
+    app.include_router(review_router.router)
+    client = TestClient(
+        app, base_url=PAGE, client=("127.0.0.1", 5), headers={"origin": PAGE}
+    )  # fmt: skip
+    client.repo, client.app_ = str(repo.resolve()), app
+    return client
+
+
+def put(client, settings, **where):
+    body = {**(where or {"session": "s"}), "settings": settings}
+    return client.put("/api/review/repos", json=body)
+
+
+def test_the_page_changes_one_repos_settings_and_nothing_else(config, page):
+    other = {"loop": True, "reviewer": "claude", "rounds": 3, "checks": True, "finish": "pr"}
+    config.write_text(json.dumps({"/other": other, "~/app": {"rounds": 2, "note": "mine"}}))
+    got = put(page, {"loop": True, "model": "opus"}).json()
+    assert got["repo"] == page.repo
+    assert got["settings"] == {**review_repos.DEFAULTS, "loop": True, "model": "opus", "rounds": 2}
+    assert json.loads(config.read_text()) == {
+        "/other": other,
+        "~/app": {"rounds": 2, "note": "mine", "loop": True, "model": "opus"},
+    }
+    assert page.get("/api/review/repos", params={"path": page.repo}).json()["settings"]["loop"]
+    assert [p.name for p in config.parent.iterdir()] == ["repos.json"]
+
+
+def test_a_first_setting_makes_the_file(config, page):
+    assert put(page, {"finish": "pr"}, path=page.repo).status_code == 200
+    assert json.loads(config.read_text()) == {page.repo: {"finish": "pr"}}
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [{"rounds": 9}, {"reviewer": "gemini"}, {"final_reviewer": "gemini"}, {"loop": 1}, {"x": 1}],
+)
+def test_a_bad_setting_saves_nothing(config, page, bad):
+    assert put(page, {"checks": False, **bad}).status_code == 400
+    assert not config.exists()
+
+
+@pytest.mark.parametrize("text", ["{not json", "[]", "APP"])
+def test_a_file_that_cant_be_used_is_left_alone(config, page, text):
+    text = json.dumps({page.repo: "yes"}) if text == "APP" else text
+    config.write_text(text)
+    assert put(page, {"loop": True}).status_code == 409
+    assert config.read_text() == text
+
+
+def test_only_the_page_nearby_writes(config, page):
+    def status(address="127.0.0.1", **headers):
+        client = TestClient(page.app_, base_url=PAGE, client=(address, 5), headers=headers)
+        return put(client, {"loop": True}).status_code
+
+    assert status() == 403  # a script: curl, lb
+    assert status(origin="https://elsewhere.example") == 403
+    assert status(address="192.168.1.9", origin=PAGE) == 403
+    assert status(origin=PAGE, **{"x-lumbergh-agent-token": "t"}) == 403
+    assert status(origin=PAGE, **{"x-lumbergh-outside": "page"}) == 403
+    assert not config.exists()
+    assert status(origin=PAGE) == 200
+
+
+def test_outside_git_there_is_nothing_to_set(page, tmp_path):
+    (tmp_path / "plain").mkdir()
+    where = str(tmp_path / "plain")
+    assert page.get("/api/review/repos", params={"path": where}).status_code == 400
+    assert put(page, {"loop": True}, path=where).status_code == 400
+
+
+@pytest.mark.usefixtures("config")
+def test_gemini_is_shown_but_cant_be_picked():
+    for offered in review_repos.brands().values():
+        assert [b["name"] for b in offered] == ["claude", "gemini"]
+        assert offered[1]["blocked"] == "needs a sealed space first"
+
+
+def test_the_final_reviewer_runs_on_the_model_set_for_lumberghs_repo(config, monkeypatch):
+    seen = []
+    done = subprocess.CompletedProcess([], 0, '{"result": "SHIP"}', "")
+    monkeypatch.setattr(review_repos, "repo_of", lambda _w: "/lumbergh")
+    monkeypatch.setattr(ship_review.subprocess, "run", lambda cmd, **_k: seen.append(cmd) or done)
+    ship_review._run_reviewer("p", config.parent)
+    config.write_text(json.dumps({"/lumbergh": {"final_model": "sonnet"}}))
+    ship_review._run_reviewer("p", config.parent)
+    assert [cmd[cmd.index("--model") + 1] for cmd in seen] == ["opus", "sonnet"]

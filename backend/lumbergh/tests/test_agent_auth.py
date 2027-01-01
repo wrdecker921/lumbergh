@@ -103,3 +103,10 @@ def test_a_lookalike_prefix_is_not_covered(tmp_path, monkeypatch):
     """`/api/billing` must not ride in on the `/api/bill` grant."""
     mw, headers = _with_token(tmp_path, monkeypatch)
     assert asyncio.run(_passes(mw, _scope("/api/billing/charge", headers)))["app"] is False
+
+
+def test_the_token_reads_the_review_settings_and_never_writes_them(tmp_path, monkeypatch):
+    mw, headers = _with_token(tmp_path, monkeypatch)
+    for method, opens in (("GET", True), ("PUT", False)):
+        scope = {**_scope("/api/review/repos", headers), "method": method}
+        assert asyncio.run(_passes(mw, scope))["app"] is opens

@@ -116,8 +116,16 @@ def verdict_of(text: str) -> str:
     return "SHIP" if lines and lines[-1].upper() == "SHIP" else "HOLD"
 
 
+def _model() -> str:
+    """The final reviewer's model, as Billy set it for this repo (Review in a session's
+    dialog). Settings that can't be read mean the default."""
+    from lumbergh import review_repos
+
+    return review_repos.of(review_repos.repo_of(str(REPO)))[0]["final_model"]
+
+
 def _run_reviewer(prompt: str, workdir: Path) -> tuple[str, float | None]:
-    cmd = reviewer.claude_command("opus")
+    cmd = reviewer.claude_command(_model())
     cmd[cmd.index("--max-budget-usd") + 1] = str(MAX_BUDGET_USD)
     r = subprocess.run(
         cmd,

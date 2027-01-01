@@ -98,6 +98,7 @@ class Loop:
     # How it was started, to carry it on the same way after a go.
     auto: bool = False  # by `lb stage queued` (review_auto), not by hand
     reviewer: str = review.DEFAULT_REVIEWER
+    model: str | None = None  # None: the reviewer's own
     run_checks: bool = True
     folder: str | None = None
     scope: dict | None = None
@@ -794,8 +795,10 @@ class LivePorts:
         owner: str | None = None,
         goal: str | None = None,
         run_checks: bool = True,
+        model: str | None = None,
     ):
         self._run_checks = run_checks
+        self._model = model
         self._goal = goal
         self._hand_back = hand_back
         self._folder = folder
@@ -818,7 +821,8 @@ class LivePorts:
                     owner=self._owner,
                     earlier=False,
                     history=note,
-                    memory=review_memory.Remembered(workdir, self._reviewer),
+                    memory=review_memory.Remembered(workdir, self._reviewer, self._model),
+                    model=self._model,
                 )
             except review.ReviewError as e:
                 if "one at a time" not in str(e) or time.monotonic() > end:
