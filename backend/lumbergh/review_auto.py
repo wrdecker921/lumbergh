@@ -37,6 +37,7 @@ from lumbergh import (
     review,
     review_change,
     review_loop,
+    review_memory,
     review_pr,
     review_repos,
     said_stage,
@@ -169,6 +170,7 @@ def not_coming(session: str, at: float) -> bool:
 def resume() -> None:
     """At server start: end the loops the restart cut, then carry on with the line."""
     review_loop.mark_interrupted()
+    review_memory.sweep()
     threading.Thread(target=review_change.sweep, daemon=True, name="review-sweep").start()
     try:
         data = json.loads(_file().read_text())

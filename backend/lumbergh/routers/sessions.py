@@ -1222,6 +1222,12 @@ def restart_agent_status(name: str):
     }
 
 
+def _reviewer_talks_in(workdir: str | None) -> bool:
+    from lumbergh import review
+
+    return bool(workdir) and review.review_root(str(workdir)) in review.live_talks.values()
+
+
 @router.post("/{name}/restart-agent")
 async def restart_agent(name: str, confirm: bool = False):
     """Light restart: /exit the agent, wait for the shell, relaunch with --continue.
@@ -1245,7 +1251,14 @@ async def restart_agent(name: str, confirm: bool = False):
         raise HTTPException(
             status_code=409, detail="Only an idle session can be restarted; let it finish first"
         )
-    launch_cmd = _relaunch_command(get_stored_sessions().get(name, {}))
+    stored = get_stored_sessions().get(name, {})
+    if await asyncio.to_thread(_reviewer_talks_in, stored.get("workdir")):
+        raise HTTPException(
+            status_code=409,
+            detail="a review loop's reviewer is at work in its folder, and a restarted Claude "
+            "could pick up that conversation; restart it when the review is done",
+        )
+    launch_cmd = _relaunch_command(stored)
     try:
         await agent_restart.restart_agent(tmux_ref(name), launch_cmd)
     except agent_restart.RestartRefusedError as e:

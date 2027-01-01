@@ -104,8 +104,12 @@ class ClaudeCodeAdapter(AgentAdapter):
         project_dir = Path.home() / ".claude" / "projects" / encoded_cwd
         if not project_dir.is_dir():
             return None
+        from lumbergh.review import live_talks
+
         candidates = sorted(
-            project_dir.glob("*.jsonl"),
+            # A review loop's reviewer runs in the same folder; its conversation is not the
+            # session's.
+            (p for p in project_dir.glob("*.jsonl") if p.stem not in live_talks),
             key=lambda p: p.stat().st_mtime,
             reverse=True,
         )

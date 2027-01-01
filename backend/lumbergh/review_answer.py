@@ -26,6 +26,7 @@ from lumbergh import (
     review_auto,
     review_change,
     review_loop,
+    review_memory,
     review_repos,
 )
 from lumbergh.idle_detector import SessionState
@@ -166,17 +167,21 @@ def _allow(loop: review_loop.Loop, change: review_change.Change, cap: float | No
             change.cap = cap
 
 
-def answer(
-    session: str, what: str, note: str | None, by: str, source: str, cap: float | None = None
-) -> dict:
-    """Record Billy's answer and act on it. Nothing is recorded when it can't be acted on."""
-    note = " ".join((note or "").split())[:NOTE_MAX] or None
+def _check_form(what: str, note: str | None, cap: float | None) -> None:
     if what not in ANSWERS:
         raise AnswerError(400, f"answer with one of: {', '.join(ANSWERS)}")
     if what == "pivot" and not note:
         raise AnswerError(400, "a pivot needs a note: what the goal is now")
     if cap is not None and what != "go":
         raise AnswerError(400, "only a go raises the cost cap")
+
+
+def answer(
+    session: str, what: str, note: str | None, by: str, source: str, cap: float | None = None
+) -> dict:
+    """Record Billy's answer and act on it. Nothing is recorded when it can't be acted on."""
+    note = " ".join((note or "").split())[:NOTE_MAX] or None
+    _check_form(what, note, cap)
     with _guard:
         loop = _loop_of(session)
         if what == "stop" and not review_loop.waits_for_billy(loop):
@@ -202,6 +207,8 @@ def answer(
                 change.goal, change.rounds, change.rounds_ok = note, 0, None
             elif what == "go" and not did.startswith("accepted"):
                 _allow(loop, change, cap)
+            elif what == "stop":
+                review_memory.drop(change)
         review_loop.record_answer(loop, record)
         if what == "go" and not did.startswith("accepted"):
             ahead = review_auto.carry_on(loop)

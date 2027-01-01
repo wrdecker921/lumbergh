@@ -9,7 +9,8 @@ model, Ollama, Zed) can be added later. Only one kind exists now: ``claude_cli``
 Claude Code run headless (``claude -p``) in the session's folder. It runs outside
 tmux with hooks disabled and nothing saved to the session history, so it never
 reports as the session, never shows up as one, and never becomes what the session's
-own ``claude --continue`` resumes. It may read files in that folder and run read-only git
+own ``claude --continue`` resumes (a review loop's reviewer keeps its conversation between
+rounds, out of that history's way: lumbergh.review_memory). It may read files in that folder and run read-only git
 commands, nothing else.
 
 One review at a time across the server, one click = one review, and a timeout.
@@ -34,11 +35,14 @@ import time
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from lumbergh import review_checks, review_pr, usage
 from lumbergh.constants import CONFIG_DIR
 from lumbergh.db_utils import get_session_data_db
+
+if TYPE_CHECKING:
+    from lumbergh.review_memory import Remembered
 
 logger = logging.getLogger(__name__)
 
@@ -220,6 +224,23 @@ _checks_lock = threading.Lock()  # one project test run at a time, among the que
 
 class ReviewError(Exception):
     pass
+
+
+class NoTalkError(ReviewError):
+    """The conversation to resume is not there; nothing ran."""
+
+
+@dataclass
+class Talk:
+    """The Claude conversation a review runs in, when it is kept (lumbergh.review_memory)."""
+
+    id: str
+    resume: bool = False
+    spent: float = 0.0  # what Claude had reported for it, all its runs so far
+
+
+# The kept conversations a reviewer is in right now, with the folder each runs in.
+live_talks: dict[str, str] = {}
 
 
 def _git(workdir: str, *args: str, env: dict[str, str] | None = None) -> str:
@@ -836,12 +857,14 @@ def _user_settings() -> tuple[list[str], dict[str, str]]:
     return deny, env
 
 
-def claude_command(model: str) -> list[str]:
+def claude_command(model: str, talk: Talk | None = None) -> list[str]:
     """The reviewer's ``claude -p`` command: it reads the folder it runs in, and can neither
     read outside it nor write. No settings file or MCP server is loaded, the folder's or the
     user's: an allow rule in one would widen that. The user's deny rules are passed on (and
     their environment, see _reviewer_env). CLAUDE.md files are not loaded either; the
-    folder's is readable as a file. Nor is the user's memory for the project."""
+    folder's is readable as a file. Nor is the user's memory for the project.
+
+    With ``talk`` the conversation is kept, or an earlier one resumed; all else is the same."""
     settings = {
         "disableAllHooks": True,
         "autoMemoryEnabled": False,
@@ -853,6 +876,11 @@ def claude_command(model: str) -> list[str]:
             "deny": [f"Read(/{_claude_home()}/**)", *_user_settings()[0]],
         },
     }
+    keep = ["--no-session-persistence"]
+    budget = MAX_BUDGET_USD
+    if talk:
+        keep = ["--resume" if talk.resume else "--session-id", talk.id]
+        budget += talk.spent  # a resumed run's cost is reported with what came before it
     return [
         "claude",
         "-p",
@@ -860,11 +888,11 @@ def claude_command(model: str) -> list[str]:
         model,
         "--output-format",
         "json",
-        "--no-session-persistence",
+        *keep,
         "--permission-mode",
         "dontAsk",
         "--max-budget-usd",
-        str(MAX_BUDGET_USD),
+        str(budget),
         "--settings",
         json.dumps(settings),
         "--setting-sources",
@@ -883,13 +911,22 @@ def _reviewer_env() -> dict[str, str]:
     return {k: v for k, v in {**os.environ, **_user_settings()[1]}.items() if k not in _STRIP_ENV}
 
 
-def run_reviewer(reviewer: str, workdir: str, request: str) -> tuple[str, float | None, list[str]]:
+SEEN_BEFORE = """You have reviewed this change before, in this conversation. Below is the whole
+of it as it is now, with the full instructions again. Use what you remember to check your
+earlier findings, and judge the code as it stands: files have changed since you read them, so
+read a file again before you cite it."""
+
+
+def run_reviewer(
+    reviewer: str, workdir: str, request: str, talk: Talk | None = None
+) -> tuple[str, float | None, list[str]]:
     """Run the reviewer's passes; returns (review, total cost if known, each pass's raw output).
 
     Each pass is its prompt file followed by the request. A pass with ``"input":
     "previous"`` also gets the previous pass's answer (a finder feeding a verifier), and
     when the last pass is chained its answer is the review; otherwise the answers are
-    joined under headings until a filter step exists to merge them.
+    joined under headings until a filter step exists to merge them. ``talk``: the
+    conversation to run in, for a reviewer of one pass.
     """
     spec = reviewers()[reviewer]
     if spec.get("filter"):
@@ -900,7 +937,9 @@ def run_reviewer(reviewer: str, workdir: str, request: str) -> tuple[str, float 
         prompt = template(step["prompt"]).strip() + "\n\n" + request
         if step.get("input") == "previous" and raws:
             prompt += "\n\n## Previous pass's answer\n\n" + raws[-1]
-        text, cost = _run_pass(step, workdir, prompt)
+        if talk and talk.resume:
+            prompt = SEEN_BEFORE + "\n\n" + prompt
+        text, cost = _run_pass(step, workdir, prompt, *([talk] if talk else []))
         raws.append(text)
         if cost is not None:
             total = (total or 0.0) + cost
@@ -919,12 +958,14 @@ def review_root(workdir: str) -> str:
         return workdir
 
 
-def _run_pass(step: dict, workdir: str, prompt: str) -> tuple[str, float | None]:
+def _run_pass(
+    step: dict, workdir: str, prompt: str, talk: Talk | None = None
+) -> tuple[str, float | None]:
     if step.get("kind") != "claude_cli":
         raise ReviewError(f"reviewer kind {step.get('kind')} is not implemented")
     try:
         r = subprocess.run(
-            claude_command(step.get("model", "sonnet")),
+            claude_command(step.get("model", "sonnet"), talk),
             input=prompt,
             capture_output=True,
             text=True,
@@ -941,10 +982,21 @@ def _run_pass(step: dict, workdir: str, prompt: str) -> tuple[str, float | None]
         out = json.loads(r.stdout)
     except ValueError as e:
         detail = (r.stderr or r.stdout).strip()[:300]
+        if talk and talk.resume and "No conversation found" in detail:
+            raise NoTalkError(detail) from e
         raise ReviewError(f"claude exited {r.returncode}: {detail}") from e
     if out.get("is_error") or not out.get("result"):
         raise ReviewError(f"the reviewer failed: {str(out.get('result') or out)[:300]}")
-    return str(out["result"]).strip(), out.get("total_cost_usd")
+    return str(out["result"]).strip(), _own_cost(out.get("total_cost_usd"), talk)
+
+
+def _own_cost(total: float | None, talk: Talk | None) -> float | None:
+    """What this run cost. Claude reports a resumed conversation's total over all its runs."""
+    if talk is None or total is None:
+        return total
+    cost = total - talk.spent if total >= talk.spent else total
+    talk.spent = max(total, talk.spent)
+    return cost
 
 
 _VERDICT = re.compile(r"##\s*Verdict\s*\n+\W*(ship|fix first|rethink)", re.IGNORECASE)
@@ -1172,6 +1224,7 @@ def start(
     queued: bool = False,
     earlier: bool = True,
     history: str | None = None,
+    memory: Remembered | None = None,
 ) -> Job:
     """Begin a review in a background thread; raises ReviewError if it can't start.
     ``queued``: started by the PR queue (review_queue), which caps its own reviews, so it
@@ -1180,7 +1233,8 @@ def start(
     its first save, so a review interrupted by a restart still knows its folder.
     ``earlier``: tell the reviewer the last answered review's findings and answers when
     it covered part of this range. ``history``: that text given instead (a loop's note of
-    its rounds; a loop passes earlier=False)."""
+    its rounds; a loop passes earlier=False). ``memory``: a loop's reviewer, which keeps its
+    conversation between rounds."""
     if reviewer not in reviewers():
         raise ReviewError(f"unknown reviewer {reviewer!r}")
     job = get(name)
@@ -1226,7 +1280,10 @@ def start(
     _persist(name, job)  # a restart mid-review then shows it as interrupted, not gone
     _count("review.first.start", name, job, checks=run_checks)
     threading.Thread(
-        target=_run, args=(name, workdir, job, bundle, queued), daemon=True, name=f"review-{name}"
+        target=_run,
+        args=(name, workdir, job, bundle, queued, memory),
+        daemon=True,
+        name=f"review-{name}",
     ).start()
     return job
 
@@ -1250,7 +1307,24 @@ def _count_first_pass(name: str, job: Job) -> None:
     )
 
 
-def _run(name: str, workdir: str, job: Job, bundle: Bundle, queued: bool = False) -> None:
+def _ask_reviewer(
+    reviewer: str, workdir: str, prompt: str, memory: Remembered | None
+) -> tuple[str, float | None, list[str]]:
+    if memory is None:
+        return run_reviewer(reviewer, workdir, prompt)
+    return memory.run(
+        lambda talk: run_reviewer(reviewer, workdir, prompt, *([talk] if talk else []))
+    )
+
+
+def _run(
+    name: str,
+    workdir: str,
+    job: Job,
+    bundle: Bundle,
+    queued: bool = False,
+    memory: Remembered | None = None,
+) -> None:
     t0 = time.monotonic()
     final = "error"
     before = review_checks.snapshot(workdir)
@@ -1274,7 +1348,7 @@ def _run(name: str, workdir: str, job: Job, bundle: Bundle, queued: bool = False
         if job.ci:
             section += "\n\n" + job.ci
         prompt = bundle.prompt.replace(CHECKS_SLOT, section)
-        job.review, job.cost_usd, job.raw = run_reviewer(job.reviewer, workdir, prompt)
+        job.review, job.cost_usd, job.raw = _ask_reviewer(job.reviewer, workdir, prompt, memory)
         job.duration_s = time.monotonic() - t0
         # Save the review before anything else touches it, so a later failure can't lose it.
         job.path = str(_save(workdir, name, job, bundle))

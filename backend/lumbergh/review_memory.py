@@ -1,0 +1,143 @@
+"""The loop reviewer's memory: one conversation per change, resumed round after round.
+
+Round 1 of a loop on a change starts a Claude conversation with an id of ours; each later
+round, of that loop or the next, resumes it, with the same locked command otherwise
+(review.claude_command): checked on a resumed run, the tools and the read limits hold. The id
+is kept with the change (review_change) and dropped when the change lands or is stopped. Only
+loops use this. The reviewer that gates a ship (ship_review), a single review, and the
+reviewer's reply to a contested finding never do: they start fresh.
+
+Claude Code keeps a conversation as a file in its project folder for the worktree, next to
+the session's own, where `claude --continue` would take the newest for the session's. So it
+is there only while a review runs, and in CONFIG_DIR/reviews/memory between them.
+
+A review that fails, or a conversation that can't be found, costs the memory and nothing
+else: the next round starts fresh and is told the earlier findings, as every round is.
+"""
+
+from __future__ import annotations
+
+import logging
+import shutil
+import uuid
+from typing import TYPE_CHECKING
+
+from lumbergh import review, review_change
+from lumbergh.constants import CONFIG_DIR
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+Result = tuple[str, float | None, list[str]]
+
+
+def _kept(talk_id: str) -> Path:
+    return CONFIG_DIR / "reviews" / "memory" / f"{uuid.UUID(talk_id)}.jsonl"
+
+
+def _in_claude(talk_id: str) -> Path | None:
+    """Its file in Claude Code's own folder, while a review runs (or was cut off)."""
+    return next((review._claude_home() / "projects").glob(f"*/{uuid.UUID(talk_id)}.jsonl"), None)
+
+
+def _clear(talk_id: str) -> None:
+    """Remove what Claude Code keeps of it: files and folders with exactly its id as name."""
+    name = str(uuid.UUID(talk_id))
+    home = review._claude_home()
+    for path in [*home.glob(f"projects/*/{name}.jsonl"), *home.glob(f"projects/*/{name}"),
+                 *home.glob(f"*/{name}")]:  # fmt: skip
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            path.unlink(missing_ok=True)
+
+
+def drop(change: review_change.Change) -> None:
+    """Forget the conversation; the caller saves the change."""
+    if change.reviewer:
+        _clear(change.reviewer["id"])
+        _kept(change.reviewer["id"]).unlink(missing_ok=True)
+        change.reviewer = None
+
+
+def forget(workdir: str) -> None:
+    with review_change.edit(workdir) as change:
+        drop(change)
+
+
+def sweep() -> None:
+    """At server start, before any review: a conversation still in Claude Code's folder is
+    of a review the restart cut off."""
+    for change in review_change.every():
+        if change.reviewer and _in_claude(change.reviewer["id"]):
+            drop(change)
+            review_change.save(change)
+
+
+def _begin(workdir: str, reviewer: str) -> review.Talk:
+    """The change's conversation, back where Claude Code finds it, or a new one."""
+    root = review.review_root(workdir)
+    with review_change.edit(workdir) as change:
+        had = change.reviewer
+        if had and had["reviewer"] == reviewer and had["cwd"] == root and had.get("folder"):
+            kept = _kept(had["id"])
+            there = review._claude_home() / "projects" / had["folder"]
+            if kept.is_file():
+                there.mkdir(parents=True, exist_ok=True)
+                shutil.move(kept, there / kept.name)
+                return review.Talk(had["id"], resume=True, spent=had["spent"])
+        drop(change)
+        talk = review.Talk(str(uuid.uuid4()))
+        change.reviewer = {"id": talk.id, "reviewer": reviewer, "cwd": root, "spent": 0.0}
+        return talk
+
+
+def _keep(workdir: str, talk: review.Talk) -> None:
+    """Put the conversation away until the next round."""
+    with review_change.edit(workdir) as change:
+        live = _in_claude(talk.id)
+        if live and change.reviewer and change.reviewer["id"] == talk.id:
+            kept = _kept(talk.id)
+            kept.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            change.reviewer |= {"folder": live.parent.name, "spent": talk.spent}
+            shutil.move(live, kept)
+        elif change.reviewer and change.reviewer["id"] == talk.id:
+            drop(change)
+        _clear(talk.id)
+
+
+class Remembered:
+    """Runs a loop's review in its change's conversation."""
+
+    def __init__(self, workdir: str, reviewer: str):
+        self._workdir = workdir
+        self._reviewer = reviewer
+
+    def run(self, once: Callable[[review.Talk | None], Result]) -> Result:
+        passes = review.reviewers()[self._reviewer]["passes"]
+        if len(passes) != 1 or passes[0].get("kind") != "claude_cli":
+            return once(None)  # several passes have no one conversation
+        talk = _begin(self._workdir, self._reviewer)
+        try:
+            return self._run(once, talk)
+        except review.NoTalkError:
+            if not talk.resume:
+                raise
+            logger.info("the reviewer's conversation on %s is gone; starting fresh", self._workdir)
+            return self._run(once, _begin(self._workdir, self._reviewer))
+
+    def _run(self, once: Callable[[review.Talk | None], Result], talk: review.Talk) -> Result:
+        review.live_talks[talk.id] = review.review_root(self._workdir)
+        try:
+            result = once(talk)
+            _keep(self._workdir, talk)
+            return result
+        except BaseException:
+            _clear(talk.id)
+            forget(self._workdir)
+            raise
+        finally:
+            review.live_talks.pop(talk.id, None)

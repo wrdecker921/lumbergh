@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 from urllib.parse import quote
 
-from lumbergh import review, review_change, review_reply
+from lumbergh import review, review_change, review_memory, review_reply
 from lumbergh.last_reply import billy_list
 
 if TYPE_CHECKING:
@@ -398,6 +398,8 @@ def drive(
     cut = loop.rounds[-1].get("cut", 0) if loop.rounds else 0
     if cut:  # never let a verdict stand for files the reviewer did not see
         loop.reason += f"; {cut} file{'s' if cut != 1 else ''} not fully reviewed (too big)"
+    if loop.stop_requested and loop.change:
+        review_memory.forget(loop.workdir)
     loop.waiting = None
     # The time first: whoever sees the loop ended must find when (review_auto._covered).
     loop.finished_at = datetime.now(tz=UTC).isoformat()
@@ -816,6 +818,7 @@ class LivePorts:
                     owner=self._owner,
                     earlier=False,
                     history=note,
+                    memory=review_memory.Remembered(workdir, self._reviewer),
                 )
             except review.ReviewError as e:
                 if "one at a time" not in str(e) or time.monotonic() > end:

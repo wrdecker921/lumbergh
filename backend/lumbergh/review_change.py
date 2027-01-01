@@ -53,6 +53,8 @@ class Change:
     last_cost: float = 0.0  # the last review's: what the next is taken to cost
     cap: float = COST_CAP
     cap_raised: bool = False
+    # The loop reviewer's conversation on it (review_memory): id, reviewer, cwd, folder, spent.
+    reviewer: dict | None = None
     tip: str | None = None  # its last commit seen, once it has one of its own
     answers: list[dict] = field(default_factory=list)
 
@@ -106,7 +108,7 @@ def is_of(key: str, workdir: str) -> bool:
     return of(workdir).key == key
 
 
-def _all() -> list[Change]:
+def every() -> list[Change]:
     found = []
     for path in sorted(_dir().glob("*.json")):
         with contextlib.suppress(OSError, ValueError, TypeError):
@@ -118,7 +120,7 @@ def _all() -> list[Change]:
 def _carried_over(key: str, repo: str, branch: str, workdir: str) -> Change | None:
     """The record of the branch this one was made from in the same folder, if that work has
     not landed: a new name does not buy a new budget."""
-    for old in _all():
+    for old in every():
         if old.repo != repo or old.workdir != workdir or not old.tip:
             continue
         if review._git_ok(workdir, "merge-base", "--is-ancestor", old.tip, "HEAD"):
@@ -129,7 +131,7 @@ def _carried_over(key: str, repo: str, branch: str, workdir: str) -> Change | No
             review_loop.change_renamed(old.key, key)
             (_dir() / f"{old.key}.json").unlink(missing_ok=True)
             old.key, old.branch = key, branch
-            _save(old)
+            save(old)
             return old
     return None
 
@@ -173,8 +175,9 @@ def _landed(change: Change) -> bool:
 
 def _renewed(change: Change) -> Change:
     """Landed: what comes next on this branch is a new change. The answers stay on record."""
-    from lumbergh import review_loop
+    from lumbergh import review_loop, review_memory
 
+    review_memory.drop(change)
     logger.info("review totals of %s start again: its last change has landed", change.branch)
     review_loop.change_landed(change.key)
     fresh = Change(
@@ -184,7 +187,7 @@ def _renewed(change: Change) -> Change:
         workdir=change.workdir,
         answers=change.answers,
     )
-    _save(fresh)
+    save(fresh)
     return fresh
 
 
@@ -210,7 +213,7 @@ def charge(workdir: str, cost: float, review_done: bool) -> None:
 def sweep() -> None:
     """At server start: see which changes have landed (a ship of Lumbergh restarts it), and
     forget what a deleted branch had used."""
-    for change in _all():
+    for change in every():
         with contextlib.suppress(Exception), _guard:
             if (
                 Path(change.workdir or "/nowhere").is_dir()
@@ -223,7 +226,7 @@ def sweep() -> None:
                 _renewed(change)
 
 
-def _save(change: Change) -> None:
+def save(change: Change) -> None:
     path = _dir() / f"{change.key}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
@@ -238,7 +241,7 @@ def edit(workdir: str) -> Iterator[Change]:
         change = of(workdir)
         see_tip(change)
         yield change
-        _save(change)
+        save(change)
 
 
 def goal(workdir: str, asked: str | None) -> str | None:
