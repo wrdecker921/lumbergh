@@ -37,7 +37,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from lumbergh import review_checks, review_pr, usage
+from lumbergh import review_checks, review_events, review_pr, usage
 from lumbergh.constants import CONFIG_DIR
 from lumbergh.db_utils import get_session_data_db
 
@@ -998,6 +998,7 @@ def _run_pass(
         if talk and talk.resume and "No conversation found" in detail:
             raise NoTalkError(detail) from e
         raise ReviewError(f"claude exited {r.returncode}: {detail}") from e
+    review_events.count_tokens(out)
     if out.get("is_error") or not out.get("result"):
         why = f"the reviewer failed: {str(out.get('result') or out)[:300]}"
         raise ReviewError(why, cost=_own_cost(out.get("total_cost_usd"), talk))

@@ -8,7 +8,7 @@ the events out to every subscriber: GET /api/work/events (SSE) and `lb work reco
 
 Event format, version 1 (one JSON object each, ``t`` in epoch seconds):
 
-    snapshot  items[], sessions[], sends[]       the whole picture; always first
+    snapshot  items[], sessions[], sends[], review_runs[]   the whole picture; always first
     session   name kind role repo parent branch ticket state   (state "gone": it left)
     stage     item stage by note since
     flag      item flag(needs_you|problem) on why [attach]
@@ -16,6 +16,17 @@ Event format, version 1 (one JSON object each, ``t`` in epoch seconds):
     send_end  id why(receiver_idle|stage|end_line|superseded)
     blurb     name text
     review    item reviewer round phase(start|end) verdict(ship|fix|failed) findings
+    review_run      run_id session repo branch reviewer(loop|final) model round resumed
+    review_run_end  run_id state(done|failed|interrupted|timeout)
+                    verdict(CLEAN|FINDINGS for loop, SHIP|HOLD for final) must_fix nits cost_usd
+                    tokens_in tokens_out duration_s change_cost_usd change_rounds round_cap
+    review_answer   session branch answer(go|stop|pivot) at
+
+A ``review_run`` is one reviewer process (lumbergh.review_events); the snapshot's are those
+still going. Only a ``done`` one has a verdict and counts: ``nits`` are the findings called
+that, ``must_fix`` all others. Any value the reviewer or git did not give is null; ``session``
+and ``round`` can be for a final one, which has no cap. The hand-back of a loop's review is a
+``send`` from ``rev:<run_id>``. None of them says what a review found.
 
 ``attach`` is there only when a said needs-you came with files (`lb stage --attach`): their
 absolute paths on this machine. An item's needs_you in the snapshot carries it the same way.
@@ -36,7 +47,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from lumbergh import comms, work_state
+from lumbergh import comms, review_events, work_state
 
 logger = logging.getLogger(__name__)
 
@@ -372,7 +383,7 @@ def _review_of(facts: dict) -> dict:
 
 def gather(now: float | None = None) -> dict:
     """The current picture: {"items": {name: item}, "sessions": {name: session},
-    "sends": {id: send}}."""
+    "sends": {id: send}, "runs": {id: run}, "answers": {id: answer}}."""
     from lumbergh.routers.sessions import get_live_sessions, get_stored_sessions
 
     now = time.time() if now is None else now
@@ -427,7 +438,13 @@ def gather(now: float | None = None) -> dict:
             "ended_at": e["ended_at"],
             "why": e["why"],
         }
-    return {"items": items, "sessions": sessions, "sends": sends}
+    return {
+        "items": items,
+        "sessions": sessions,
+        "sends": sends,
+        "runs": review_events.runs(),
+        "answers": review_events.answers(),
+    }
 
 
 # --- events -------------------------------------------------------------------------
@@ -465,6 +482,7 @@ def snapshot(picture: dict, now: float) -> dict:
             {**_session_fields(s), "blurb": s.get("blurb")} for s in picture["sessions"].values()
         ],
         sends=[_send_public(s) for s in picture["sends"].values() if s["ended_at"] is None],
+        review_runs=[r["start"] for r in picture.get("runs", {}).values() if not r["end"]],
     )
 
 
@@ -474,7 +492,13 @@ def diff(prev: dict, cur: dict, now: float) -> list[dict]:
         *_session_events(prev["sessions"], cur["sessions"], now),
         *_item_events(prev["items"], cur["items"], now),
         *_blurb_events(prev["sessions"], cur["sessions"], now),
+        *_run_events(prev.get("runs", {}), cur.get("runs", {}), now),
         *_send_events(prev["sends"], cur["sends"], now),
+        *(
+            _ev(now, "review_answer", **a)
+            for aid, a in cur.get("answers", {}).items()
+            if aid not in prev.get("answers", {})
+        ),
     ]
 
 
@@ -540,6 +564,18 @@ def _send_events(psd: dict, csd: dict, now: float) -> list[dict]:
     return out
 
 
+def _run_events(pr: dict, cr: dict, now: float) -> list[dict]:
+    """Both events of a run that began and ended since the last picture."""
+    out = []
+    for run_id, run in cr.items():
+        old = pr.get(run_id)
+        if old is None:
+            out.append(_ev(now, "review_run", **run["start"]))
+        if run["end"] and not (old and old["end"]):
+            out.append(_ev(now, "review_run_end", **run["end"]))
+    return out
+
+
 def _review_events(name: str, old: dict, new: dict, now: float) -> list[dict]:
     base = {"item": name, "reviewer": new.get("reviewer"), "round": new.get("round")}
     if new.get("running") and not old.get("running"):
@@ -567,7 +603,7 @@ def stamp_since(picture: dict, previous: dict, now: float) -> None:
             item["since"] = round(item.get("stage_at") or item.get("state_since") or now, 3)
 
 
-EMPTY: dict = {"items": {}, "sessions": {}, "sends": {}}
+EMPTY: dict = {"items": {}, "sessions": {}, "sends": {}, "runs": {}, "answers": {}}
 
 
 class Hub:

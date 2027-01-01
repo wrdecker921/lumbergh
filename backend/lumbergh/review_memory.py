@@ -20,6 +20,7 @@ else: the next round starts fresh and is told the earlier findings, as every rou
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import shutil
 import threading
@@ -27,7 +28,7 @@ import time
 import uuid
 from typing import TYPE_CHECKING
 
-from lumbergh import review, review_change
+from lumbergh import review, review_change, review_events
 from lumbergh.constants import CONFIG_DIR
 
 if TYPE_CHECKING:
@@ -148,8 +149,15 @@ def _keep(workdir: str, talk: review.Talk) -> None:
 class Remembered:
     """Runs a loop's review in its change's conversation."""
 
-    def __init__(self, workdir: str, reviewer: str, model: str | None = None):
+    def __init__(
+        self,
+        workdir: str,
+        reviewer: str,
+        model: str | None = None,
+        events: review_events.Run | None = None,
+    ):
         self._workdir = workdir
+        self._events = events
         self._reviewer = reviewer
         # Another model starts a conversation of its own.
         self._who = f"{reviewer} on {model}" if model else reviewer
@@ -157,7 +165,8 @@ class Remembered:
     def run(self, once: Callable[[review.Talk | None], Result]) -> Result:
         passes = review.reviewers()[self._reviewer]["passes"]
         if len(passes) != 1 or passes[0].get("kind") != "claude_cli":
-            return once(None)  # several passes have no one conversation
+            with self._told(resumed=False):
+                return once(None)  # several passes have no one conversation
         root = review.review_root(self._workdir)
         _take_turn(root)
         try:
@@ -165,6 +174,9 @@ class Remembered:
         finally:
             with _turns:
                 _reviewing.discard(root)
+
+    def _told(self, resumed: bool) -> contextlib.AbstractContextManager[None]:
+        return self._events.going(resumed) if self._events else contextlib.nullcontext()
 
     def _resumed_or_new(self, once: Callable[[review.Talk | None], Result]) -> Result:
         talk = _begin(self._workdir, self._who)
@@ -179,7 +191,8 @@ class Remembered:
     def _run(self, once: Callable[[review.Talk | None], Result], talk: review.Talk) -> Result:
         review.live_talks[talk.id] = review.review_root(self._workdir)
         try:
-            result = once(talk)
+            with self._told(talk.resume):
+                result = once(talk)
         except BaseException:
             _clear(talk.id)
             forget(self._workdir)

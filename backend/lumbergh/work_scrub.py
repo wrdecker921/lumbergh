@@ -22,6 +22,8 @@ import json
 import re
 from pathlib import Path  # noqa: TC003 - used at run time
 
+from lumbergh.review_events import SENDER
+
 REPOS = ["tidepool", "driftwood", "saltmarsh", "kelpbed", "rockpool", "seagrass"]
 PREFIX = {
     "tidepool": "tp",
@@ -199,6 +201,10 @@ def _flag_why(flag: str, on: bool) -> str | None:
 _FLAG_REAL = frozenset({"attach", "findings", "review", "diff"})
 
 
+# The kinds of event rewritten whole by one method of Scrubber.
+_WHOLE = {"snapshot": "snapshot", "send": "send", "review_run": "run", "review_answer": "run"}
+
+
 class Scrubber:
     def __init__(self, namer: Namer):
         self.n = namer
@@ -228,16 +234,32 @@ class Scrubber:
                 "branch": shown, "ticket": self.n.ticket(it.get("item") or ""),
                 "note": _note(it.get("note"), self.n), "blurb": _blurb(it.get("blurb")), **flags}  # fmt: skip
 
+    def run(self, r: dict) -> dict:
+        """A reviewer run or an answer to one: the branch is shown as its session, as on a card."""
+        shown = self.name(r.get("session"))
+        # A final review's run may have no session.
+        branch = r.get("branch") and (shown or self.name(r["branch"]))
+        out = {**r, "session": shown, "branch": branch}
+        return {**out, "repo": self.n.repo(r["repo"])} if "repo" in r else out
+
+    def sender(self, real: str | None) -> str | None:
+        """A review's hand-back is from its run, whose id names nobody."""
+        return real if real and real.startswith(SENDER) else self.name(real)
+
     def send(self, s: dict) -> dict:
-        return {**s, "from": self.name(s.get("from")), "to": self.name(s.get("to")),
+        return {**s, "from": self.sender(s.get("from")), "to": self.name(s.get("to")),
                 "text": _send_text(s.get("label"), s.get("text"))}  # fmt: skip
+
+    def snapshot(self, e: dict) -> dict:
+        return {**e, "sessions": [self.session(s) for s in e.get("sessions", [])],
+                "items": [self.item(i) for i in e.get("items", [])],
+                "sends": [self.send(s) for s in e.get("sends", [])],
+                "review_runs": [self.run(r) for r in e.get("review_runs", [])]}  # fmt: skip
 
     def event(self, e: dict) -> dict:
         k = e["type"]
-        if k == "snapshot":
-            return {**e, "sessions": [self.session(s) for s in e.get("sessions", [])],
-                    "items": [self.item(i) for i in e.get("items", [])],
-                    "sends": [self.send(s) for s in e.get("sends", [])]}  # fmt: skip
+        if k in _WHOLE:
+            return getattr(self, _WHOLE[k])(e)
         if k == "session":
             if e.get("state") == "gone":
                 return {**e, "name": self.name(e.get("name"))}
@@ -251,13 +273,11 @@ class Scrubber:
                 "why": _flag_why(e["flag"], bool(e.get("on"))),
             }
             return {k: v for k, v in out.items() if k not in _FLAG_REAL}
-        if k == "send":
-            return self.send(e)
         if k == "blurb":
             return {**e, "name": self.name(e["name"]), "text": _blurb(e.get("text"))}
         if k == "review":
             return {**e, "item": self.name(e["item"]), "reviewer": self.name(e.get("reviewer"))}
-        if k == "send_end":
+        if k in ("send_end", "review_run_end"):  # an id, counts and fixed words
             return e
         return {"v": e.get("v"), "t": e.get("t"), "type": k}  # an unknown kind: nothing of it
 
@@ -270,6 +290,19 @@ def scrub(
     _learn(events, namer)
     s = Scrubber(namer)
     return [s.event(e) for e in events], dict(namer.map)
+
+
+def _ends_and_runs(e: dict) -> list[str | None]:
+    """The names in an event's sends, reviewer runs and answers to reviews."""
+    k = e["type"]
+    sends = e.get("sends", []) if k == "snapshot" else [e] if k == "send" else []
+    runs = e.get("review_runs", []) if k == "snapshot" else []
+    if k in ("review_run", "review_answer"):
+        runs = [e]
+    ends = [x.get(end) for x in sends for end in ("from", "to")]
+    return [n for n in ends if not str(n or "").startswith(SENDER)] + [
+        x.get(part) for x in runs for part in ("session", "repo", "branch")
+    ]
 
 
 def originals(events: list[dict]) -> set[str]:
@@ -287,8 +320,7 @@ def originals(events: list[dict]) -> set[str]:
             add(i.get("item"), i.get("repo"), i.get("branch"), i.get("ticket"))
             needs = i.get("needs_you") or {}
             add(needs.get("review"), *(needs.get("attach") or []))
-        for x in e.get("sends", []) if k == "snapshot" else [e] if k == "send" else []:
-            add(x.get("from"), x.get("to"))
+        add(*_ends_and_runs(e))
         if k in ("stage", "flag", "review"):
             add(e.get("item"), e.get("reviewer"), e.get("review"), *(e.get("attach") or []))
             if k == "stage" and str(e.get("note") or "").startswith("ship/"):

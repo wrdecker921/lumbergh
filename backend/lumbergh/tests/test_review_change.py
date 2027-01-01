@@ -11,6 +11,7 @@ from lumbergh import (
     review_answer,
     review_auto,
     review_change,
+    review_events,
     review_loop,
     review_pr,
     review_repos,
@@ -70,7 +71,7 @@ class Desk:
 
 @pytest.fixture
 def desk(tmp_path, monkeypatch):
-    for module in (review_auto, review_change, review_repos, review):
+    for module in (review_auto, review_change, review_events, review_repos, review):
         monkeypatch.setattr(module, "CONFIG_DIR", tmp_path / "cfg")
     d = Desk(tmp_path)
     monkeypatch.setattr(review_loop, "_dir", lambda: tmp_path / "loops")
@@ -85,10 +86,10 @@ def desk(tmp_path, monkeypatch):
     monkeypatch.setattr(review_pr, "find", lambda _w: None)
     monkeypatch.setattr(review_answer, "_tell", lambda _s, _line: None)
     monkeypatch.setattr(work_feed, "_patch_cache", {})
-    for module in (review_auto, review_loop, review):
+    for module in (review_auto, review_events, review_loop, review):
         module.reset()
     yield d
-    for module in (review_auto, review_loop, review):
+    for module in (review_auto, review_events, review_loop, review):
         module.reset()
 
 

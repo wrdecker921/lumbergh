@@ -3,6 +3,7 @@ And the review receipt it relies on (ship_review). lb-ship itself is run for rea
 test_lb_ship.py."""
 
 import asyncio
+import json
 import os
 import signal
 import subprocess
@@ -435,7 +436,12 @@ def test_a_stopped_review_removes_its_copy_and_writes_no_receipt(tmp_path, sig):
         subprocess.run([*git, "add", "f.txt"], check=True)
         subprocess.run([*git, "commit", "-q", "-m", str(n)], check=True)
     started = tmp_path / "started"
-    env = {**os.environ, "LUMBERGH_SHIP_REVIEWS": str(tmp_path / "reviews")}
+    data = tmp_path / "data"
+    env = {
+        **os.environ,
+        "LUMBERGH_SHIP_REVIEWS": str(tmp_path / "reviews"),
+        "LUMBERGH_DATA_DIR": str(data),
+    }
     p = subprocess.Popen(
         [sys.executable, "-c", STOPPED_REVIEW, str(repo), str(started)],
         env=env, cwd=os.path.dirname(os.path.dirname(ship_review.__file__)),
@@ -454,6 +460,9 @@ def test_a_stopped_review_removes_its_copy_and_writes_no_receipt(tmp_path, sig):
     listed = subprocess.run([*git, "worktree", "list"], capture_output=True, text=True).stdout
     assert str(work) not in listed
     assert not (tmp_path / "reviews").exists() or not any((tmp_path / "reviews").iterdir())
+    (told,) = (data / "reviews" / "runs").glob("*.json")  # the work feed hears of it
+    end = json.loads(told.read_text())["end"]
+    assert (end["state"], end["verdict"], end["cost_usd"]) == ("interrupted", None, None)
 
 
 def test_a_review_under_nohup_survives_a_hangup(tmp_path):

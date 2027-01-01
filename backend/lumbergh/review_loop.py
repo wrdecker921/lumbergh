@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 from urllib.parse import quote
 
-from lumbergh import review, review_change, review_memory, review_reply
+from lumbergh import review, review_change, review_events, review_memory, review_reply
 from lumbergh.last_reply import billy_list
 
 if TYPE_CHECKING:
@@ -326,14 +326,25 @@ def _charge(loop: Loop, cost: float | None, review_done: bool = False) -> None:
         review_change.charge(loop.workdir, cost or 0.0, review_done)
 
 
-def _charge_later(loop: Loop, job: review.Job) -> None:
+def _review_ended(
+    loop: Loop, job: review.Job, run: review_events.Run | None, round_done: bool = False
+) -> None:
+    """Count a review that is over, then tell the work feed, with the totals it made."""
+    try:
+        _charge(loop, job.cost_usd, review_done=round_done)
+    finally:
+        if run:
+            run.finish_loop(job)
+
+
+def _charge_later(loop: Loop, job: review.Job, run: review_events.Run | None) -> None:
     """The loop stopped waiting for a review that still runs: it is paid for all the same."""
 
     def wait() -> None:
         while job.state == "running":
             time.sleep(0.2)
         try:
-            _charge(loop, job.cost_usd)
+            _review_ended(loop, job, run)
         except Exception:
             logger.warning("could not count a review of %s", loop.key, exc_info=True)
 
@@ -485,14 +496,15 @@ def _review(loop, ports, scope, timeout) -> tuple[review.Job | None, str | None]
         )
     _waiting(loop, "the review")
     ports.start_review(loop.key, loop.workdir, note, this_scope)
+    run = review_events.take(loop.key)
     loop.unpaid = True
     _save(loop)
     if not _wait(loop, ports, lambda: ports.job(loop.key).state != "running", timeout):
-        _charge_later(loop, ports.job(loop.key))
+        _charge_later(loop, ports.job(loop.key), run)
         return None, _stopped_or(loop, "the review did not finish in time")
     job = ports.job(loop.key)
     if job.state != "ready":
-        _charge(loop, job.cost_usd)
+        _review_ended(loop, job, run)
         return None, f"the review failed: {job.error or job.state}"
     if first:
         loop.base = job.base
@@ -507,9 +519,10 @@ def _review(loop, ports, scope, timeout) -> tuple[review.Job | None, str | None]
             "head": job.head,
             "cut": len(job.cut_files),
             "work": job.work,
+            "run_id": run.run_id if run else None,  # who the hand-back is from
         }
     )
-    _charge(loop, job.cost_usd, review_done=True)
+    _review_ended(loop, job, run, round_done=True)
     if verdict == "ship":
         done = f"reviewer says ship after {n} round{'s' if n > 1 else ''}"
         return (job if job.findings else None), done
@@ -843,6 +856,24 @@ def _stopped_or(loop: Loop, why: str) -> str:
 # -- the real world ---------------------------------------------------------------
 
 
+@review_events.harmless
+def _run_of(key: str, workdir: str, reviewer: str, model: str | None) -> review_events.Run | None:
+    """What the work feed is told of the review that the loop ``key`` starts now."""
+    loop = get(key)
+    change = review_change.of(workdir)
+    passes = review.reviewers().get(reviewer, {}).get("passes", [])
+    return review_events.Run(
+        reviewer="loop",
+        session=loop.session if loop else None,
+        repo=Path(change.repo).name,
+        branch=review_events.branch_name(change.branch),
+        model=model or (passes[0].get("model", "sonnet") if len(passes) == 1 else None),
+        round=loop.round if loop else None,
+        change=change.key,
+        round_cap=loop.max_rounds if loop else None,
+    )
+
+
 class LivePorts:
     """The ports wired to the real review job, tmux hand-back and git."""
 
@@ -865,6 +896,7 @@ class LivePorts:
         self._owner = owner
 
     def start_review(self, key, workdir, note, scope):
+        events = review_events.expect(key, _run_of(key, workdir, self._reviewer, self._model))
         end = time.monotonic() + 600
         while True:  # another review (one at a time, server-wide) may be finishing
             try:
@@ -880,7 +912,7 @@ class LivePorts:
                     owner=self._owner,
                     earlier=False,
                     history=note,
-                    memory=review_memory.Remembered(workdir, self._reviewer, self._model),
+                    memory=review_memory.Remembered(workdir, self._reviewer, self._model, events),
                     model=self._model,
                 )
             except review.ReviewError as e:

@@ -12,12 +12,14 @@ from pydantic import BaseModel, Field, ValidationError
 from lumbergh import (
     agent_restart,
     caller,
+    comms,
     hook_state,
     review,
     review_answer,
     review_auto,
     review_change,
     review_checks,
+    review_events,
     review_loop,
     review_pr,
     review_prs,
@@ -214,6 +216,9 @@ def _loop_hand_back(key: str, session: str, prompt: str) -> None:
         raise review_loop.NotIdleError(str(e.detail)) from e
     except HTTPException as e:
         raise review_loop.LoopError(str(e.detail)) from e
+    run_id = loop.rounds[-1].get("run_id") if loop and loop.rounds else None
+    if run_id:  # the feed shows the review going to its session
+        comms.record(f"{review_events.SENDER}{run_id}", session)
 
 
 def _no_loop(key: str) -> None:
@@ -500,6 +505,7 @@ def _start_loop(key: str, workdir: str, session: str, body: LoopBody, folder: st
                     "session": session,
                 }
             )
+        review_events.answered(session, change.branch, "go")
     return {"loop": review_loop.as_dict(loop)}
 
 

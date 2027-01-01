@@ -15,6 +15,7 @@ CLI (``local/lb-ship-review``): ``python -m lumbergh.ship_review TARGET [--base 
 """
 
 import argparse
+import contextlib
 import json
 import logging
 import os
@@ -27,6 +28,7 @@ import tempfile
 from pathlib import Path
 
 from lumbergh import review as reviewer
+from lumbergh import review_events
 
 logger = logging.getLogger(__name__)
 
@@ -147,28 +149,71 @@ def _run_reviewer(prompt: str, workdir: Path, model: str) -> tuple[str, float | 
         check=False,
     )
     out = json.loads(r.stdout or "{}")
+    review_events.count_tokens(out)
     if r.returncode != 0 or out.get("is_error"):
-        raise RuntimeError(f"the reviewer did not finish (exit {r.returncode})")
+        why = f"the reviewer did not finish (exit {r.returncode})"
+        raise reviewer.ReviewError(why, cost=out.get("total_cost_usd"))
     return str(out.get("result") or ""), out.get("total_cost_usd")
+
+
+def _branch_of(target: str) -> str | None:
+    """The branch a ship's target is: by its name, or the one branch that is at it."""
+    try:
+        names = ("for-each-ref", "--format=%(refname:lstrip=2)")
+        if target in _git(*names, f"refs/heads/{target}").splitlines():
+            return target
+        at = _git(*names, "--points-at", target, "refs/heads")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return at if at and "\n" not in at else None
+
+
+@review_events.harmless
+def _run_of(target: str, model: str) -> review_events.Run:
+    """What the work feed is told of this review. Its totals are those of the change's loops;
+    it has no round of its own and draws on no cap."""
+    from lumbergh import review_change, review_repos
+
+    repo, branch = review_repos.repo_of(str(REPO)), _branch_of(target)
+    return review_events.Run(
+        reviewer="final",
+        session=os.environ.get("LUMBERGH_SESSION") or None,
+        repo=Path(repo).name,
+        branch=branch,
+        model=model,
+        round=None,
+        change=review_change._key(repo, branch) if branch else None,
+    )
 
 
 def review(base: str, target: str) -> tuple[str, str, float | None]:
     """Review ``target`` against ``base``; write and return (verdict, text, cost). Any
     failure along the way is a HOLD receipt, never an exception past here."""
+    asked = target
     target = _git("rev-parse", "--verify", f"{target}^{{commit}}")
     base = _git("rev-parse", "--verify", f"{base}^{{commit}}")
     tree = tree_of(target)
     model = _model()  # once: the setting can change while the review runs
+    run = _run_of(asked, model)
+    cost = None
     try:
-        verdict, text, cost = _review(base, target, model)
+        verdict, text, cost = _review(base, target, model, run)
+        if run:
+            run.finish_final(cost, verdict, text)
     except Exception as e:
-        verdict, text, cost = "HOLD", f"The review could not run: {e}", None
+        cost = getattr(e, "cost", None)
+        verdict, text = "HOLD", f"The review could not run: {e}"
+    finally:  # stopped or failed: it has no verdict to tell
+        if run:
+            run.finish(cost)
     text = f"{_reviewed_by(model)}\n\n{text}"
     write_receipt(tree, verdict, text, base)
     return verdict, text, cost
 
 
-def _review(base: str, target: str, model: str) -> tuple[str, str, float | None]:
+def _review(
+    base: str, target: str, model: str, run: review_events.Run | None
+) -> tuple[str, str, float | None]:
     diff = _git("diff", base, target)
     if not diff:
         return "HOLD", "There is no change from that base to review.", None
@@ -188,7 +233,8 @@ def _review(base: str, target: str, model: str) -> tuple[str, str, float | None]
         work = Path(tmp) / "tree"
         try:  # the add inside: a stop right after it still removes the worktree's entry
             _git("worktree", "add", "--quiet", "--detach", str(work), target)
-            text, cost = _run_reviewer(prompt, work, model)
+            with run.going(resumed=False) if run else contextlib.nullcontext():
+                text, cost = _run_reviewer(prompt, work, model)
         finally:
             try:
                 _git("worktree", "remove", "--force", str(work))

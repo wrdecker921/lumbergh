@@ -25,6 +25,7 @@ from lumbergh import (
     review,
     review_auto,
     review_change,
+    review_events,
     review_loop,
     review_memory,
     review_repos,
@@ -228,6 +229,7 @@ def answer(
             elif what == "stop":
                 review_memory.drop(change)
         review_loop.record_answer(loop, record)
+        review_events.answered(loop.session, change.branch, what)
         review_auto.take_out(loop)  # a go he now takes back
         if what == "go" and not did.startswith("accepted"):
             ahead = review_auto.carry_on(loop)
