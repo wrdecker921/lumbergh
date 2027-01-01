@@ -70,6 +70,7 @@ FLAGS = {
     "todo": {"--repo", "--description"},
     "stage": {"--note", "--needs-you", "--attach"},
     "answer": {"--note", "--cap"},
+    "launch-check": set(),
     "work": {"--seconds", "--since", "--until", "--out", "--map"},
 }
 _BOOL_FLAGS = {
@@ -171,6 +172,10 @@ _COMMAND_HELP = {
         '[--note "<what it is on>"] [--needs-you "<why>" [--attach <file>]...]  '
         "(inside a session, the session may be left out: $LUMBERGH_SESSION; `queued` starts "
         "a review loop if the repo has them on)"
+    ),
+    "launch-check": (
+        "lb launch-check <folder>  (exit 0: `claude --continue` may be started there now; "
+        "1: a review loop's reviewer has its conversation there)"
     ),
     "answer": (
         'lb answer <session> go|stop|pivot [--note "<his words>"] [--cap <dollars>]  (Billy\'s answer to a review '
@@ -312,6 +317,7 @@ def main(argv=None) -> int:
         "todo": lambda: _cmd_todo(positional, flags),
         "stage": lambda: _cmd_stage(positional, flags),
         "answer": lambda: _cmd_answer(positional, flags),
+        "launch-check": lambda: _cmd_launch_check(positional),
         "work": lambda: _cmd_work(positional, flags),
     }
     handler = dispatch.get(command)
@@ -608,6 +614,14 @@ def _cmd_stage(positional, flags) -> int:
     from lumbergh.agent_cli import work as work_cli
 
     return work_cli.run_stage(positional, flags)
+
+
+def _cmd_launch_check(positional) -> int:
+    from lumbergh import launch_check
+
+    if len(positional) != 1:
+        return _err("give one folder", _COMMAND_HELP["launch-check"], 2)
+    return launch_check.run(positional[0])
 
 
 def _cmd_answer(positional, flags) -> int:

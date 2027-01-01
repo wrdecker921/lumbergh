@@ -27,7 +27,7 @@ from lumbergh import (
 )
 from lumbergh.idle_detector import SessionState
 from lumbergh.idle_monitor import idle_monitor, tmux_ref
-from lumbergh.routers.sessions import get_session_workdir, get_stored_sessions
+from lumbergh.routers.sessions import _check_launch, get_session_workdir, get_stored_sessions
 from lumbergh.tmux_pty import send_text
 
 router = APIRouter(prefix="/api", tags=["review"])
@@ -266,6 +266,18 @@ def review_busy():
         "busy": review.busy() or review_queue.running(),
         "loop": review_loop.any_running(),
     }
+
+
+class LaunchBody(BaseModel):
+    path: str = Field(max_length=4096)
+
+
+@router.post("/review/launch-check")
+def launch_check(body: LaunchBody):
+    """A script is about to type `claude --continue` in this folder (lumbergh.launch_check).
+    409 while that could pick up a loop reviewer's conversation, as for every start here."""
+    _check_launch(str(Path(body.path).expanduser().resolve()), "claude --continue")
+    return {"ok": True}
 
 
 @router.get("/review/repos")

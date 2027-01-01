@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # lb-spin <project>|all [more...]: recreate the tmux session for registered
 # projects and resume Claude there (claude --continue). Skips projects whose
-# tmux session already exists, so it is safe to run repeatedly. On-demand
+# tmux session already exists, so it is safe to run repeatedly, and folders where a
+# review loop's reviewer is at work (claude --continue could pick up its
+# conversation; see backend/lumbergh/launch_check.py). On-demand
 # only — nothing respawns sessions at boot.
 #
 # Registry: ~/.config/lumbergh/active-projects — "name  directory" per line,
@@ -33,6 +35,11 @@ spin() { # $1 = project name
   fi
   if [ ! -d "$dir" ]; then
     echo "lb-spin: $1: directory $dir does not exist" >&2
+    return 1
+  fi
+  local why
+  if ! why="$(lb launch-check "$dir" 2>&1)"; then
+    echo "lb-spin: $1: not started: ${why##*$'\n'}; try again later" >&2
     return 1
   fi
   tmux new-session -d -s "$1" -c "$dir"

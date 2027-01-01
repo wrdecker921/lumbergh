@@ -65,7 +65,16 @@ fi
 
 # Window 0: claude
 tmux new-session -d -s lumbergh -n claude
-tmux send-keys -t lumbergh:claude "claude --continue 2>/dev/null || claude" Enter
+# Not into a review loop's reviewer's conversation, which a server that was cut off can have
+# left as the newest here (backend/lumbergh/launch_check.py). With no venv yet, none has run.
+claude_start="claude --continue 2>/dev/null || claude"
+if [ -x backend/.venv/bin/python ] &&
+    ! why="$(backend/.venv/bin/python -m lumbergh.agent_cli.main launch-check "$PWD" 2>&1)"; then
+    echo "Starting a new Claude conversation: ${why##*$'\n'}"
+    echo "(/resume in it lists your earlier ones)"
+    claude_start="claude"
+fi
+tmux send-keys -t lumbergh:claude "$claude_start" Enter
 
 # Window 1: backend
 tmux new-window -t lumbergh: -n backend
