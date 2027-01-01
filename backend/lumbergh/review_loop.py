@@ -94,6 +94,10 @@ class Loop:
     prior_rounds: int = 0
     prior_cost: float = 0.0
     rounds_each: int = 0  # how many rounds more a go allows; 0: max_rounds
+    # A reviewer run is under way whose cost is not counted yet; and how many such runs a
+    # server restart cut off: what they used is not known.
+    unpaid: bool = False
+    uncounted: int = 0
     head: str | None = None  # the work that waits, when it ended before any review of it
     # How it was started, to carry it on the same way after a go.
     auto: bool = False  # by `lb stage queued` (review_auto), not by hand
@@ -151,7 +155,12 @@ def get(key: str) -> Loop | None:
             loop.state, loop.reason = "interrupted", "the server restarted during the loop"
             loop.waiting = None
             loop.finished_at = loop.finished_at or datetime.now(tz=UTC).isoformat()
+            if loop.unpaid:
+                loop.reason += ", cutting off a review whose cost is not known or counted"
             # Once: a new time at every restart would ask Billy again what he answered.
+            _save(loop)
+        if loop.unpaid:
+            loop.unpaid, loop.uncounted = False, loop.uncounted + 1
             _save(loop)
         _loops[key] = loop
     return loop
@@ -311,6 +320,7 @@ def rounds_used(loop: Loop) -> int:
 
 def _charge(loop: Loop, cost: float | None, review_done: bool = False) -> None:
     loop.cost += cost or 0.0
+    loop.unpaid = False
     _save(loop)
     if loop.change:
         review_change.charge(loop.workdir, cost or 0.0, review_done)
@@ -475,6 +485,8 @@ def _review(loop, ports, scope, timeout) -> tuple[review.Job | None, str | None]
         )
     _waiting(loop, "the review")
     ports.start_review(loop.key, loop.workdir, note, this_scope)
+    loop.unpaid = True
+    _save(loop)
     if not _wait(loop, ports, lambda: ports.job(loop.key).state != "running", timeout):
         _charge_later(loop, ports.job(loop.key))
         return None, _stopped_or(loop, "the review did not finish in time")
@@ -591,6 +603,7 @@ def _reply(loop: Loop, ports: Ports, job, entry: dict) -> None:
         }
         _save(loop)
         return
+    loop.unpaid = True
     _waiting(loop, "the reviewer's reply")
     try:
         text, cost = ports.reply(

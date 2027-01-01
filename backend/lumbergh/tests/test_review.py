@@ -262,9 +262,8 @@ def test_the_ship_reviewer_runs_the_same_command_with_its_own_budget(tmp_path, m
         seen.append((cmd, kw["cwd"]))
         return subprocess.CompletedProcess(cmd, 0, json.dumps({"result": "SHIP"}), "")
 
-    monkeypatch.setattr(ship_review, "_model", lambda: "opus")
     monkeypatch.setattr(ship_review.subprocess, "run", fake_run)
-    assert ship_review._run_reviewer("p", tmp_path)[0] == "SHIP"
+    assert ship_review._run_reviewer("p", tmp_path, "opus")[0] == "SHIP"
     want = review.claude_command("opus")
     want[want.index("--max-budget-usd") + 1] = str(ship_review.MAX_BUDGET_USD)
     assert seen == [(want, tmp_path)]

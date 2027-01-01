@@ -228,7 +228,7 @@ def test_a_review_that_cannot_run_is_a_hold(monkeypatch, tmp_path):
         )  # fmt: skip
     monkeypatch.setattr(ship_review, "REPO", repo)
 
-    def broken(_prompt, _work):
+    def broken(_prompt, _work, _model):
         raise RuntimeError("no reviewer")
 
     monkeypatch.setattr(ship_review, "_run_reviewer", broken)
@@ -412,7 +412,7 @@ from pathlib import Path
 from lumbergh import ship_review
 repo, started = Path(sys.argv[1]), Path(sys.argv[2])
 ship_review.REPO = repo
-def slow(_prompt, workdir):
+def slow(_prompt, workdir, _model):
     started.write_text(str(workdir))
     time.sleep(60)
 ship_review._run_reviewer = slow

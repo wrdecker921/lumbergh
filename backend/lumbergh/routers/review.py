@@ -78,12 +78,13 @@ def _loop_view(key: str) -> dict | None:
     loop = review_loop.get(key)
     if loop is None:
         return None
-    needs_cap, problem = None, None
+    needs_cap, cap_used, problem = None, False, None
     here = loop.state != "running" and Path(loop.workdir).is_dir()
     try:
         here = here and (not loop.change or review_change.is_of(loop.change, loop.workdir))
         if here and (review_loop.waits_for_billy(loop) or review_loop.parked(loop)):
             needs_cap = review_answer.needs_cap(loop)
+            cap_used = review_answer.cap_used(loop)
     except Exception as e:  # its record can't be read: the panel still opens, and says so
         problem = f"the change's record can't be read, so no answer can be kept ({e})"
     waits = here and review_loop.waits_for_billy(loop)
@@ -94,6 +95,7 @@ def _loop_view(key: str) -> dict | None:
         "asks": f"{asks}; {problem}" if asks and problem else asks,
         "parked": parked,
         "needs_cap": needs_cap,
+        "cap_used": cap_used,
         "open": review_loop.open_brief(loop) if loop.state != "running" else [],
         "diff": review_loop.diff_link(loop),
     }

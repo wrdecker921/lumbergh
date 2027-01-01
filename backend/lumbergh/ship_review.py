@@ -125,16 +125,16 @@ def _model() -> str:
     return review_repos.of(review_repos.repo_of(str(REPO)))[0]["final_model"]
 
 
-def _reviewed_by() -> str:
+def _reviewed_by(model: str) -> str:
     """Line 3 of the receipt: a weaker reviewer than the default must not go unnoticed."""
     from lumbergh import review_repos
 
-    model, default = _model(), review_repos.DEFAULTS["final_model"]
+    default = review_repos.DEFAULTS["final_model"]
     return f"reviewer=claude {model}" + ("" if model == default else f" (default: {default})")
 
 
-def _run_reviewer(prompt: str, workdir: Path) -> tuple[str, float | None]:
-    cmd = reviewer.claude_command(_model())
+def _run_reviewer(prompt: str, workdir: Path, model: str) -> tuple[str, float | None]:
+    cmd = reviewer.claude_command(model)
     cmd[cmd.index("--max-budget-usd") + 1] = str(MAX_BUDGET_USD)
     r = subprocess.run(
         cmd,
@@ -158,16 +158,17 @@ def review(base: str, target: str) -> tuple[str, str, float | None]:
     target = _git("rev-parse", "--verify", f"{target}^{{commit}}")
     base = _git("rev-parse", "--verify", f"{base}^{{commit}}")
     tree = tree_of(target)
+    model = _model()  # once: the setting can change while the review runs
     try:
-        verdict, text, cost = _review(base, target)
+        verdict, text, cost = _review(base, target, model)
     except Exception as e:
         verdict, text, cost = "HOLD", f"The review could not run: {e}", None
-    text = f"{_reviewed_by()}\n\n{text}"
+    text = f"{_reviewed_by(model)}\n\n{text}"
     write_receipt(tree, verdict, text, base)
     return verdict, text, cost
 
 
-def _review(base: str, target: str) -> tuple[str, str, float | None]:
+def _review(base: str, target: str, model: str) -> tuple[str, str, float | None]:
     diff = _git("diff", base, target)
     if not diff:
         return "HOLD", "There is no change from that base to review.", None
@@ -187,7 +188,7 @@ def _review(base: str, target: str) -> tuple[str, str, float | None]:
         work = Path(tmp) / "tree"
         try:  # the add inside: a stop right after it still removes the worktree's entry
             _git("worktree", "add", "--quiet", "--detach", str(work), target)
-            text, cost = _run_reviewer(prompt, work)
+            text, cost = _run_reviewer(prompt, work, model)
         finally:
             try:
                 _git("worktree", "remove", "--force", str(work))

@@ -11,6 +11,9 @@ Claude Code keeps a conversation as a file in its project folder for the worktre
 the session's own, where `claude --continue` would take the newest for the session's. So it
 is there only while a review runs, and in CONFIG_DIR/reviews/memory between them.
 
+While it is there no session may be started in that folder with ``--continue``, and a review
+does not begin while one is starting (``may_launch``).
+
 A review that fails, or a conversation that can't be found, costs the memory and nothing
 else: the next round starts fresh and is told the earlier findings, as every round is.
 """
@@ -19,6 +22,8 @@ from __future__ import annotations
 
 import logging
 import shutil
+import threading
+import time
 import uuid
 from typing import TYPE_CHECKING
 
@@ -30,6 +35,37 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 logger = logging.getLogger(__name__)
+
+# How long a session may take from being allowed to start until Claude has picked its
+# conversation: restart-agent first waits for the old one to exit.
+LAUNCH_SECONDS = 45.0
+
+_turns = threading.Lock()
+_reviewing: set[str] = set()  # worktrees whose reviewer's conversation is out now
+_launching: dict[str, float] = {}  # worktrees a session is starting in, and until when
+
+
+def may_launch(workdir: str) -> bool:
+    """Whether a session may now start with the folder's last conversation. If so, a review
+    there waits until it has."""
+    root = review.review_root(workdir)
+    with _turns:
+        if root in _reviewing:
+            return False
+        _launching[root] = time.monotonic() + LAUNCH_SECONDS
+        return True
+
+
+def _take_turn(root: str) -> None:
+    while True:
+        with _turns:
+            left = _launching.get(root, 0.0) - time.monotonic()
+            if left <= 0:
+                _launching.pop(root, None)
+                _reviewing.add(root)
+                return
+        time.sleep(min(left, 1.0))
+
 
 Result = tuple[str, float | None, list[str]]
 
@@ -122,6 +158,15 @@ class Remembered:
         passes = review.reviewers()[self._reviewer]["passes"]
         if len(passes) != 1 or passes[0].get("kind") != "claude_cli":
             return once(None)  # several passes have no one conversation
+        root = review.review_root(self._workdir)
+        _take_turn(root)
+        try:
+            return self._resumed_or_new(once)
+        finally:
+            with _turns:
+                _reviewing.discard(root)
+
+    def _resumed_or_new(self, once: Callable[[review.Talk | None], Result]) -> Result:
         talk = _begin(self._workdir, self._who)
         try:
             return self._run(once, talk)

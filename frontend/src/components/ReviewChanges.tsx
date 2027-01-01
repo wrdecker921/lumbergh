@@ -42,6 +42,8 @@ export interface ReviewLoop extends LoopAsk {
   /** What earlier loops on the same change used; max_rounds and cost_limit count it in. */
   prior_rounds?: number
   prior_cost?: number
+  /** Reviews a server restart cut off: their cost is not known, and not in the total. */
+  uncounted?: number
   /** What a running loop waits for now: "the review", "the session to be idle", ... */
   waiting?: string | null
   rounds: {
@@ -1251,7 +1253,8 @@ function LoopTrail({ loop }: { loop: ReviewLoop }) {
       <p className="mt-1 text-text-tertiary">
         Reviewer cost ~${((loop.prior_cost ?? 0) + loop.cost).toFixed(2)} of $
         {loop.cost_limit.toFixed(2)}
-        {loop.prior_cost ? ' for this change, earlier loops included' : ''} · fixes go to{' '}
+        {loop.prior_cost ? ' for this change, earlier loops included' : ''}
+        {loop.uncounted ? `, plus ${loop.uncounted} cut off at unknown cost` : ''} · fixes go to{' '}
         {loop.session}
       </p>
     </>

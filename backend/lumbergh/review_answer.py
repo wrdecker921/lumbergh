@@ -137,12 +137,17 @@ def _raised(loop: review_loop.Loop) -> bool:
     return any(a.get("cap") is not None for a in loop.answers)
 
 
+def cap_used(loop: review_loop.Loop) -> bool:
+    """The one raise of the cap is spent."""
+    return _raised(loop) if not loop.auto else review_change.of(loop.workdir).cap_raised
+
+
 def _check_cap(loop: review_loop.Loop, cap: float | None) -> None:
     need = needs_cap(loop)
     if cap is None and need is None:
         return
     spent = f"${review_loop.used(loop):.2f} used of ${loop.cost_limit:.2f}"
-    if review_change.of(loop.workdir).cap_raised if loop.auto else _raised(loop):
+    if cap_used(loop):
         why = f"{spent}, and the cap was raised once already"
         raise AnswerError(409, f"{why}: stop it, or start a loop by hand with limits of its own")
     least = need or loop.cost_limit

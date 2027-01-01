@@ -76,6 +76,16 @@ describe('A review loop that waits for you', () => {
     expect(sent[0].body).toEqual({ answer: 'go', note: null, cap: 4 })
   })
 
+  it('offers no raise of the cap, and no go, once it was raised', async () => {
+    stub({ ...LOOP, needs_cap: 2.31, cap_used: true, uncounted: 1 })
+    render(<ReviewChangesButton sessionName="api" />)
+    fireEvent.click(await screen.findByText('Review needs you'))
+    expect(screen.queryByLabelText('New cost cap')).toBeNull()
+    expect((screen.getByText('Go') as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByTestId('loop-answer').textContent).toContain('raised once already')
+    expect(screen.getByTestId('review-loop-summary').textContent).toContain('1 cut off at unknown')
+  })
+
   it('needs a note for a pivot', async () => {
     stub(LOOP)
     render(<ReviewChangesButton sessionName="api" />)

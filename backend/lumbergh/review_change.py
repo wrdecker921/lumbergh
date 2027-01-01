@@ -5,7 +5,8 @@ it (a pivot), every answer he gave, with who passed it on, when and from where, 
 reviews have used: rounds and dollars. `queued`, go and pivot all draw on the same totals, so
 saying `queued` again buys nothing. Only Billy moves the limits: a go allows another set of
 rounds and can raise the cost cap once; a pivot starts the rounds again. Kept on disk, one
-file per change, so a restart loses nothing.
+file per change, so a restart keeps them. What a review that a restart cut off had used is
+not known: it is not in the total, and its loop says so and asks Billy (review_loop).
 
 A loop started by hand from the Review dialog counts in the totals too, but runs within the
 limits typed there: starting one is Billy's own act.
@@ -49,7 +50,7 @@ class Change:
     goal: str | None = None  # what the last pivot said it is now
     rounds: int = 0  # finished reviews, since the start or the last pivot
     rounds_ok: int | None = None  # how many a go has allowed; None: the repo's setting
-    cost: float = 0.0  # every reviewer run of every loop on it
+    cost: float = 0.0  # every reviewer run that said what it cost
     last_cost: float = 0.0  # the last review's: what the next is taken to cost
     cap: float = COST_CAP
     cap_raised: bool = False

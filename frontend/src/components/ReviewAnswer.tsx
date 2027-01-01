@@ -11,6 +11,8 @@ export interface LoopAsk {
   open?: { id: string | null; severity: string | null; text: string }[]
   /** The change's cost cap has no room for a review: the least new cap a go must give. */
   needs_cap?: number | null
+  /** Its one raise is spent: with needs_cap the server refuses any go. */
+  cap_used?: boolean
   /** Lumbergh's page with the change's diff. */
   diff?: string | null
 }
@@ -47,6 +49,7 @@ export function LoopAnswer({ loop, onAnswered }: { loop: LoopAsk; onAnswered: ()
   const [problem, setProblem] = useState<string | null>(null)
   if (!loop.asks && !loop.parked) return null
   const open = loop.open ?? []
+  const noMoney = loop.needs_cap != null && !!loop.cap_used
   const answer = async (what: Answer) => {
     setBusy(true)
     setProblem(null)
@@ -97,7 +100,13 @@ export function LoopAnswer({ loop, onAnswered }: { loop: LoopAsk; onAnswered: ()
         placeholder="Note for the session (a pivot needs one: what the goal is now)"
         className="w-full h-16 p-2 rounded bg-bg-sunken border border-border-default text-text-primary"
       />
-      {loop.needs_cap != null && (
+      {noMoney && (
+        <p className="text-xs text-text-secondary">
+          The cost cap is used up and was raised once already, so Go is off. Start a loop by hand to
+          review with limits of its own.
+        </p>
+      )}
+      {loop.needs_cap != null && !noMoney && (
         <label className="flex items-center gap-1 text-xs text-text-secondary">
           Go raises this change's cost cap, once, to $
           <input
@@ -137,7 +146,8 @@ export function LoopAnswer({ loop, onAnswered }: { loop: LoopAsk; onAnswered: ()
           'go',
           'Go',
           'The loop carries on where it stopped',
-          'bg-action text-white hover:opacity-90'
+          'bg-action text-white hover:opacity-90',
+          noMoney
         )}
       </div>
     </div>

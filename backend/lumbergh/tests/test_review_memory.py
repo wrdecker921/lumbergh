@@ -189,7 +189,6 @@ def test_a_loop_asks_for_memory_and_no_other_review_does(desk, monkeypatch):  # 
     # The final reviewer, even where the change has a conversation.
     one(desk)
     seen = []
-    monkeypatch.setattr(ship_review, "_model", lambda: "opus")
     monkeypatch.setattr(
         ship_review.subprocess,
         "run",
@@ -198,7 +197,7 @@ def test_a_loop_asks_for_memory_and_no_other_review_does(desk, monkeypatch):  # 
             or subprocess.CompletedProcess(cmd, 0, json.dumps({"result": "SHIP"}), "")
         ),
     )
-    ship_review._run_reviewer("p", desk.wt)
+    ship_review._run_reviewer("p", desk.wt, "opus")
     assert "--no-session-persistence" in seen[0]
     assert not {"--resume", "--session-id", "--continue"} & set(seen[0])
 
@@ -239,3 +238,22 @@ def test_a_conversation_that_cant_be_kept_costs_only_the_memory(desk, claude, mo
     assert claude.left() == ["-the-folder", "session-env", "the-sessions-own.jsonl"]
     one(desk)
     assert "--session-id" in claude.cmds[-1]
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_session_may_start_again_when_the_review_ends_however_it_ends(desk, claude, fails):  # noqa: F811
+    wt = str(desk.wt)
+    allowed = []
+
+    def during(talk):
+        allowed.append(review_memory.may_launch(wt))
+        return review.run_reviewer("claude", wt, "R", talk)
+
+    claude.fail = fails
+    try:
+        review_memory.Remembered(wt, "claude").run(during)
+    except review.ReviewError:
+        assert fails
+    assert allowed == [False]
+    assert review_memory.may_launch(wt)
+    review_memory._launching.clear()

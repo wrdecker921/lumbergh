@@ -436,3 +436,53 @@ def test_the_panel_opens_when_the_record_cant_be_read(desk):
     desk.queued()
     (review_change._dir() / f"{desk.change.key}.json").write_text("{not json")
     assert "record can't be read" in _loop_view("a")["asks"]
+
+
+@pytest.mark.parametrize("during", ["a review", "a stopped loop's review", "a reply", "nothing"])
+def test_a_review_cut_off_by_a_restart_is_flagged_not_forgotten(desk, monkeypatch, during):
+    saved = {}
+
+    def cut(key):  # what is on disk at this moment is all the next server has
+        saved[key] = (review_loop._dir() / f"{key}.json").read_text()
+
+    if during == "a reply":
+        desk.script(("fix first", 0.1), answers=[("R1: wrong - no", False)])
+        monkeypatch.setattr(
+            desk.world, "reply", lambda *_a: cut("a") or ("R1: withdrawn - ok", 0.1)
+        )
+    elif during == "nothing":
+        desk.script(("ship", 0.1))
+    else:
+
+        def start(key, *_a):
+            desk.world.jobs[key] = review.Job("running", "claude", "t")
+
+        def sleep(_s):
+            cut("a")
+            review_loop.request_stop("a")
+
+        monkeypatch.setattr(desk.world, "start_review", start)
+        monkeypatch.setattr(desk.world, "sleep", sleep)
+    desk.queued()
+    if during != "nothing" and not during.startswith("a stopped"):
+        (review_loop._dir() / "a.json").write_text(saved["a"])
+    restart()
+    loop = review_loop.get("a")
+    assert loop.uncounted == (0 if during == "nothing" else 1)
+    if during in ("a review", "a reply"):
+        assert "cost is not known or counted" in review_loop.ask(loop)
+    restart()
+    assert review_loop.get("a").uncounted == loop.uncounted  # counted once
+
+
+def test_the_card_knows_when_the_raise_is_spent(desk):
+    from lumbergh.routers.review import _loop_view
+
+    desk.script(("ship", 1.5), ("ship", 1.5))
+    desk.queued()
+    desk.queued()
+    assert (_loop_view("a")["needs_cap"] is not None, _loop_view("a")["cap_used"]) == (True, False)
+    review_answer.answer("a", "go", None, "Billy", "card", 3.5)
+    review_auto.tick()
+    desk.queued()
+    assert (_loop_view("a")["needs_cap"] is not None, _loop_view("a")["cap_used"]) == (True, True)

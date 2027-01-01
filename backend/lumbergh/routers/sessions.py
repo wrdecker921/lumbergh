@@ -197,6 +197,22 @@ def find_venv_activate(workdir: Path) -> Path | None:
     return None
 
 
+def _check_launch(workdir: str | Path | None, launch_command: str) -> None:
+    """Every start of an agent passes here, before anything is killed or made. Refused (409)
+    when it would pick up the folder's newest Claude conversation while that is the review
+    loop's reviewer's (review_memory)."""
+    from lumbergh import review_memory
+
+    if not workdir or not re.search(r"\bclaude\b.*\s(--continue|-c)\b", launch_command):
+        return
+    if not review_memory.may_launch(str(workdir)):
+        raise HTTPException(
+            status_code=409,
+            detail="a review loop's reviewer is at work in this folder, and Claude started now "
+            "could pick up that conversation; try again when the review is done",
+        )
+
+
 def _start_agent_in_target(target: str, workdir: Path, launch_command: str) -> None:
     """Correlate a tmux target to its Lumbergh identity, activate a venv if found, and launch the agent.
 
@@ -251,7 +267,9 @@ def create_tmux_session(
 
     Raises:
         RuntimeError: If tmux session creation fails
+        HTTPException: If it may not start now (_check_launch)
     """
+    _check_launch(workdir, launch_command)
     result = subprocess.run(
         [TMUX_CMD, "new-session", "-d", "-s", name, "-c", str(workdir)],
         capture_output=True,
@@ -291,6 +309,7 @@ def create_tmux_window(
     Raises:
         RuntimeError: If tmux session/window creation fails
     """
+    _check_launch(workdir, launch_command)
     from lumbergh.tmux_pty import list_tmux_sessions
 
     live = {s["name"] for s in list_tmux_sessions()}
@@ -1004,7 +1023,14 @@ def _resolve_launch_command(agent_provider: str | None, *, fresh: bool = False) 
 
 
 def _relaunch_command(meta: dict) -> str:
-    """The command that starts a session's agent again. One the PR queue opened keeps its guard."""
+    """The command that starts a session's agent again, if it may start now (_check_launch)."""
+    launch = _agent_command(meta)
+    _check_launch(meta.get("workdir"), launch)
+    return launch
+
+
+def _agent_command(meta: dict) -> str:
+    """One the PR queue opened keeps its guard."""
     if meta.get("type") != "pr_review":
         return _resolve_launch_command(meta.get("agent_provider"))
     # A queue row rarely names a provider, and the guard works with Claude only —
@@ -1222,12 +1248,6 @@ def restart_agent_status(name: str):
     }
 
 
-def _reviewer_talks_in(workdir: str | None) -> bool:
-    from lumbergh import review
-
-    return bool(workdir) and review.review_root(str(workdir)) in review.live_talks.values()
-
-
 @router.post("/{name}/restart-agent")
 async def restart_agent(name: str, confirm: bool = False):
     """Light restart: /exit the agent, wait for the shell, relaunch with --continue.
@@ -1252,13 +1272,7 @@ async def restart_agent(name: str, confirm: bool = False):
             status_code=409, detail="Only an idle session can be restarted; let it finish first"
         )
     stored = get_stored_sessions().get(name, {})
-    if await asyncio.to_thread(_reviewer_talks_in, stored.get("workdir")):
-        raise HTTPException(
-            status_code=409,
-            detail="a review loop's reviewer is at work in its folder, and a restarted Claude "
-            "could pick up that conversation; restart it when the review is done",
-        )
-    launch_cmd = _relaunch_command(stored)
+    launch_cmd = await asyncio.to_thread(_relaunch_command, stored)
     try:
         await agent_restart.restart_agent(tmux_ref(name), launch_cmd)
     except agent_restart.RestartRefusedError as e:
@@ -1285,7 +1299,7 @@ async def reset_session(name: str):
 
     # Resolve the relaunch command before anything is killed: a refusal (the
     # queue guard) must leave the running session untouched, not a bare shell.
-    launch_cmd = _relaunch_command(session_meta)
+    launch_cmd = await asyncio.to_thread(_relaunch_command, session_meta)
 
     # Kill all windows in the session
     subprocess.run(
@@ -1503,7 +1517,7 @@ async def resume_session(name: str):
         raise HTTPException(status_code=400, detail=f"Session '{name}' has no workdir configured")
     workdir = Path(workdir_str)
 
-    launch_cmd = _relaunch_command(session_meta)
+    launch_cmd = await asyncio.to_thread(_relaunch_command, session_meta)
 
     if name in live:
         shell_pid = _get_pane_pid(name)

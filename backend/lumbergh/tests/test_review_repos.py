@@ -193,9 +193,9 @@ def test_the_final_reviewer_runs_on_the_model_set_for_lumberghs_repo(config, mon
     done = subprocess.CompletedProcess([], 0, '{"result": "SHIP"}', "")
     monkeypatch.setattr(review_repos, "repo_of", lambda _w: "/lumbergh")
     monkeypatch.setattr(ship_review.subprocess, "run", lambda cmd, **_k: seen.append(cmd) or done)
-    ship_review._run_reviewer("p", config.parent)
+    ship_review._run_reviewer("p", config.parent, ship_review._model())
     config.write_text(json.dumps({"/lumbergh": {"final_model": "sonnet"}}))
-    ship_review._run_reviewer("p", config.parent)
+    ship_review._run_reviewer("p", config.parent, ship_review._model())
     assert [cmd[cmd.index("--model") + 1] for cmd in seen] == ["opus", "sonnet"]
 
 
@@ -212,3 +212,23 @@ def test_the_receipt_says_which_model_gave_the_verdict(tmp_path, monkeypatch, mo
     assert text.splitlines()[0] == line
     assert (tmp_path / ("a" * 40)).read_text().splitlines()[2] == line
     assert ship_review.receipt("a" * 40, "a" * 40) == "SHIP"
+
+
+def test_the_receipt_names_the_model_that_ran_when_the_setting_changes_meanwhile(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("LUMBERGH_SHIP_REVIEWS", str(tmp_path))
+    setting, ran = ["haiku"], []
+
+    def run(_prompt, _workdir, model):
+        ran.append(model)
+        setting[0] = "opus"  # changed on the page while it runs
+        return "SHIP", 0.1
+
+    monkeypatch.setattr(ship_review, "_model", lambda: setting[0])
+    monkeypatch.setattr(ship_review, "_git", lambda *_a, **_k: "a" * 40)
+    monkeypatch.setattr(ship_review, "_run_reviewer", run)
+    ship_review.review("b", "t")
+    assert ran == ["haiku"]
+    receipt = (tmp_path / ("a" * 40)).read_text().splitlines()
+    assert (receipt[0], receipt[2]) == ("SHIP", "reviewer=claude haiku (default: opus)")
