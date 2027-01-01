@@ -726,7 +726,7 @@ def test_a_queued_with_no_review_to_come_leaves_the_card(
     monkeypatch.setattr(sessions, "get_session_workdir", lambda _n: "/w")
     monkeypatch.setattr(review_repos, "repo_of", lambda w: w)
     monkeypatch.setattr(review_repos, "of", lambda _r: ({"loop": loop_on}, True))
-    monkeypatch.setattr(review_auto, "waiting", lambda: ["tp-41"] if in_line else [])
+    monkeypatch.setattr(review_auto, "in_line", lambda _k: bool(in_line))
     monkeypatch.setattr(review_auto, "on_stage", broken)
     address = "192.168.1.9" if cause == "outside" else "127.0.0.1"
     client = TestClient(stage_client.app, client=(address, 50000))

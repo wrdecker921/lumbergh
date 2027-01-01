@@ -47,7 +47,7 @@ class AnswerError(Exception):
 def _in_line(loop: review_loop.Loop) -> bool:
     """Billy said go, and it waits for its turn."""
     went = loop.state != "running" and (loop.answer or {}).get("answer") == "go"
-    return went and loop.session in review_auto.waiting()
+    return went and review_auto.in_line(loop.key)
 
 
 def _loop_of(session: str) -> review_loop.Loop:

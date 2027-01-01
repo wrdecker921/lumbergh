@@ -394,3 +394,45 @@ def test_a_card_stays_when_the_record_cant_be_read(desk, monkeypatch):
     monkeypatch.setattr(work_feed, "_changes_seen", {})
     (review_change._dir() / f"{desk.change.key}.json").write_text("{not json")
     assert work_feed._elsewhere(review_loop.get("a")) is None
+
+
+def test_a_review_still_running_when_the_loop_stops_is_paid_for(desk, monkeypatch):
+    jobs = {}
+
+    def start(key, *_a):
+        desk.world.jobs[key] = jobs[key] = review.Job("running", "claude", "t")
+        review_loop.request_stop(key)
+
+    monkeypatch.setattr(desk.world, "start_review", start)
+    desk.queued()
+    assert review_loop.get("a").reason == "stopped by you"
+    assert desk.change.cost == 0
+    jobs["a"].cost_usd, jobs["a"].state = 0.6, "ready"
+    for _ in range(100):
+        if desk.change.cost:
+            break
+        time.sleep(0.05)
+    assert (desk.change.cost, review_loop.get("a").cost) == (0.6, 0.6)
+
+
+def test_a_go_for_a_worktrees_loop_leaves_the_sessions_own_request(desk):
+    commit(desk.wt, "work")
+    assert "queued, 0 ahead" in review_auto.on_stage("a", "queued", time.time())
+    other = review_loop.Loop("folder-x", str(desk.wt), "a", 1, 2.0, state="done", reason="x")
+    assert review_auto.carry_on(other) == 1
+    assert [review_auto._key(e) for e in review_auto._line] == ["a", "folder-x"]
+    assert "queued, 0 ahead" in review_auto.on_stage("a", "queued", time.time())
+    review_auto.on_stage("a", "building", time.time())
+    assert [review_auto._key(e) for e in review_auto._line] == ["folder-x"]
+    assert "queued, 1 ahead" in review_auto.on_stage("a", "queued", time.time())
+    review_auto.take_out(other)
+    assert [review_auto._key(e) for e in review_auto._line] == ["a"]
+
+
+def test_the_panel_opens_when_the_record_cant_be_read(desk):
+    from lumbergh.routers.review import _loop_view
+
+    desk.script(("fix first", 0.1))
+    desk.queued()
+    (review_change._dir() / f"{desk.change.key}.json").write_text("{not json")
+    assert "record can't be read" in _loop_view("a")["asks"]

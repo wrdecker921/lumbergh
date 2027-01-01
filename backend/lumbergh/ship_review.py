@@ -102,7 +102,8 @@ def receipt(tree: str, base: str | None = None) -> str | None:
 
 
 def write_receipt(tree: str, verdict: str, text: str, base: str = "") -> Path:
-    """Line 1 the verdict, line 2 ``base=<commit>`` (what the diff was from), then the review."""
+    """Line 1 the verdict, line 2 ``base=<commit>`` (what the diff was from), then the review, which
+    begins with who gave it (_reviewed_by)."""
     path = receipts_dir() / tree
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
@@ -122,6 +123,14 @@ def _model() -> str:
     from lumbergh import review_repos
 
     return review_repos.of(review_repos.repo_of(str(REPO)))[0]["final_model"]
+
+
+def _reviewed_by() -> str:
+    """Line 3 of the receipt: a weaker reviewer than the default must not go unnoticed."""
+    from lumbergh import review_repos
+
+    model, default = _model(), review_repos.DEFAULTS["final_model"]
+    return f"reviewer=claude {model}" + ("" if model == default else f" (default: {default})")
 
 
 def _run_reviewer(prompt: str, workdir: Path) -> tuple[str, float | None]:
@@ -153,6 +162,7 @@ def review(base: str, target: str) -> tuple[str, str, float | None]:
         verdict, text, cost = _review(base, target)
     except Exception as e:
         verdict, text, cost = "HOLD", f"The review could not run: {e}", None
+    text = f"{_reviewed_by()}\n\n{text}"
     write_receipt(tree, verdict, text, base)
     return verdict, text, cost
 

@@ -135,11 +135,16 @@ class Remembered:
         review.live_talks[talk.id] = review.review_root(self._workdir)
         try:
             result = once(talk)
-            _keep(self._workdir, talk)
-            return result
         except BaseException:
             _clear(talk.id)
             forget(self._workdir)
             raise
+        else:
+            try:
+                _keep(self._workdir, talk)
+            except Exception:  # the review is done and paid for; only the memory is lost
+                logger.warning("could not keep the reviewer's conversation", exc_info=True)
+                _clear(talk.id)
+            return result
         finally:
             review.live_talks.pop(talk.id, None)

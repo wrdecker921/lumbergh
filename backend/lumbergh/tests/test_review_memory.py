@@ -228,3 +228,14 @@ def test_a_failed_run_says_what_it_used(desk, claude, monkeypatch):  # noqa: F81
     with pytest.raises(review.ReviewError) as e:
         one(desk)
     assert e.value.cost == 1.2
+
+
+def test_a_conversation_that_cant_be_kept_costs_only_the_memory(desk, claude, monkeypatch):  # noqa: F811
+    def full(*_a):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(review_memory.shutil, "move", full)
+    assert one(desk)[:2] == (OK.strip(), 0.4)
+    assert claude.left() == ["-the-folder", "session-env", "the-sessions-own.jsonl"]
+    one(desk)
+    assert "--session-id" in claude.cmds[-1]

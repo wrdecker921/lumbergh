@@ -316,6 +316,20 @@ def _charge(loop: Loop, cost: float | None, review_done: bool = False) -> None:
         review_change.charge(loop.workdir, cost or 0.0, review_done)
 
 
+def _charge_later(loop: Loop, job: review.Job) -> None:
+    """The loop stopped waiting for a review that still runs: it is paid for all the same."""
+
+    def wait() -> None:
+        while job.state == "running":
+            time.sleep(0.2)
+        try:
+            _charge(loop, job.cost_usd)
+        except Exception:
+            logger.warning("could not count a review of %s", loop.key, exc_info=True)
+
+    threading.Thread(target=wait, daemon=True, name=f"review-cost-{loop.key}").start()
+
+
 def cap_needed(loop: Loop, last_cost: float) -> float | None:
     """The least cost limit a go needs for one more review, when this one has no room."""
     last = (loop.rounds[-1].get("cost") if loop.rounds else None) or last_cost
@@ -462,6 +476,7 @@ def _review(loop, ports, scope, timeout) -> tuple[review.Job | None, str | None]
     _waiting(loop, "the review")
     ports.start_review(loop.key, loop.workdir, note, this_scope)
     if not _wait(loop, ports, lambda: ports.job(loop.key).state != "running", timeout):
+        _charge_later(loop, ports.job(loop.key))
         return None, _stopped_or(loop, "the review did not finish in time")
     job = ports.job(loop.key)
     if job.state != "ready":

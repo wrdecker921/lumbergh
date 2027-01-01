@@ -197,3 +197,18 @@ def test_the_final_reviewer_runs_on_the_model_set_for_lumberghs_repo(config, mon
     config.write_text(json.dumps({"/lumbergh": {"final_model": "sonnet"}}))
     ship_review._run_reviewer("p", config.parent)
     assert [cmd[cmd.index("--model") + 1] for cmd in seen] == ["opus", "sonnet"]
+
+
+@pytest.mark.parametrize(
+    ("model", "line"),
+    [("opus", "reviewer=claude opus"), ("haiku", "reviewer=claude haiku (default: opus)")],
+)
+def test_the_receipt_says_which_model_gave_the_verdict(tmp_path, monkeypatch, model, line):
+    monkeypatch.setenv("LUMBERGH_SHIP_REVIEWS", str(tmp_path))
+    monkeypatch.setattr(ship_review, "_model", lambda: model)
+    monkeypatch.setattr(ship_review, "_git", lambda *_a, **_k: "a" * 40)
+    monkeypatch.setattr(ship_review, "_review", lambda *_a: ("SHIP", "fine", 0.1))
+    _verdict, text, _cost = ship_review.review("b", "t")
+    assert text.splitlines()[0] == line
+    assert (tmp_path / ("a" * 40)).read_text().splitlines()[2] == line
+    assert ship_review.receipt("a" * 40, "a" * 40) == "SHIP"

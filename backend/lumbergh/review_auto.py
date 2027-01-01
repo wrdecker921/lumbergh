@@ -81,10 +81,21 @@ def waiting() -> list[str]:
         return [e["session"] for e in _line]
 
 
+def _key(entry: dict) -> str:
+    """The loop an entry is for. A session can have two in line: its own, and one on a
+    worktree it owns, which only a go puts there."""
+    return entry.get("resume") or entry["session"]
+
+
+def in_line(key: str) -> bool:
+    with _guard:
+        return any(_key(e) == key for e in _line)
+
+
 def carry_on(loop: review_loop.Loop) -> int:
     """Billy said go: put the loop in line to carry on. How many are ahead of it."""
     with _guard:
-        _line[:] = [e for e in _line if e["session"] != loop.session]
+        _line[:] = [e for e in _line if _key(e) != loop.key]
         _line.append({"session": loop.session, "at": time.time(), "resume": loop.key})
         _save()
         ahead = len(_line) - 1
@@ -96,17 +107,17 @@ def take_out(loop: review_loop.Loop) -> None:
     """Billy's newest answer replaces the go this loop waited in line with."""
     with _guard:
         if any(e.get("resume") == loop.key for e in _line):
-            _leave(loop.session, "left the line, Billy answered again")
+            _leave(loop.key, "left the line, Billy answered again")
 
 
-def _leave(session: str, why: str, gone: bool = True) -> None:
-    """``gone``: False leaves a loop that Billy's go carries on where it is."""
+def _leave(key: str, why: str, gone: bool = True) -> None:
+    """``key``: as _key gives it, a session's name for its own. ``gone``: False leaves a loop that Billy's go carries on where it is."""
     with _guard:
         before = len(_line)
-        _line[:] = [e for e in _line if e["session"] != session or (not gone and e.get("resume"))]
+        _line[:] = [e for e in _line if _key(e) != key or (not gone and e.get("resume"))]
         if len(_line) != before:
             _save()
-            logger.info("queued review of %s: %s", session, why)
+            logger.info("queued review of %s: %s", key, why)
 
 
 def _refuse(session: str, at: float, why: str) -> None:
@@ -142,13 +153,13 @@ def on_stage(session: str, stage: str, at: float) -> str | None:
         _refuse(session, at, why)
         return f"no new review loop: {why}"
     with _guard:
-        mine = next((e for e in _line if e["session"] == session), None)
+        mine = next((e for e in _line if _key(e) == session), None)
         if mine:
             mine["at"] = at  # it keeps its place
         else:
             _line.append({"session": session, "at": at})
         _save()
-        place = waiting().index(session)
+        place = [_key(e) for e in _line].index(session)
     _start_worker()
     if review_loop.running(session):
         return "its review loop is running; work that loop does not cover is reviewed after it"
@@ -157,7 +168,7 @@ def on_stage(session: str, stage: str, at: float) -> str | None:
 
 def _carrying_on(session: str) -> bool:
     with _guard:
-        return any(e["session"] == session and e.get("resume") for e in _line)
+        return any(e.get("resume") == session for e in _line)
 
 
 def not_coming(session: str, at: float) -> bool:
@@ -169,7 +180,7 @@ def not_coming(session: str, at: float) -> bool:
     workdir = str(get_session_workdir(session))
     if not review_repos.of(review_repos.repo_of(workdir))[0]["loop"]:
         return False
-    if session not in waiting():  # an earlier request may still have its place
+    if not in_line(session):  # an earlier request may still have its place
         said_stage.refuse_queued(session, at)
     return True
 
@@ -244,7 +255,7 @@ def _settle() -> None:
     for e in entries:
         session = e["session"]
         if session not in known:
-            _leave(session, "left the line, the session is gone")
+            _leave(_key(e), "left the line, the session is gone")
             continue
         if e.get("resume"):
             continue
@@ -257,7 +268,7 @@ def _settle() -> None:
         elif ended:
             with _guard:
                 for mine in _line:
-                    if mine["session"] == session:
+                    if _key(mine) == session:
                         mine["weighed"] = ended
 
 
@@ -318,7 +329,7 @@ def _overtaken(session: str, last: review_loop.Loop | None) -> bool:
     """What changed while a loop was made ready: the session said another stage, a review
     was started by hand, or a loop on it ran and ended since ``last`` was weighed."""
     return (
-        session not in waiting()
+        not in_line(session)
         or review.busy()
         or review_loop.any_running()
         or review_loop.get(session) is not last
@@ -410,7 +421,7 @@ def _resume(entry: dict) -> bool:
     session = entry["session"]
     loop = review_loop.get(entry["resume"])
     if loop is None or loop.state == "running" or (loop.answer or {}).get("answer") != "go":
-        _leave(session, "left the line, its loop was started again by hand")
+        _leave(entry["resume"], "left the line, its loop was started again by hand")
         return False
     try:
         scope = review.Scope(**(loop.scope or {}))
@@ -418,14 +429,14 @@ def _resume(entry: dict) -> bool:
             scope = whole_change(loop.workdir)
         ports = ports_for(loop)
         with _guard:
-            if review.busy() or review_loop.any_running() or session not in waiting():
+            if review.busy() or review_loop.any_running() or not in_line(loop.key):
                 return False
             review_loop.resume(loop, ports, scope)
-            _leave(session, "its review loop carries on")
+            _leave(loop.key, "its review loop carries on")
     except Exception as e:
         logger.warning("the review loop of %s could not carry on", session, exc_info=True)
         review_loop.fail(loop, f"could not carry on: {getattr(e, 'detail', None) or e}")
-        _leave(session, "could not carry on")
+        _leave(loop.key, "could not carry on")
         return False
     return True
 
