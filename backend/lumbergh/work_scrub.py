@@ -195,6 +195,10 @@ def _flag_why(flag: str, on: bool) -> str | None:
     return "Needs your answer" if flag == "needs_you" else "Problem"
 
 
+# On a flag: real file paths, links and findings.
+_FLAG_REAL = frozenset({"attach", "findings", "review", "diff"})
+
+
 class Scrubber:
     def __init__(self, namer: Namer):
         self.n = namer
@@ -246,8 +250,7 @@ class Scrubber:
                 "item": self.name(e["item"]),
                 "why": _flag_why(e["flag"], bool(e.get("on"))),
             }
-            out.pop("attach", None)  # real file paths
-            return out
+            return {k: v for k, v in out.items() if k not in _FLAG_REAL}
         if k == "send":
             return self.send(e)
         if k == "blurb":
@@ -282,11 +285,12 @@ def originals(events: list[dict]) -> set[str]:
             add(s.get("name"), s.get("repo"), s.get("parent"), s.get("branch"), s.get("ticket"))
         for i in e.get("items", []) if k == "snapshot" else []:
             add(i.get("item"), i.get("repo"), i.get("branch"), i.get("ticket"))
-            add(*((i.get("needs_you") or {}).get("attach") or []))
+            needs = i.get("needs_you") or {}
+            add(needs.get("review"), *(needs.get("attach") or []))
         for x in e.get("sends", []) if k == "snapshot" else [e] if k == "send" else []:
             add(x.get("from"), x.get("to"))
         if k in ("stage", "flag", "review"):
-            add(e.get("item"), e.get("reviewer"), *(e.get("attach") or []))
+            add(e.get("item"), e.get("reviewer"), e.get("review"), *(e.get("attach") or []))
             if k == "stage" and str(e.get("note") or "").startswith("ship/"):
                 add(e.get("note"))
         if k == "blurb":

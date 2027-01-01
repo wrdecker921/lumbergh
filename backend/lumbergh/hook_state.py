@@ -32,6 +32,9 @@ _states: dict[str, tuple[SessionState, float]] = {}
 # When each session's last Stop arrived. Not the time in _states: an idle_prompt
 # notification sets that too, about a minute after the turn ended.
 _turn_ended: dict[str, float] = {}
+# Sessions whose "blocked" is a reply that asked the user something (mark_waiting), not a
+# prompt on the screen: there, typing is the answer.
+_asked: set[str] = set()
 # Hook events arrive on the server's worker threads and the idle monitor forgets states
 # from the event loop: every change and save of _states happens under this lock.
 _lock = threading.RLock()
@@ -63,14 +66,16 @@ def load(path: Path | None = None) -> None:
     _path = path
     try:
         saved = json.loads(path.read_text())
-        loaded = {name: (SessionState(st), float(at)) for name, (st, at) in saved.items()}
+        loaded = {name: (SessionState(e[0]), float(e[1])) for name, e in saved.items()}
+        asked = {name for name, e in saved.items() if len(e) > 2 and e[2] == "asked"}
         oldest = time.time() - restore_max_age()
         loaded = {name: entry for name, entry in loaded.items() if entry[1] >= oldest}
-    except (OSError, ValueError, TypeError, AttributeError):
+    except (OSError, ValueError, TypeError, AttributeError, LookupError):
         # Unreadable or not {name: [state, time]}: start empty rather than not start.
         return
     with _lock:
         _states.update(loaded)
+        _asked.update(asked & loaded.keys())
 
 
 def _save() -> None:
@@ -79,22 +84,26 @@ def _save() -> None:
         return
     try:
         tmp = _path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({n: [s.value, at] for n, (s, at) in _states.items()}))
+        rows = {
+            n: [s.value, at, *(["asked"] if n in _asked else [])] for n, (s, at) in _states.items()
+        }
+        tmp.write_text(json.dumps(rows))
         tmp.replace(_path)
     except OSError:
         pass
 
 
-def _set(name: str, state: SessionState | None) -> None:
+def _set(name: str, state: SessionState | None, asked: bool = False) -> None:
     with _lock:
-        before = _states.get(name)
+        before = (_states[name][0], name in _asked) if name in _states else (None, False)
+        (_asked.add if asked else _asked.discard)(name)
         if state is None:
             _states.pop(name, None)
             _turn_ended.pop(name, None)
         else:
             _states[name] = (state, time.time())
         # Write only when what a session reports changes, not on every tool call.
-        if (before[0] if before else None) is not state:
+        if before != (state, asked):
             _save()
 
 
@@ -132,8 +141,13 @@ def record(name: str, event: str, notification_type: str | None = None) -> str:
 def mark_waiting(name: str) -> str:
     """The turn ended by asking the user for something (see last_reply.asks_billy):
     the same "needs you" a permission prompt gives, until the next prompt."""
-    _set(name, SessionState.BLOCKED)
+    _set(name, SessionState.BLOCKED, asked=True)
     return f"set:{SessionState.BLOCKED.value}"
+
+
+def asked_in_reply(name: str) -> bool:
+    """It is blocked by a reply that asked the user something, not by a prompt on its screen."""
+    return name in _asked
 
 
 def current(name: str) -> SessionState | None:

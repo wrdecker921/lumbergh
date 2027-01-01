@@ -19,6 +19,9 @@ Event format, version 1 (one JSON object each, ``t`` in epoch seconds):
 
 ``attach`` is there only when a said needs-you came with files (`lb stage --attach`): their
 absolute paths on this machine. An item's needs_you in the snapshot carries it the same way.
+When a review loop waits for Billy, needs_you carries ``answers`` (what POST
+/api/sessions/{name}/answer takes), ``findings`` (the open ones: id severity text), ``review``
+(the last review's file) and ``diff`` (Lumbergh's page with the change's diff).
 
 A view keeps nothing beyond what these build, so replaying a recorded file from the
 start gives exactly what the live view showed.
@@ -257,6 +260,10 @@ def _loop_facts(name: str) -> dict | None:
         "started_at": _epoch(loop.started_at),
         "finished_at": _epoch(loop.finished_at),
         "ask": review_loop.ask(loop),
+        "answer": (loop.answer or {}).get("answer"),
+        "open": review_loop.open_brief(loop) if loop.state != "running" else [],
+        "review": loop.rounds[-1].get("path") if loop.rounds else None,
+        "diff": review_loop.diff_link(loop),
     }
 
 
@@ -459,10 +466,13 @@ def _session_events(ps: dict, cs: dict, now: float) -> list[dict]:
     return out
 
 
+_FLAG_KEYS = ("why", "attach", "findings", "review", "diff")
+
+
 def _flag_changed(was: dict, now_f: dict) -> bool:
     if bool(was.get("on")) != now_f["on"]:
         return True
-    return now_f["on"] and any(was.get(k) != now_f.get(k) for k in ("why", "attach"))
+    return now_f["on"] and any(was.get(k) != now_f.get(k) for k in _FLAG_KEYS)
 
 
 def _item_events(pi: dict, ci: dict, now: float) -> list[dict]:

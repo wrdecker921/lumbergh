@@ -251,6 +251,10 @@ when it exists, so the settings stay out of the repo and out of every other shel
   a fresh review of the whole change, you fix what you confirm, and again until it says ship
   or a limit is reached. With nothing changed, or nothing since a clean ship, it starts none
   and says so. Elsewhere it only says the stage. Nothing pushes or ships.
+- A loop that stops short of a clean ship waits for Billy's recorded answer, and nothing else
+  moves it on: not typing in the session, not a new `queued`. He answers on its card (the Review
+  panel) or through the PC: `lb answer <session> go|stop|pivot [--note "<his words>"]`. A
+  session never runs `lb answer` itself; the server takes it only from a coordinator.
 - Ask for Billy only for a new look or layout, with a mock or screenshot attached, or for a
   change to the goal: `lb stage <session> <stage> --needs-you "<one line>" --attach <file>`
   (`--attach` can be repeated).

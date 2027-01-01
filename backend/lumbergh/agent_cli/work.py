@@ -1,4 +1,5 @@
-"""`lb stage` says where a piece of work stands; `lb work record` saves the work feed.
+"""`lb stage` says where a piece of work stands; `lb answer` passes on Billy's answer to a
+review loop; `lb work record` saves the work feed.
 
 `lb stage <session> <stage>` (or `lb stage <stage>` from inside a session, which reads
 $LUMBERGH_SESSION) stores the stage with the session. The board shows it while it is
@@ -24,6 +25,7 @@ from lumbergh.agent_cli.toon import render_object
 from lumbergh.work_state import STAGES
 
 _STAGE_HELP = _COMMAND_HELP["stage"]
+_ANSWER_HELP = _COMMAND_HELP["answer"]
 _WORK_HELP = _COMMAND_HELP["work"]
 
 
@@ -70,6 +72,26 @@ def run_stage(positional: list, flags: dict) -> int:
     pairs.extend(("attach", path) for path in d.get("attach") or [])
     if d.get("review"):
         pairs.append(("review", d["review"]))
+    _emit(render_object(pairs))
+    return 0
+
+
+def run_answer(positional: list, flags: dict) -> int:
+    if len(positional) != 2:
+        return _err("give a session and go, stop or pivot", _ANSWER_HELP, 2)
+    session, what = positional
+    body = {
+        "answer": what,
+        "note": flags.get("--note"),
+        "as_session": os.environ.get("LUMBERGH_SESSION") or None,
+    }
+    resp = _request("POST", f"/api/sessions/{session}/answer", json=body, timeout=30)
+    d = resp.json()
+    if resp.status_code >= 400:
+        detail = d.get("detail", {})
+        msg = detail.get("error") if isinstance(detail, dict) else str(detail)
+        return _err(msg or f"server said {resp.status_code}", _ANSWER_HELP, 1)
+    pairs = [(k, d[k]) for k in ("session", "answer", "note", "by", "from", "did") if d.get(k)]
     _emit(render_object(pairs))
     return 0
 

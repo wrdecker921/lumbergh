@@ -133,7 +133,9 @@ def test_a_needs_list_goes_straight_to_needs_you(monkeypatch):
     monkeypatch.setattr(agent, "_live_names", lambda: ["s"])
     states = []
     real = hook_state._set
-    monkeypatch.setattr(hook_state, "_set", lambda n, st: states.append(st) or real(n, st))
+    monkeypatch.setattr(
+        hook_state, "_set", lambda n, st, **kw: states.append(st) or real(n, st, **kw)
+    )
     app = FastAPI()
     app.include_router(agent.router)
     try:

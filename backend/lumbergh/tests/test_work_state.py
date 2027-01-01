@@ -431,14 +431,30 @@ def test_input_from_lumbergh_answers_a_session_without_hooks():
     assert ws.derive(facts(said=asked, input_at=NOW - 100), NOW)["needs_you"]["on"] is False
 
 
-def test_a_loop_needing_you_is_cleared_by_an_answer_or_newer_work():
+@pytest.mark.parametrize(
+    "since",
+    [
+        {"prompt_at": NOW - 100},
+        {"input_at": NOW - 100},
+        {"prompt_at": NOW - 100, "state": "working", "state_since": NOW - 90},
+        {"said": said("building", at=NOW - 60)},
+        {"said": said("queued", at=NOW - 60), "in_line": True},
+        {"job": job("running", started=NOW - 30)},
+    ],
+)
+def test_only_a_recorded_answer_clears_a_loops_needs_you(since):
+    """Typing in the pane, a stage the session says, or another review is not approval."""
     ended = loop("done", "the session needs your decision (NEEDS FROM BILLY)", finished=NOW - 600)
-    assert ws.derive(facts(loop=ended), NOW)["needs_you"]["on"] is True
-    assert ws.derive(facts(loop=ended, prompt_at=NOW - 100), NOW)["needs_you"]["on"] is False
-    newer_said = said("building", at=NOW - 60)
-    assert ws.derive(facts(loop=ended, said=newer_said), NOW)["needs_you"]["on"] is False
-    newer_job = job("running", started=NOW - 30)
-    assert ws.derive(facts(loop=ended, job=newer_job), NOW)["needs_you"]["on"] is False
+    assert ws.derive(facts(loop=ended, **since), NOW)["needs_you"]["on"] is True
+    for answer in ("go", "stop", "pivot"):
+        f = facts(loop={**ended, "answer": answer}, **since)
+        assert ws.derive(f, NOW)["needs_you"]["on"] is False
+
+
+def test_a_shipped_change_asks_nothing_more():
+    ended = loop("done", "the session needs your decision (NEEDS FROM BILLY)", finished=NOW - 600)
+    f = facts(loop=ended, shipped=True, shipped_at=NOW - 10)
+    assert ws.derive(f, NOW)["needs_you"]["on"] is False
 
 
 def test_a_ship_that_left_files_unreviewed_is_a_problem():
@@ -479,7 +495,17 @@ def test_a_loops_line_for_you_is_the_reason_shown():
     line = "review loop stopped in round 3 of 3: reached 3 rounds. 1 open: R1"
     for state in ("done", "interrupted"):
         ended = {**loop(state, "reached 3 rounds; still open"), "ask": line}
-        assert ws.derive(facts(loop=ended), NOW)["needs_you"] == {"on": True, "why": line}
+        ended |= {"open": [{"id": "R1"}], "review": "/r.md", "diff": "/session/x?tab=git"}
+        # Shown even while the session is stopped at its own list of questions.
+        for state_now in ("idle", "blocked"):
+            assert ws.derive(facts(loop=ended, state=state_now), NOW)["needs_you"] == {
+                "on": True,
+                "why": line,
+                "answers": ["go", "stop", "pivot"],
+                "findings": [{"id": "R1"}],
+                "review": "/r.md",
+                "diff": "/session/x?tab=git",
+            }
 
 
 def test_a_queued_review_that_ran_no_longer_shows_queued():
@@ -502,8 +528,7 @@ def test_queued_said_after_a_limit_is_no_answer_from_billy():
     ended = {**loop("done", "cost limit: $2", finished=NOW - 100), "ask": "x"}
     f = facts(said=said("queued", at=NOW - 50), loop=ended)
     assert ws.derive(f, NOW)["needs_you"]["on"] is True
-    assert ws.derive({**f, "in_line": True}, NOW)["needs_you"]["on"] is False
-    assert ws.derive({**f, "prompt_at": NOW - 80}, NOW)["needs_you"]["on"] is False
+    assert ws.derive({**f, "prompt_at": NOW - 80}, NOW)["needs_you"]["on"] is True
 
 
 def test_queued_said_after_an_interrupted_loop_leaves_its_problem_up():

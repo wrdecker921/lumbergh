@@ -79,6 +79,9 @@ class World:
             raise text
         return text, cost
 
+    def reopen(self, key):
+        self.jobs[key].state = "ready"
+
     def response(self, job):
         return getattr(job, "response_text", "")
 

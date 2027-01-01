@@ -69,6 +69,7 @@ FLAGS = {
     "prefs": {"--reason"},
     "todo": {"--repo", "--description"},
     "stage": {"--note", "--needs-you", "--attach"},
+    "answer": {"--note"},
     "work": {"--seconds", "--since", "--until", "--out", "--map"},
 }
 _BOOL_FLAGS = {
@@ -170,6 +171,11 @@ _COMMAND_HELP = {
         '[--note "<what it is on>"] [--needs-you "<why>" [--attach <file>]...]  '
         "(inside a session, the session may be left out: $LUMBERGH_SESSION; `queued` starts "
         "a review loop if the repo has them on)"
+    ),
+    "answer": (
+        'lb answer <session> go|stop|pivot [--note "<his words>"]  (Billy\'s answer to a review '
+        "loop that waits for him, and only his: go carries it on, stop parks it, pivot sends the "
+        "note to the session as the new goal)"
     ),
     "work": (
         "lb work record <file.jsonl> [--seconds N]  (saves the work board's event feed, "
@@ -305,6 +311,7 @@ def main(argv=None) -> int:
         "prefs": lambda: _cmd_prefs(positional, flags),
         "todo": lambda: _cmd_todo(positional, flags),
         "stage": lambda: _cmd_stage(positional, flags),
+        "answer": lambda: _cmd_answer(positional, flags),
         "work": lambda: _cmd_work(positional, flags),
     }
     handler = dispatch.get(command)
@@ -601,6 +608,12 @@ def _cmd_stage(positional, flags) -> int:
     from lumbergh.agent_cli import work as work_cli
 
     return work_cli.run_stage(positional, flags)
+
+
+def _cmd_answer(positional, flags) -> int:
+    from lumbergh.agent_cli import work as work_cli
+
+    return work_cli.run_answer(positional, flags)
 
 
 def _cmd_work(positional, flags) -> int:

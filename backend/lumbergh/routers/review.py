@@ -2,6 +2,7 @@
 lumbergh.review). Every endpoint is a sync def: they run git and tmux."""
 
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -10,7 +11,10 @@ from pydantic import BaseModel, Field, ValidationError
 
 from lumbergh import (
     agent_restart,
+    hook_state,
     review,
+    review_auto,
+    review_change,
     review_checks,
     review_loop,
     review_pr,
@@ -60,10 +64,24 @@ def review_status(name: str):
         "reviewers": {k: v["label"] for k, v in review.reviewers().items()},
         "default": review.DEFAULT_REVIEWER,
         "lastReviewed": review.last_reviewed(name),
-        "loop": review_loop.as_dict(review_loop.get(key)),
+        "loop": _loop_view(key),
         "worktrees": _unowned_worktrees(workdir) if workdir else [],
         "pr": review_pr.summary(review_pr.find(workdir)) if workdir else None,
         "prMoved": _pr_moved(workdir, job),
+    }
+
+
+def _loop_view(key: str) -> dict | None:
+    """A loop with what its card needs to ask Billy: what is open, and where the diff is."""
+    loop = review_loop.get(key)
+    if loop is None:
+        return None
+    return {
+        **(review_loop.as_dict(loop) or {}),
+        "asks": review_loop.ask(loop) if review_loop.waits_for_billy(loop) else None,
+        "parked": review_loop.parked(loop),
+        "open": review_loop.open_brief(loop) if loop.state != "running" else [],
+        "diff": review_loop.diff_link(loop),
     }
 
 
@@ -124,10 +142,11 @@ def start_review(name: str, body: StartBody | None = None):
     return {"job": review.as_dict(job)}
 
 
-def _hand_back(key: str, session: str, prompt: str | None = None):
+def _hand_back(key: str, session: str, prompt: str | None = None, answering: bool = False):
     """Type the hand-back line for review ``key`` into ``session`` (one with Claude
     running, idle). The line points at the saved review; nothing else is typed. A review
-    loop passes its own line (fix what you confirm) as ``prompt``."""
+    loop passes its own line (fix what you confirm) as ``prompt``. ``answering``: it carries
+    Billy's answer, so a session that ended its turn by asking him may take it too."""
     job = review.get(key)
     if not job or job.state != "ready" or not job.path:
         raise HTTPException(status_code=409, detail="no finished review to send")
@@ -139,7 +158,8 @@ def _hand_back(key: str, session: str, prompt: str | None = None):
             status_code=409, detail=f"{session} has no Claude running to answer the review"
         )
     state = idle_monitor.get_state(session)
-    if state is not SessionState.IDLE:
+    asked = answering and state is SessionState.BLOCKED and hook_state.asked_in_reply(session)
+    if state is not SessionState.IDLE and not asked:
         raise _NotIdle(session, state)
     line = prompt or review.handback_prompt(job.path, pr=job.pr, folder=job.folder)
     if not send_text(tmux_ref(session), line):
@@ -171,8 +191,9 @@ class _NotIdle(HTTPException):
 
 
 def _loop_hand_back(key: str, session: str, prompt: str) -> None:
+    loop = review_loop.get(key)
     try:
-        _hand_back(key, session, prompt)
+        _hand_back(key, session, prompt, answering=bool(loop and loop.answering))
     except _NotIdle as e:
         raise review_loop.NotIdleError(str(e.detail)) from e
     except HTTPException as e:
@@ -261,7 +282,7 @@ def folder_status(path: str):
         "mainBase": review.main_base(folder),
         "recentCommits": review.recent_commits(folder),
         "lastReviewed": review.last_reviewed(key),
-        "loop": review_loop.as_dict(review_loop.get(key)),
+        "loop": _loop_view(key),
         "pr": review_pr.summary(review_pr.find(folder)),
     }
 
@@ -395,18 +416,27 @@ def _start_loop(key: str, workdir: str, session: str, body: LoopBody, folder: st
         session=session,
         max_rounds=body.max_rounds,
         cost_limit=body.cost_limit,
-    )
-    ports = review_loop.LivePorts(
-        _loop_hand_back,
-        folder=folder,
         reviewer=body.reviewer or review.DEFAULT_REVIEWER,
-        owner=session if folder else None,  # the fixing session's row shows the loop
-        goal=review_pr.goal(review_pr.find(workdir)),
+        folder=folder,
     )
+    waiting = review_loop.get(key)
     try:
-        review_loop.start(loop, ports, _scope(body))
+        review_loop.start(loop, review_auto.ports_for(loop), _scope(body))
     except review_loop.LoopError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+    if waiting and review_loop.waits_for_billy(waiting):
+        # Starting another by hand is his answer to the one that waited: kept as such.
+        with review_change.edit(workdir) as change:
+            change.answers.append(
+                {
+                    "answer": "go",
+                    "note": "started a new loop from the Review dialog",
+                    "by": "Billy",
+                    "from": "card",
+                    "at": datetime.now(tz=UTC).isoformat(),
+                    "session": session,
+                }
+            )
     return {"loop": review_loop.as_dict(loop)}
 
 

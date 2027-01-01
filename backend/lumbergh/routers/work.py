@@ -6,6 +6,9 @@ POST /api/sessions/{name}/stage  `lb stage`: say a session's stage, with a note 
                                  needs-you reason and its files; `queued` also starts
                                  a review loop where the repo asks for it (review_auto)
 
+POST /api/sessions/{name}/answer `lb answer` and the Review panel: Billy's go, stop or pivot
+                                 to a review loop that waits for him (review_answer)
+
 The event format is in lumbergh.work_feed. Pages reach these by relative URL, so a
 backend on another port (a demo on 8422) serves its own board unchanged.
 """
@@ -19,7 +22,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from lumbergh import caller, comms, review_auto, said_stage, work_feed
+from lumbergh import caller, comms, review_answer, review_auto, said_stage, work_feed, work_state
 from lumbergh.work_state import STAGES
 
 logger = logging.getLogger(__name__)
@@ -100,6 +103,35 @@ def say_stage(name: str, body: StageBody, request: Request):
         if body.stage == "queued":
             _not_coming(name, record["at"])
     return {"session": name, **record, "ended_sends": ended, "review": queued}
+
+
+class AnswerBody(BaseModel):
+    answer: str
+    note: str | None = Field(default=None, max_length=review_answer.NOTE_MAX)
+    # The session `lb answer` ran in ($LUMBERGH_SESSION), if any: who passes the answer on.
+    as_session: str | None = Field(default=None, max_length=200)
+
+
+@router.post("/api/sessions/{name}/answer")
+def answer_loop(name: str, body: AnswerBody, request: Request):
+    """Only Billy answers: from a card, or through a coordinator that runs `lb answer` for
+    him. A session at work can't approve a loop, its own or another's."""
+    from lumbergh.routers.sessions import get_stored_sessions
+
+    if not caller.is_nearby(request):  # a go starts paid reviews with nobody looking
+        why = "answers are only taken from this machine or over Tailscale"
+        raise HTTPException(status_code=403, detail={"error": why})
+    by = body.as_session
+    if by:
+        meta = get_stored_sessions().get(by) or {}
+        if work_state.kind_of(by, meta.get("workdir"), meta.get("kind")) != "coordinator":
+            why = f"{by} can't answer for Billy; he answers on the card or through the PC"
+            raise HTTPException(status_code=403, detail={"error": why})
+    source = "PC" if "x-lumbergh-agent-token" in request.headers else "card"
+    try:
+        return review_answer.answer(name, body.answer, body.note, by or "Billy", source)
+    except review_answer.AnswerError as e:
+        raise HTTPException(status_code=e.status, detail={"error": str(e)}) from e
 
 
 def _not_coming(name: str, at: float) -> None:

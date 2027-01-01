@@ -24,7 +24,8 @@ Facts, per session (every key optional unless noted):
     said: {stage, note, needs_you, attach, at}
     job: {state, verdict, started_at, finished_at, error, findings}   (review.Job)
     loop: {state, reason, rounds, waiting, started_at, finished_at,
-           ask}                     (review_loop.Loop; ask: its line for Billy, review_loop.ask)
+           ask, answer, open, review, diff}   (review_loop.Loop; ask: its line for Billy,
+           review_loop.ask; answer: his recorded answer, the only thing that clears it)
     receipt: SHIP|HOLD              ship receipt for the tip's tree
     shipped: bool, shipped_at       prod contains the tip, and the branch has commits
     in_line: bool                   waits for a review loop to start (review_auto)
@@ -141,19 +142,18 @@ def _same_tip(facts: dict, reviewed: str | None) -> bool:
     return not (head and reviewed) or head == reviewed
 
 
-def answered(facts: dict, kind: str, at: float | None) -> bool:
-    """Evidence that someone answered the question asked at ``at``: a prompt after the
+def answered(facts: dict, at: float | None) -> bool:
+    """Evidence that someone answered what the session asked with --needs-you at ``at`` (a
+    review loop takes only a recorded answer, lumbergh.review_answer): a prompt after the
     asking turn ended (hooks), or input sent from Lumbergh after it (sessions without
     hooks). The screen's guess is not evidence: a restarted idle monitor calls every
     pane working for its first seconds. A said --needs-you comes from a tool call
     inside the asking turn, so for it the turn must have ended first (said_stage stamps
-    turn_ended_at on the Stop after it); a loop asks once that turn is already over."""
+    turn_ended_at on the Stop after it)."""
     if at is None:
         return False
-    asked_end: float | None = float(at)
-    if kind == "said":
-        ended = (facts.get("said") or {}).get("turn_ended_at")
-        asked_end = float(ended) if ended else None
+    ended = (facts.get("said") or {}).get("turn_ended_at")
+    asked_end = float(ended) if ended else None
     prompt = facts.get("prompt_at")
     if prompt is not None and asked_end is not None and float(prompt) > asked_end:
         return True
@@ -265,23 +265,28 @@ def _said_after_loop(facts: dict, said: dict | None) -> float:
     return float(said.get("at") or 0)
 
 
-def _needs_you(facts: dict, said: dict | None) -> tuple[str | None, list[str]]:
-    """(why, the files that go with it)."""
-    state = facts.get("state")
-    if state == "blocked":
-        return facts.get("needs_answer") or "waiting at a prompt", []
-    if said and said.get("needs_you") and not answered(facts, "said", said.get("at")):
-        return str(said["needs_you"]), list(said.get("attach") or [])
+def _needs_you(facts: dict, said: dict | None) -> tuple[str | None, dict]:
+    """(why, what goes with it: the files of a said ask, a loop's open findings and diff).
+
+    A loop that waits for Billy shows first, over a prompt on the screen too: it is the one
+    that takes a recorded answer. Only that answer, or the change having shipped, clears it."""
     loop = facts.get("loop") or {}
-    end = float(loop.get("finished_at") or 0)
-    said_since = _said_after_loop(facts, said) > end
-    moved_on = said_since or float((facts.get("job") or {}).get("started_at") or 0) > end
-    asks = _loop_asks(loop) and not moved_on
-    if asks and not answered(facts, "loop", loop.get("finished_at")):
-        return loop.get("ask") or f"review loop: {loop.get('reason')}", []
+    if _loop_asks(loop) and not loop.get("answer") and not facts.get("shipped"):
+        with_it = {
+            "answers": ["go", "stop", "pivot"],
+            "findings": loop.get("open") or [],
+            "review": loop.get("review"),
+            "diff": loop.get("diff"),
+        }
+        return loop.get("ask") or f"review loop: {loop.get('reason')}", with_it
+    if facts.get("state") == "blocked":
+        return facts.get("needs_answer") or "waiting at a prompt", {}
+    if said and said.get("needs_you") and not answered(facts, said.get("at")):
+        attach = list(said.get("attach") or [])
+        return str(said["needs_you"]), {"attach": attach} if attach else {}
     if facts.get("pr_waiting"):
-        return 'merged PR waiting for "ship"', []
-    return None, []
+        return 'merged PR waiting for "ship"', {}
+    return None, {}
 
 
 def _problem(facts: dict, stage: str, said: dict | None, now: float) -> str | None:
@@ -321,7 +326,7 @@ def derive(facts: dict, now: float) -> dict:
     said_wins = said and derived != "shipped" and not _queue_spent(facts, said)
     if said and said_wins and float(said.get("at") or 0) >= float(evidence_at or 0):
         stage, by, stage_at, why = said["stage"], "said", float(said["at"]), "said"
-    needs, attach = _needs_you(facts, said)
+    needs, with_it = _needs_you(facts, said)
     problem = _problem(facts, stage, said, now)
     loop = facts.get("loop") or {}
     job = facts.get("job") or {}
@@ -342,7 +347,7 @@ def derive(facts: dict, now: float) -> dict:
         "needs_you": {
             "on": needs is not None,
             "why": needs,
-            **({"attach": attach} if attach else {}),
+            **with_it,
         },
         "problem": {"on": problem is not None, "why": problem},
         "blurb": blurb_of(facts, now),

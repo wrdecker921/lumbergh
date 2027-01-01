@@ -104,8 +104,9 @@ _AGENT_TOKEN_PREFIXES = ("/api/agent", "/api/bill", "/api/worktrees", "/api/work
 _AGENT_TOKEN_PATHS = ("/api/sessions", "/api/comms", "/api/review/repos")
 
 
-# `lb stage` says one session's stage: that one verb under a session, by exact shape.
-_AGENT_TOKEN_SESSION_VERBS = ("stage",)
+# `lb stage` says one session's stage and `lb answer` passes on Billy's answer to its review
+# loop: those two verbs under a session, by exact shape.
+_AGENT_TOKEN_SESSION_VERBS = ("stage", "answer")
 
 
 def _agent_token_covers(path: str) -> bool:

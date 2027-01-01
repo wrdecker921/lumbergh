@@ -14,6 +14,9 @@ it); the session asks for Billy's decision (NEEDS FROM BILLY), rejects every fin
 commits nothing, or does not answer in time; the review fails; Stop. A loop running
 when the server stops comes back as interrupted.
 
+A loop that ended needing Billy waits for his recorded answer (review_answer) and nothing
+else: after a go the same loop carries on (resume), its rounds and findings kept.
+
 The cost limit counts the reviewer runs only - the cost Claude reports for each review.
 The working session's own turns while fixing are not included: Claude Code does not
 report a cost for an interactive turn, only tokens in its transcript. On a Max plan the
@@ -30,6 +33,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
+from urllib.parse import quote
 
 from lumbergh import review, review_reply
 from lumbergh.last_reply import billy_list
@@ -77,12 +81,26 @@ class Loop:
     # session's answer"; None once it ends.
     waiting: str | None = None
     round: int = 0  # the round it is in, or stopped in (its review may not have finished)
+    # Billy's answer to how it ended (review_answer), None while it waits for one; and every
+    # answer it got, since a go carries the same loop on.
+    answer: dict | None = None
+    answers: list[dict] = field(default_factory=list)
+    # A go's words are still to be told to the session (or its next hand-back is).
+    answering: bool = False
+    change: str | None = None  # review_change.Change.key
+    # How it was started, to carry it on the same way after a go.
+    auto: bool = False  # by `lb stage queued` (review_auto), not by hand
+    reviewer: str = review.DEFAULT_REVIEWER
+    run_checks: bool = True
+    folder: str | None = None
+    scope: dict | None = None
 
 
 class Ports(Protocol):
     def start_review(self, key: str, workdir: str, note: str | None, scope: review.Scope): ...
     def job(self, key: str) -> review.Job | None: ...
     def hand_back(self, key: str, session: str, prompt: str) -> None: ...
+    def reopen(self, key: str) -> None: ...
     def response(self, job: review.Job) -> str: ...
     def reply(
         self, workdir: str, prompt: str, budget: float, should_stop: Callable[[], bool]
@@ -115,9 +133,12 @@ def get(key: str) -> Loop | None:
     loop = _loops.get(key)
     if loop is None:
         try:
-            loop = Loop(**json.loads((_dir() / f"{key}.json").read_text()))
+            data = json.loads((_dir() / f"{key}.json").read_text())
+            loop = Loop(**data)
         except (OSError, ValueError, TypeError):
             return None
+        if "answer" not in data:
+            _answered_before(loop)
         if loop.state == "running":  # the server stopped mid-loop
             loop.state, loop.reason = "interrupted", "the server restarted during the loop"
             loop.waiting = None
@@ -126,6 +147,20 @@ def get(key: str) -> Loop | None:
             _save(loop)
         _loops[key] = loop
     return loop
+
+
+def _answered_before(loop: Loop) -> None:
+    """A loop saved before answers were recorded: a prompt after its end was the answer
+    then, and it must not ask again now."""
+    from lumbergh import said_stage
+
+    prompt = said_stage.prompt_at(loop.session) if loop.state != "running" else None
+    ended = datetime.fromisoformat(loop.finished_at).timestamp() if loop.finished_at else None
+    if prompt and ended and prompt > ended:
+        at = datetime.fromtimestamp(prompt, tz=UTC).isoformat()
+        loop.answer = {"answer": "typed", "note": None, "by": None, "from": None, "at": at}
+    if loop.state != "running":
+        _save(loop)  # once: a prompt from now on is no answer
 
 
 def mark_interrupted() -> None:
@@ -204,6 +239,24 @@ def shipped_prompt(path: str, folder: str) -> str:
 def _cap(text: str, n: int) -> str:
     text = " ".join(str(text).split())
     return text if len(text) <= n else text[: n - 1] + "…"
+
+
+def _billys_words(loop: Loop) -> str:
+    """What Billy said with each go, for the session and every review after it."""
+    said = [
+        f"after round {a.get('round') or 0} he said go"
+        + (f": {a['note']}" if a.get("note") else "")
+        for a in loop.answers
+        if a["answer"] == "go"
+    ]
+    return f"Billy, the user, was asked and answered: {'; '.join(said)}." if said else ""
+
+
+def _answer_for_session(loop: Loop) -> str:
+    words = _billys_words(loop) if loop.answering else ""
+    if not words:
+        return ""
+    return f" {words} Do what he says about these findings and about what you asked him."
 
 
 def _finding_note(r: dict, f: dict, cap: int = 300) -> str:
@@ -294,7 +347,10 @@ def drive(
     _loops[loop.key] = loop
     _save(loop)
     try:
-        loop.reason = _rounds(loop, ports, scope, review_timeout, idle_timeout, answer_timeout)
+        why = _carry_on(loop, ports, idle_timeout, answer_timeout) if loop.answering else None
+        loop.reason = why or _rounds(
+            loop, ports, scope, review_timeout, idle_timeout, answer_timeout
+        )
     except Exception as e:  # never leave a ghost loop running
         logger.warning("review loop for %s failed", loop.key, exc_info=True)
         loop.reason = f"the loop failed: {e}"
@@ -321,6 +377,24 @@ def drive(
     return loop
 
 
+def _carry_on(loop, ports, idle_timeout, answer_timeout) -> str | None:
+    """After a go: what the last round left with the session comes first. Findings it never
+    got, never answered, or asked Billy about are handed to it with his words. None to go on
+    to the next review."""
+    last = loop.rounds[-1] if loop.rounds else None
+    if not last or last.get("verdict") == "ship" or not last.get("findings"):
+        return None
+    if "answers" in last and not last.get("asks"):
+        return None
+    job = ports.job(loop.key)
+    if not job or job.path != last.get("path"):
+        return None  # another review has run here since: the next round tells it all
+    for stale in ("answers", "asks", "outcomes", "head_after"):
+        last.pop(stale, None)
+    ports.reopen(loop.key)
+    return _fix(loop, ports, job, idle_timeout, answer_timeout)
+
+
 def _rounds(loop, ports, scope, review_timeout, idle_timeout, answer_timeout) -> str:
     """Round after round until one returns why the loop ends."""
     while True:
@@ -340,9 +414,9 @@ def _review(loop, ports, scope, timeout) -> tuple[review.Job | None, str | None]
     """One fresh review; (the job, None) to go on, or (None, why the loop ends)."""
     n = loop.round = len(loop.rounds) + 1
     if n == 1:
-        note, this_scope = None, scope
+        note, this_scope = _billys_words(loop) or None, scope
     else:
-        note = _recheck_note(loop)
+        note = "\n".join(filter(None, [_billys_words(loop), _recheck_note(loop)]))
         this_scope = review.Scope(
             kind="since", commit=loop.base, uncommitted=scope.uncommitted, paths=scope.paths
         )
@@ -389,13 +463,15 @@ def _fix(loop, ports, job, idle_timeout, answer_timeout) -> str | None:
     """Hand the review back and wait for the answer; None to go on to the next round."""
     entry = loop.rounds[-1]
     prompt = handback_prompt(job.path, entry["round"], loop.max_rounds, loop.workdir)
+    prompt += _answer_for_session(loop)
 
     def try_send(prompt=prompt):
         try:
             ports.hand_back(loop.key, loop.session, prompt)
-            return True
         except NotIdleError:
             return False
+        loop.answering = False
+        return True
 
     _waiting(loop, "the session to be idle")
     if not _wait(loop, ports, try_send, idle_timeout):
@@ -494,6 +570,7 @@ def _ship_left(loop, ports, job, done, idle_timeout, answer_timeout) -> str:
     def try_send():
         try:
             ports.hand_back(loop.key, loop.session, prompt)
+            loop.answering = False
             return True
         except NotIdleError:
             return False
@@ -525,9 +602,63 @@ def _ship_left(loop, ports, job, done, idle_timeout, answer_timeout) -> str:
     return f"{left}: {confirmed} confirmed{', and it needs your decision (NEEDS FROM BILLY)' if asks else ''}"
 
 
+def waits_for_billy(loop: Loop) -> bool:
+    """It ended needing him, and he has not answered."""
+    return loop.answer is None and ask(loop) is not None
+
+
+def parked(loop: Loop) -> bool:
+    """He stopped it, by an answer or with Stop while it ran: only he carries it on."""
+    if loop.state == "running":
+        return False
+    if loop.answer:
+        return loop.answer["answer"] == "stop"
+    return loop.stop_requested or (loop.reason or "").startswith("stopped by you")
+
+
+def record_answer(loop: Loop, record: dict) -> None:
+    loop.answer = {**record, "round": loop.round or len(loop.rounds)}
+    loop.answers.append(loop.answer)
+    _save(loop)
+
+
 OPEN_SHOWN = 3
 OPEN_LABEL_MAX = 80
 ASK_MAX = 400
+
+
+def open_findings(loop: Loop) -> list[dict]:
+    """The findings nobody fixed or withdrew, in order, once each, earlier rounds' disputed
+    ones last."""
+    left: dict[str, dict] = {}
+    last = loop.rounds[-1] if loop.rounds else {}
+    committed = bool(last.get("head_after")) and last["head_after"] != last.get("head")
+    answers = {a["id"]: a["verdict"] for a in last.get("answers", [])}
+    for f in last.get("findings", []):
+        withdrawn = last.get("outcomes", {}).get(f["id"], {}).get("state") == "withdrawn"
+        if not withdrawn and not (committed and answers.get(f["id"]) == "confirmed"):
+            left[review.finding_label(f)] = f
+    for label, severity in _disputed(loop).items():
+        left.setdefault(label, {"id": None, "severity": severity, "text": label})
+    return list(left.values())
+
+
+def open_brief(loop: Loop) -> list[dict]:
+    return [
+        {"id": f.get("id"), "severity": f.get("severity"), "text": review.finding_label(f)}
+        for f in open_findings(loop)
+    ]
+
+
+def diff_link(loop: Loop) -> str | None:
+    """Lumbergh's own page with the diff of the change under review: everything the last
+    review read, and what the session has committed since."""
+    page = f"/session/{quote(loop.session, safe='')}?tab=git&focus=panel"
+    last = loop.rounds[-1] if loop.rounds else {}
+    head = last.get("head_after") or last.get("head")
+    if loop.base and head and loop.base != head:
+        return f"{page}&compare={loop.base}..{head}"
+    return page
 
 
 def _still_open(loop: Loop) -> str:
@@ -538,19 +669,12 @@ def _still_open(loop: Loop) -> str:
     last = loop.rounds[-1]
     if last.get("asks"):
         return str(last["asks"])
+    left = [review.finding_label(f) for f in open_findings(loop)]
     committed = bool(last.get("head_after")) and last["head_after"] != last.get("head")
-    answers = {a["id"]: a["verdict"] for a in last.get("answers", [])}
-    left: dict[str, None] = {}  # in order, once each
-    for f in last.get("findings", []):
-        withdrawn = last.get("outcomes", {}).get(f["id"], {}).get("state") == "withdrawn"
-        fixed = committed and answers.get(f["id"]) == "confirmed"
-        if not withdrawn and not fixed:
-            left[review.finding_label(f)] = None
-    left.update(dict.fromkeys(_disputed(loop)))
     parts = []
     if left:
         more = len(left) - OPEN_SHOWN
-        shown = "; ".join(_cap(label, OPEN_LABEL_MAX) for label in list(left)[:OPEN_SHOWN])
+        shown = "; ".join(_cap(label, OPEN_LABEL_MAX) for label in left[:OPEN_SHOWN])
         parts.append(f"{len(left)} open: {shown}" + (f"; and {more} more" if more > 0 else ""))
     elif not last.get("findings") and last.get("verdict") != "ship":
         parts.append(f"no findings could be read from the last review: {last.get('path')}")
@@ -585,6 +709,7 @@ def fail(loop: Loop, why: str) -> None:
     """Record a loop that could not even start, so its end is seen like any other."""
     loop.state, loop.reason = "done", f"the loop failed: {why}"
     loop.finished_at = datetime.now(tz=UTC).isoformat()
+    loop.answer = None  # a go that could not be carried out is asked again
     _loops[loop.key] = loop
     _save(loop)
 
@@ -646,6 +771,9 @@ class LivePorts:
     def reply(self, workdir, prompt, budget, should_stop):
         return review_reply.run(workdir, prompt, budget, should_stop)
 
+    def reopen(self, key):
+        review.mark(key, "ready")
+
     def response(self, job):
         try:
             return Path(job.response_path).read_text() if job.response_path else ""
@@ -664,15 +792,37 @@ class LivePorts:
 
 def start(loop: Loop, ports: Ports, scope: review.Scope) -> Loop:
     """Begin a loop in a background thread; one per key."""
+    from lumbergh import review_change
+
     check_limits(loop.max_rounds, loop.cost_limit)
+    loop.change = review_change.key_of(loop.workdir)
+    loop.scope = asdict(scope)
     with _guard:
         if running(loop.key):
             raise LoopError("a review loop is already running here")
         _loops[loop.key] = loop
+    _begin(loop, ports, scope)
+    return loop
+
+
+def resume(loop: Loop, ports: Ports, scope: review.Scope) -> None:
+    """Carry an ended loop on after Billy's go, with its rounds, cost and earlier findings."""
+    with _guard:
+        if running(loop.key):
+            raise LoopError("a review loop is already running here")
+        loop.state, loop.reason, loop.finished_at = "running", None, None
+        loop.stop_requested, loop.answer, loop.answering = False, None, True
+        loop.scope = asdict(scope)
+        if loop.base and scope.kind == "since" and scope.commit:
+            loop.base = scope.commit  # the branch may have been rebased while it waited
+        _loops[loop.key] = loop
+    _begin(loop, ports, scope)
+
+
+def _begin(loop: Loop, ports: Ports, scope: review.Scope) -> None:
     threading.Thread(
         target=drive, args=(loop, ports, scope), daemon=True, name=f"review-loop-{loop.key}"
     ).start()
-    return loop
 
 
 def reset() -> None:

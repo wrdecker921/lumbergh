@@ -127,6 +127,7 @@ export default function SessionDetail() {
 
   // A bookmark can open a given arrangement (?tab=prs&focus=panel); read once.
   const [linkView] = useState(() => readViewParams(window.location.search))
+  const [linkSession] = useState(name) // its commits mean nothing in another session
   useEffect(() => {
     if (linkView.focus) setFocus(linkView.focus)
   }, [linkView, setFocus])
@@ -686,6 +687,7 @@ export default function SessionDetail() {
           onJumpToTodos={handleJumpToTodos}
           onFocusTerminal={handleFocusTerminal}
           resetTrigger={gitTabResetTrigger}
+          compare={name === linkSession ? linkView.compare : undefined}
         />
       )}
       {mobileTab === 'files' && (
@@ -882,6 +884,7 @@ export default function SessionDetail() {
               onJumpToTodos={handleJumpToTodos}
               onFocusTerminal={handleFocusTerminal}
               resetTrigger={gitTabResetTrigger}
+              compare={name === linkSession ? linkView.compare : undefined}
               maximized={maximized}
             />
           )}

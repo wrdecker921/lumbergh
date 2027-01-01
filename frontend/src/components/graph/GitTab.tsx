@@ -23,6 +23,8 @@ interface Props {
   onJumpToTodos?: () => void
   resetTrigger?: number
   maximized?: boolean
+  /** Open on the diff between two commits (a link's ?compare=). */
+  compare?: { base: string; head: string }
 }
 
 export default function GitTab({
@@ -34,8 +36,12 @@ export default function GitTab({
   onJumpToTodos,
   resetTrigger,
   maximized,
+  compare,
 }: Props) {
-  const [selection, setSelection] = useState<Selection>({ commit: null, compare: null })
+  const [selection, setSelection] = useState<Selection>({
+    commit: compare?.base ?? null,
+    compare: compare?.head ?? null,
+  })
   const [graphRefreshTrigger, setGraphRefreshTrigger] = useState(0)
   const [commitSelectVersion, setCommitSelectVersion] = useState(0)
 

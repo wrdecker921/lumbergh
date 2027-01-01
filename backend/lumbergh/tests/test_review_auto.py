@@ -183,7 +183,7 @@ def test_a_limit_or_a_stop_is_never_gone_around_by_a_new_loop(desk, monkeypatch,
 
 
 @pytest.mark.parametrize("reason", ["cost limit: $2 used of $2", "stopped by you"])
-def test_queued_by_the_turn_a_limit_cut_into_needs_a_new_prompt(desk, monkeypatch, reason):
+def test_queued_by_the_turn_a_limit_cut_into_needs_a_recorded_answer(desk, monkeypatch, reason):
     """neon r1: Stop doesn't end the session's turn. It went on, said queued as CLAUDE.md
     asks, and got a new loop with a new budget seconds after Billy's Stop."""
     say("a")
@@ -193,23 +193,41 @@ def test_queued_by_the_turn_a_limit_cut_into_needs_a_new_prompt(desk, monkeypatc
     loop.finished_at = review_loop.datetime.now(tz=review_loop.UTC).isoformat()
     assert say("a").startswith("no new review loop")
     assert review_auto.waiting() == []
-    monkeypatch.setattr(review_auto.said_stage, "prompt_at", lambda _n: time.time())
+    review_auto.said_stage.note_hook("a", "UserPromptSubmit")  # typing is no answer
+    monkeypatch.setattr(idle_monitor, "last_input_at", lambda _n: time.time())
+    assert say("a").startswith("no new review loop")
+    review_loop.record_answer(loop, {"answer": "stop"})
+    assert say("a") == "no new review loop: Billy stopped it; it needs his go or pivot first"
+    review_loop.record_answer(loop, {"answer": "pivot"})
     assert say("a").startswith("review loop queued")
     assert review_auto.tick() == "a"
 
 
 @pytest.mark.usefixtures("desk")
-def test_a_reply_before_anyone_looked_at_the_cut_loop_still_counts():
-    """ship review of bundle/loop: the loop was stamped as ended by the first look at it,
-    which was the `queued` itself, so Billy's go-ahead before it was refused."""
-    review_loop._save(review_loop.Loop("a", "/w", "a", 3, 2.0, round=2))
-    review_loop.reset()
-    review_auto.resume()  # the server starts; no board or review page is open
+def test_a_loop_from_before_answers_were_recorded_does_not_ask_again():
+    """It was answered the old way, by a prompt after its end. One that was not still asks,
+    and a prompt from now on is no answer."""
+    old = review_loop.Loop("a", "/w", "a", 3, 2.0, round=2, state="done", reason="cost limit")
+    old.finished_at = review_loop.datetime.now(tz=review_loop.UTC).isoformat()
+
+    def saved_by_the_old_server():
+        data = review_loop.as_dict(old)
+        for new in ("answer", "answers"):
+            del data[new]
+        review_loop._dir().mkdir(parents=True, exist_ok=True)
+        (review_loop._dir() / "a.json").write_text(json.dumps(data))
+        review_loop.reset()
+
+    saved_by_the_old_server()
+    assert review_loop.waits_for_billy(review_loop.get("a"))
     time.sleep(0.01)
     review_auto.said_stage.note_hook("a", "UserPromptSubmit")
+    review_loop.reset()
+    assert review_loop.waits_for_billy(review_loop.get("a"))
+    saved_by_the_old_server()
+    assert not review_loop.waits_for_billy(review_loop.get("a"))
     time.sleep(0.01)
     assert say("a").startswith("review loop queued")
-    assert review_auto.tick() == "a"
 
 
 def _shipped_loop(desk, monkeypatch, now_work):

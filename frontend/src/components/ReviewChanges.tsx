@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import MarkdownPreview from '@uiw/react-markdown-preview'
 import { ClipboardCheck, Loader2, Plus, X } from 'lucide-react'
 import { getApiBase } from '../config'
+import { LoopAnswer, type LoopAsk } from './ReviewAnswer'
 
 export interface ReviewJob {
   state: 'running' | 'ready' | 'error' | 'sent' | 'answered' | 'dismissed'
@@ -32,8 +33,7 @@ export interface ReviewJob {
 
 /** A review loop (backend lumbergh.review_loop): review, the session fixes what it
  * confirms, review again, until ship or a limit. */
-export interface ReviewLoop {
-  session: string
+export interface ReviewLoop extends LoopAsk {
   max_rounds: number
   cost_limit: number
   state: string // running | done | interrupted
@@ -179,7 +179,14 @@ function startFrom(target: Target, req: StartRequest) {
   )
 }
 
-function look(job: ReviewJob | null) {
+function look(job: ReviewJob | null, loop: ReviewLoop | null) {
+  if (loop?.asks && job?.state !== 'running')
+    return {
+      running: false,
+      ready: true,
+      label: 'Review needs you',
+      title: `${loop.asks} Open it to answer: go, stop or pivot`,
+    }
   const running = job?.state === 'running'
   const ready = job?.state === 'ready' || job?.state === 'error'
   if (running)
@@ -249,7 +256,7 @@ function ReviewButton({
   }
 
   const looping = loop?.state === 'running'
-  const { running, ready, label, title } = looping ? loopLook(loop) : look(job)
+  const { running, ready, label, title } = looping ? loopLook(loop) : look(job, loop)
   const onClick = () => {
     if (ready) setOpen(true)
     else if (!running) setAsking(true)
@@ -347,7 +354,19 @@ function OpenReview({
     return (
       <LoopPanel target={target} loop={loop} onClose={onClose} onStopped={() => void refresh()} />
     )
-  if (!job) return null
+  const answered = () => {
+    onClose()
+    void refresh()
+  }
+  if (!job)
+    // A loop that ended before any review ran.
+    return loop ? (
+      <Modal onClose={onClose}>
+        <div className="p-4">
+          <LoopAnswer loop={loop} onAnswered={answered} />
+        </div>
+      </Modal>
+    ) : null
   return (
     <ReviewPanel
       target={target}
@@ -356,10 +375,7 @@ function OpenReview({
       onClose={onClose}
       onAnother={onAnother}
       prMoved={prMoved}
-      onDone={() => {
-        onClose()
-        void refresh()
-      }}
+      onDone={answered}
     />
   )
 }
@@ -855,6 +871,7 @@ function ReviewPanel({
       </div>
       <div className="flex-1 overflow-y-auto px-4 py-3 text-sm" data-testid="review-panel">
         <CutNote job={job} />
+        {loop && <LoopAnswer loop={loop} onAnswered={onDone} />}
         <LoopSummary loop={loop} />
         <PrMovedNote moved={prMoved} />
         {job.state === 'error' ? (

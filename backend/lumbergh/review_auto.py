@@ -10,7 +10,8 @@ starts the next in the order they arrived. The line is kept on disk: a restart c
 with it. A session that says `queued` again while its own loop runs stays in line too.
 After a clean ship it gets another loop only if the work has moved since the last round
 read it. After any other ending (a limit, a failure, his Stop) a new loop would go
-around what ended it: `queued` is then refused until the session has had a new prompt.
+around what ended it: `queued` is then refused until Billy has answered (review_answer).
+His go puts the ended loop itself back in this line, to carry on (carry_on).
 With nothing changed there is nothing to review, and no loop. A refused `queued` no longer
 shows as the session's stage.
 
@@ -27,10 +28,18 @@ import json
 import logging
 import subprocess
 import threading
+import time
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from lumbergh import review, review_loop, review_pr, review_repos, said_stage, work_state
+from lumbergh import (
+    review,
+    review_change,
+    review_loop,
+    review_pr,
+    review_repos,
+    said_stage,
+)
 from lumbergh.constants import CONFIG_DIR
 
 if TYPE_CHECKING:
@@ -42,7 +51,8 @@ POLL_SECONDS = 3.0
 NOTHING = "nothing to review: no changes"
 
 # {"session", "at"}, first in line first; "weighed": the end of the loop whose work was
-# compared with the folder (_settle).
+# compared with the folder (_settle); "resume": the key of an ended loop that Billy's go
+# carries on, which nothing the session says takes out.
 _line: list[dict] = []
 _guard = threading.RLock()
 _worker: threading.Thread | None = None
@@ -69,10 +79,22 @@ def waiting() -> list[str]:
         return [e["session"] for e in _line]
 
 
-def _leave(session: str, why: str) -> None:
+def carry_on(loop: review_loop.Loop) -> int:
+    """Billy said go: put the loop in line to carry on. How many are ahead of it."""
+    with _guard:
+        _line[:] = [e for e in _line if e["session"] != loop.session]
+        _line.append({"session": loop.session, "at": time.time(), "resume": loop.key})
+        _save()
+        ahead = len(_line) - 1
+    _start_worker()
+    return ahead
+
+
+def _leave(session: str, why: str, gone: bool = True) -> None:
+    """``gone``: False leaves a loop that Billy's go carries on where it is."""
     with _guard:
         before = len(_line)
-        _line[:] = [e for e in _line if e["session"] != session]
+        _line[:] = [e for e in _line if e["session"] != session or (not gone and e.get("resume"))]
         if len(_line) != before:
             _save()
             logger.info("queued review of %s: %s", session, why)
@@ -96,12 +118,14 @@ def on_stage(session: str, stage: str, at: float) -> str | None:
     from lumbergh.routers.sessions import get_session_workdir
 
     if stage != "queued":
-        _leave(session, f"left the line, it said {stage}")
+        _leave(session, f"left the line, it said {stage}", gone=False)
         return None
     workdir = str(get_session_workdir(session))
     settings, _usable = review_repos.of(review_repos.repo_of(workdir))
     if not settings["loop"]:
         return None
+    if _carrying_on(session):
+        return "its review loop is about to carry on, as Billy answered"
     why = _covered(review_loop.get(session), at)
     if not why and not review_loop.running(session) and _nothing_to_review(workdir):
         why = NOTHING
@@ -120,6 +144,11 @@ def on_stage(session: str, stage: str, at: float) -> str | None:
     if review_loop.running(session):
         return "its review loop is running; work that loop does not cover is reviewed after it"
     return f"review loop queued, {place} ahead of it"
+
+
+def _carrying_on(session: str) -> bool:
+    with _guard:
+        return any(e["session"] == session and e.get("resume") for e in _line)
 
 
 def not_coming(session: str, at: float) -> bool:
@@ -141,7 +170,11 @@ def resume() -> None:
     review_loop.mark_interrupted()
     try:
         data = json.loads(_file().read_text())
-        kept = [{"session": str(e["session"]), "at": float(e["at"])} for e in data]
+        kept = [
+            {"session": str(e["session"]), "at": float(e["at"])}
+            | ({"resume": str(e["resume"])} if e.get("resume") else {})
+            for e in data
+        ]
     except FileNotFoundError:
         return
     except (OSError, ValueError, TypeError, KeyError):
@@ -202,6 +235,8 @@ def _settle() -> None:
         if session not in known:
             _leave(session, "left the line, the session is gone")
             continue
+        if e.get("resume"):
+            continue
         loop = review_loop.get(session)
         ended = loop.finished_at if loop and loop.state != "running" else None
         # The folder is read once for each ended loop, not at every look: _start reads it
@@ -227,11 +262,13 @@ def _covered(loop: review_loop.Loop | None, at: float, weigh: bool = True) -> st
     ended = _epoch(loop.finished_at)
     shipped = (loop.reason or "").startswith("reviewer says ship")
     if not shipped or loop.stop_requested or review_loop.ask(loop):
-        # Asked during the loop, or after it by a turn that was already running (a Stop
-        # doesn't end the session's turn): nobody has said to go on.
-        if at > ended and _prompted_since(loop.session, ended):
+        said = (loop.answer or {}).get("answer")
+        if said == "stop":
+            return "Billy stopped it; it needs his go or pivot first"
+        if said is None:
+            return "its last loop ended without a clean ship; it needs Billy's answer first"
+        if not shipped and at > ended:
             return None
-        return "its last loop ended without a clean ship; it needs Billy's word first"
     if weigh and _same_work(loop):
         return "its loop reviewed exactly this work"
     return None
@@ -255,16 +292,6 @@ def _same_work(loop: review_loop.Loop) -> bool:
     return False
 
 
-def _prompted_since(session: str, ended: float) -> bool:
-    from lumbergh.idle_monitor import idle_monitor
-
-    facts = {
-        "prompt_at": said_stage.prompt_at(session),
-        "input_at": idle_monitor.last_input_at(session),
-    }
-    return work_state.answered(facts, "loop", ended)
-
-
 def _overtaken(session: str, last: review_loop.Loop | None) -> bool:
     """What changed while a loop was made ready: the session said another stage, a review
     was started by hand, or a loop on it ran and ended since ``last`` was weighed."""
@@ -282,6 +309,8 @@ def _start(entry: dict) -> bool:
     session = entry["session"]
     if session not in idle_monitor.live_targets():
         return False  # nobody to hand the review to; it keeps its place
+    if entry.get("resume"):
+        return _resume(entry)
 
     # Its own loop may have ended since _settle looked, by a Stop or a limit: ask again, and
     # below start only while that answer still holds.
@@ -295,6 +324,7 @@ def _start(entry: dict) -> bool:
         session=session,
         max_rounds=1,
         cost_limit=review_loop.DEFAULT_COST,
+        auto=True,
     )
     try:
         settings = _prepare(loop)
@@ -307,7 +337,7 @@ def _start(entry: dict) -> bool:
         if not review.anything_to_review(loop.workdir, scope.commit or "HEAD"):
             _refuse(session, entry["at"], NOTHING)  # it changed while it waited
             return False
-        ports = _ports(loop.workdir, settings)
+        ports = ports_for(loop)
         with _guard:
             if _overtaken(session, last):
                 return False
@@ -325,6 +355,31 @@ def _start(entry: dict) -> bool:
     return True
 
 
+def _resume(entry: dict) -> bool:
+    """Carry on the loop that Billy said go to."""
+    session = entry["session"]
+    loop = review_loop.get(entry["resume"])
+    if loop is None or loop.state == "running" or (loop.answer or {}).get("answer") != "go":
+        _leave(session, "left the line, its loop was started again by hand")
+        return False
+    try:
+        scope = review.Scope(**(loop.scope or {}))
+        if loop.auto or not loop.scope:
+            scope = whole_change(loop.workdir)
+        ports = ports_for(loop)
+        with _guard:
+            if review.busy() or review_loop.any_running():
+                return False
+            review_loop.resume(loop, ports, scope)
+            _leave(session, "its review loop carries on")
+    except Exception as e:
+        logger.warning("the review loop of %s could not carry on", session, exc_info=True)
+        review_loop.fail(loop, f"could not carry on: {getattr(e, 'detail', None) or e}")
+        _leave(session, "could not carry on")
+        return False
+    return True
+
+
 def _prepare(loop: review_loop.Loop) -> dict | None:
     """Fill in the loop from its repo's settings; None when it is not to start now."""
     from lumbergh.routers.sessions import get_session_workdir
@@ -336,17 +391,21 @@ def _prepare(loop: review_loop.Loop) -> dict | None:
             _leave(loop.session, "left the line, its repo's loop setting is off")
         return None  # a settings file broken by a bad edit does not cost it its place
     loop.max_rounds = settings["rounds"]
+    loop.reviewer, loop.run_checks = settings["reviewer"], settings["checks"]
     return settings
 
 
-def _ports(workdir: str, settings: dict) -> review_loop.LivePorts:
+def ports_for(loop: review_loop.Loop) -> review_loop.LivePorts:
+    """The real world for a loop, as the loop says it was started."""
     from lumbergh.routers.review import _loop_hand_back
 
     return review_loop.LivePorts(
         _loop_hand_back,
-        reviewer=settings["reviewer"],
-        goal=review_pr.goal(review_pr.find(workdir)),
-        run_checks=settings["checks"],
+        folder=loop.folder,
+        reviewer=loop.reviewer,
+        owner=loop.session if loop.folder else None,  # the fixing session's row shows the loop
+        goal=review_change.goal(loop.workdir, review_pr.goal(review_pr.find(loop.workdir))),
+        run_checks=loop.run_checks,
     )
 
 
