@@ -43,6 +43,11 @@
 # get 401, which counts as busy, so every ship stops there (safe, but it cannot ship).
 # A stop at step 6 or 7 leaves prod on the target: rerunning says nothing to ship, so the
 # stamp and push are finished by hand (local/lb-ship-tag, then git push fork the stamp).
+#
+# All of it is inside { ... }, which bash reads to the end before it runs any of it: step 5
+# brings in the target's lb-ship, and this run must finish as the version it began as. Nothing
+# may stand after the closing brace, and the last command inside must be an exit.
+{
 set -uo pipefail
 
 REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
@@ -427,3 +432,4 @@ tidy_rollbacks() {  # of those all in prod, keep the newest KEEP_ROLLBACKS (most
 tidy_worktree || echo "tidy: the worktree step failed; nothing else changed"
 tidy_rollbacks || echo "tidy: the rollback step failed; nothing else changed"
 exit 0
+}

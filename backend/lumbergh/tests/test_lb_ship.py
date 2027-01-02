@@ -891,3 +891,24 @@ def test_a_recorder_that_fails_never_stops_a_ship(m):
     r = _ship(m, "--branch", "feature")
     assert r.returncode == 0, r.stderr + r.stdout
     assert (_log(m)[-1]["state"], _log(m)[-1]["review"]) == ("shipped", None)
+
+
+def test_a_ship_finishes_as_the_version_it_began_as(m):
+    """Step 5 brings in the target's files: here lb-ship itself is written over in place."""
+    script = m.prod / "local" / "lb-ship"
+    update = m.prod / "local" / "lb-update"
+    junk = "echo REPLACED; exit 7\n" * 4000
+    (m.tmp / "junk").write_text(junk)
+    update.write_text(
+        update.read_text().replace("#!/bin/sh\n", f'#!/bin/sh\ncat "{m.tmp}/junk" > "{script}"\n')
+    )
+    _git(m.prod, "commit", "-qam", "an update that replaces lb-ship")
+    _git(m.prod, "push", "-q", "fork", "my-local-changes")
+    c = _feature(m)
+    _receipt(m, c)
+    r = _ship(m, "--branch", "feature")
+    assert script.read_text() == junk
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert "REPLACED" not in r.stdout
+    assert _git(m.hub, "rev-parse", "my-local-changes") == c
+    assert _log(m)[-1]["state"] == "shipped"
