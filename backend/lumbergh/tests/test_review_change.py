@@ -630,3 +630,53 @@ def test_a_repo_git_cant_name_is_no_new_change(desk, monkeypatch, asked):
     )
     with pytest.raises(review.ReviewError, match="can't say"):
         review_change.of(str(desk.wt))
+
+
+def git_breaks(monkeypatch, desk, start):
+    """Git fails from the moment the review ``start`` runs has ended."""
+
+    def broken(*_a):
+        raise review.ReviewError("git branch failed: index is on fire")
+
+    def run(key, *a):
+        start(key, *a)
+        monkeypatch.setattr(review_change, "_identity", broken)
+
+    monkeypatch.setattr(desk.world, "start_review", run)
+
+
+def paid():
+    (path,) = review_change._dir().glob("*.json")
+    return review_change.load(path.stem)
+
+
+@pytest.mark.parametrize("before", [0, 1])
+def test_a_git_failure_as_a_review_ends_still_counts_it(desk, monkeypatch, before):
+    desk.script(*[("ship", 0.3)] * (before + 1))
+    for _ in range(before):
+        desk.queued()
+    with monkeypatch.context() as m:
+        git_breaks(m, desk, desk.world.start_review)
+        desk.queued()
+    assert (paid().rounds, paid().cost) == (before + 1, pytest.approx(0.3 * (before + 1)))
+    assert desk.change.cost == pytest.approx(0.3 * (before + 1))
+    assert review_loop.get("a").reason.startswith("reviewer says ship")
+
+
+@pytest.mark.parametrize("budget", ["readable", "unreadable"])
+def test_a_git_failure_never_hides_why_a_review_failed(desk, monkeypatch, budget):
+    def fails(key, *_a):
+        desk.world.jobs[key] = review.Job("error", "claude", "t", error="no login", cost_usd=0.7)
+        if budget == "unreadable":
+            (path,) = review_change._dir().glob("*.json")
+            path.write_text("{not json")
+
+    with monkeypatch.context() as m:
+        git_breaks(m, desk, fails)
+        desk.queued()
+    loop = review_loop.get("a")
+    assert loop.reason.startswith("the review failed: no login")
+    assert loop.cost == 0.7
+    assert ("not in the change's total" in loop.reason) is (budget == "unreadable")
+    if budget == "readable":
+        assert paid().cost == 0.7

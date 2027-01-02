@@ -283,15 +283,29 @@ def see_tip(change: Change) -> None:
         change.tip = head
 
 
-def charge(workdir: str, cost: float, review_done: bool) -> None:
+def charge(workdir: str, cost: float, review_done: bool, key: str | None = None) -> None:
     """A reviewer run of a loop on this change ended: count it, on disk, before anything
-    else happens."""
-    with edit(workdir) as change:
-        change.head = _rev(workdir, "HEAD")
+    else happens. ``key``: the change the loop is on, which pays when git can't say what
+    ``workdir`` is on now."""
+
+    def count(change: Change) -> None:
         change.cost = round(change.cost + cost, 6)
         if review_done:
             change.rounds += 1
             change.last_cost = cost
+
+    with _guard:
+        try:
+            with edit(workdir) as change:
+                change.head = _rev(workdir, "HEAD")
+                count(change)
+        except (review.ReviewError, OSError, subprocess.SubprocessError):
+            known = load(key) if key else None
+            if known is None:
+                raise
+            logger.warning("git failed as a review of %s ended", known.branch, exc_info=True)
+            count(known)
+            save(known)
 
 
 def _deleted(change: Change) -> bool:

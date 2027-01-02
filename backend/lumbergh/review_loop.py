@@ -330,7 +330,7 @@ def _charge(loop: Loop, cost: float | None, review_done: bool = False) -> None:
     loop.unpaid = False
     _save(loop)
     if loop.change:
-        review_change.charge(loop.workdir, cost or 0.0, review_done)
+        review_change.charge(loop.workdir, cost or 0.0, review_done, loop.change)
 
 
 def _review_ended(
@@ -511,8 +511,13 @@ def _review(loop, ports, scope, timeout) -> tuple[review.Job | None, str | None]
         return None, _stopped_or(loop, "the review did not finish in time")
     job = ports.job(loop.key)
     if job.state != "ready":
-        _review_ended(loop, job, run)
-        return None, f"the review failed: {job.error or job.state}"
+        why = f"the review failed: {job.error or job.state}"
+        try:
+            _review_ended(loop, job, run)
+        except Exception as e:  # what went wrong first is what Billy needs to read
+            logger.warning("could not count a review of %s", loop.key, exc_info=True)
+            why += f"; its cost is not in the change's total ({e})"
+        return None, why
     if first:
         loop.base = job.base
     verdict = review.summarize(job.review or "")["verdict"]
@@ -961,7 +966,8 @@ def start(loop: Loop, ports: Ports, scope: review.Scope) -> Loop:
     """Begin a loop in a background thread; one per key."""
     if not loop.auto:  # the other kind has its change's, which a go can have moved
         check_limits(loop.max_rounds, loop.cost_limit)
-    loop.change = review_change.key_of(loop.workdir)
+    with review_change.edit(loop.workdir) as change:  # on disk from here, so it can be charged
+        loop.change = change.key
     loop.scope = asdict(scope)
     with _guard:
         if running(loop.key):

@@ -195,7 +195,10 @@ class Remembered:
                 result = once(talk)
         except BaseException:
             _clear(talk.id)
-            forget(self._workdir)
+            try:
+                forget(self._workdir)
+            except Exception:  # never instead of the review's own error, which says its cost
+                logger.warning("could not forget the reviewer's conversation", exc_info=True)
             raise
         else:
             try:

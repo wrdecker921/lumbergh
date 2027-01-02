@@ -257,3 +257,22 @@ def test_a_session_may_start_again_when_the_review_ends_however_it_ends(desk, cl
     assert allowed == [False]
     assert review_memory.may_launch(wt)
     review_memory._launching.clear()
+
+
+def test_a_git_error_while_forgetting_never_hides_the_reviews_own(desk, claude, monkeypatch):  # noqa: F811
+    out = json.dumps({"is_error": True, "result": "over budget", "total_cost_usd": 1.2})
+    failed = subprocess.CompletedProcess([], 1, out, "")
+
+    def broken(*_a):
+        raise review.ReviewError("git branch failed")
+
+    def run(cmd, **kw):
+        if cmd[0] != "claude":
+            return claude.run(cmd, **kw)
+        monkeypatch.setattr(review_change, "_identity", broken)  # from here on
+        return failed
+
+    monkeypatch.setattr(review.subprocess, "run", run)
+    with pytest.raises(review.ReviewError, match="over budget") as e:
+        one(desk)
+    assert e.value.cost == 1.2
