@@ -371,15 +371,17 @@ Must follow:
        SHIP, then END <ticket> rN.`
   2a. When several branches are built in parallel to ship as one bundle, each one also runs
      `local/lb-ship-review <its branch> --base <prod tip>` after its neon rounds, before it
-     calls itself ready, and fixes a HOLD there (at most two rounds, then it says it is
-     stuck). Claude's reviewer then sees each piece while its builder can still fix it, and
-     the bundle review below is the receipt rather than the first look. A branch built alone
-     skips this: its step 3 is the same review.
+     calls itself ready, and fixes a HOLD there (five reviews in all, at most four more
+     rounds after the first, then it says it is stuck). Claude's reviewer then sees each
+     piece while its builder can still fix it, and the bundle review below is the receipt
+     rather than the first look. A branch built alone skips this: its step 3 is the same
+     review.
   3. Once, on the final commits: the full tests, the secret check over those commits, and
      `local/lb-ship-review <branch> --base <prod tip>` (the review lb-ship requires) saying
-     SHIP. A HOLD here is fixed and this step run again, at most two rounds, with no new neon
-     round unless the fix is large; if it still holds, ask Billy whether to go on, saying
-     what is left and what another round costs. lb-ship runs no review itself: it ships
+     SHIP. A HOLD here is fixed and this step run again, five reviews in all (at most four
+     more rounds after the first), with no new neon round unless the fix is large; if it
+     still holds, ask Billy whether to go on, saying what is left and what another round
+     costs. lb-ship runs no review itself: it ships
   on the SHIP receipt for the target's tree from prod's tip, so the pass carries over to his
   word while neither has moved, and any change to the commits or to prod needs a new review.
 - The secret check (`.githooks/pre-push`) must run before every push; never skip it. It works
