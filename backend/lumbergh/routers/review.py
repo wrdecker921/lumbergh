@@ -488,6 +488,7 @@ def _start_loop(key: str, workdir: str, session: str, body: LoopBody, folder: st
     )
     waiting = review_loop.get(key)
     asked = bool(waiting and review_loop.waits_for_billy(waiting))
+    waited = review_answer._waited(waiting) if waiting and asked else None
     try:
         review_loop.start(loop, review_auto.ports_for(loop), _scope(body))
     except review_loop.LoopError as e:
@@ -505,7 +506,7 @@ def _start_loop(key: str, workdir: str, session: str, body: LoopBody, folder: st
                     "session": session,
                 }
             )
-        review_events.answered(session, change.branch, "go")
+        review_events.answered(session, change.branch, "go", change.key, waited)
     return {"loop": review_loop.as_dict(loop)}
 
 

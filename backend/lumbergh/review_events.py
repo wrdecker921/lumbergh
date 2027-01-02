@@ -27,6 +27,7 @@ from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
 
+from lumbergh import review_record
 from lumbergh.constants import CONFIG_DIR
 
 if TYPE_CHECKING:
@@ -121,6 +122,8 @@ class Run:
     took: float = 0.0
     tokens_in: int | None = None
     tokens_out: int | None = None
+    head: str | None = None  # the commit reviewed, once known
+    findings: list[dict] | None = None  # severities, for the change's record (review_record)
 
     @property
     def run_id(self) -> str | None:
@@ -155,6 +158,7 @@ class Run:
     def _begin(self, resumed: bool) -> None:
         self.state, self.began = "failed", time.monotonic()
         self.tokens_in = self.tokens_out = None
+        self.findings = None
         run_id = uuid.uuid4().hex[:12]
         self.record = {
             "run_id": run_id,
@@ -177,6 +181,7 @@ class Run:
         }
         _write(self.record)
         _prune()
+        review_record.started(self.change, self.record["start"], self.record["at"])
 
     @harmless
     def finish(
@@ -193,7 +198,7 @@ class Run:
             return
         state = "failed" if failed and self.state == "done" else self.state
         done = state == "done"
-        self.record["end"] = {
+        end = {
             "run_id": self.run_id,
             "state": state,
             "verdict": verdict if done else None,
@@ -203,8 +208,10 @@ class Run:
             "tokens_in": self.tokens_in,
             "tokens_out": self.tokens_out,
             "duration_s": round(self.took, 1),
-            **_change_totals(self.record),
         }
+        # On the change's record first: its totals then count this review too.
+        review_record.ended(self.change, end, self.head, self.findings)
+        self.record["end"] = {**end, **_change_totals(self.record)}
         _write(self.record)
 
     @harmless
@@ -214,6 +221,11 @@ class Run:
 
         clean = not job.findings and summarize(job.review or "")["verdict"] == "ship"
         nits = sum(1 for f in job.findings if f.get("severity") == "nit")
+        self.head = job.head
+        self.findings = [
+            {"id": f.get("id"), "severity": f.get("severity"), "outcome": None, "commit": None}
+            for f in job.findings
+        ]
         self.finish(
             job.cost_usd,
             "CLEAN" if clean else "FINDINGS",
@@ -225,23 +237,36 @@ class Run:
     @harmless
     def finish_final(self, cost: float | None, verdict: str, text: str) -> None:
         """The end of a ship's review, from its reply."""
-        self.finish(cost, verdict, *count_labels(text))
+        found = labels(text)
+        self.findings = review_record.final_findings(found)
+        self.finish(cost, verdict, found.count("M"), found.count("N"))
 
 
 def _change_totals(record: dict) -> dict:
+    """What the change has used, this run included. The cost is its review record's
+    (review_record), which counts every kind of review, final ones too, and the replies, or
+    the loops' budget (review_change) where that is more: a change under way before its
+    record began. The rounds are
+    the budget's loop rounds (since the last pivot, as round_cap counts them); for a change
+    with no loop budget, the loop rounds on its record."""
     from lumbergh import review_change
 
-    change = None
+    change = kept = None
     if record.get("change"):
         try:
             change = review_change.load(record["change"])
         except Exception:  # a record that can't be read: the run is told without it
             logger.warning("could not read the totals of a change", exc_info=True)
-    return {
-        "change_cost_usd": change.cost if change else None,
-        "change_rounds": change.rounds if change else None,
-        "round_cap": record.get("round_cap"),
-    }
+        try:
+            kept = review_record.current(record["change"])
+        except Exception:
+            logger.warning("could not read the review record of a change", exc_info=True)
+    totals = review_record.totals(kept) if kept else {}
+    known = [c for c in (totals.get("cost_usd"), change.cost if change else None) if c is not None]
+    # The larger: a change under way before its record began has cost the record never saw.
+    cost = max(known) if known else None
+    rounds = change.rounds if change else (totals.get("loop_reviews", 0) if kept else None)
+    return {"change_cost_usd": cost, "change_rounds": rounds, "round_cap": record.get("round_cap")}
 
 
 def _prune() -> None:
@@ -293,6 +318,7 @@ def runs() -> dict[str, dict]:
         if record and not record["end"] and _gone(record):
             record = _read(path)  # it may have told its end just before it went
             if record and not record["end"]:
+                review_record.ended(record.get("change"), _cut_off(record, totals=False))
                 record["end"] = _cut_off(record)
                 _write(record)
         if record:
@@ -305,19 +331,27 @@ def _gone(record: dict) -> bool:
     return _born(int(record.get("pid") or 0)) != record.get("born")
 
 
-def _cut_off(record: dict) -> dict:
+def _cut_off(record: dict, totals: bool = True) -> dict:
     """The end of a run whose process went away: a server restart, a kill."""
     nothing = ("verdict", "must_fix", "nits", "cost_usd", "tokens_in", "tokens_out", "duration_s")
     return {
         "run_id": record["run_id"],
         "state": "interrupted",
         **dict.fromkeys(nothing),
-        **_change_totals(record),
+        **(_change_totals(record) if totals else {}),
     }
 
 
-def answered(session: str, branch: str | None, answer: str) -> None:
-    """Billy answered a review loop. In memory: whoever listens hears it within seconds."""
+def answered(
+    session: str,
+    branch: str | None,
+    answer: str,
+    change: str | None = None,
+    waited_s: float | None = None,
+) -> None:
+    """Billy answered a review loop. In memory: whoever listens hears it within seconds; and
+    on the change's record (review_record), with how long the loop had waited for him."""
+    at = round(time.time(), 3)
     with _lock:
         _answers.append(
             {
@@ -325,9 +359,10 @@ def answered(session: str, branch: str | None, answer: str) -> None:
                 "session": session,
                 "branch": branch_name(branch),
                 "answer": answer,
-                "at": round(time.time(), 3),
+                "at": at,
             }
         )
+    review_record.answered(change, answer, at, waited_s)
 
 
 def answers() -> dict[str, dict]:
@@ -347,9 +382,15 @@ _ITEM = re.compile(r"(?:\*\*)?\d+[.)]|[-*] |#|\*\*|MUST[ -]FIX|NIT")
 
 
 def count_labels(text: str) -> tuple[int, int]:
-    """(must-fix, nits) in a final reviewer's reply: each item that carries the label, or
-    that stands under a heading which is only the label."""
-    counts = {"M": 0, "N": 0}
+    """(must-fix, nits) in a final reviewer's reply."""
+    found = labels(text)
+    return found.count("M"), found.count("N")
+
+
+def labels(text: str) -> list[str]:
+    """Each finding of a final reviewer's reply in order, "M" (must fix) or "N" (nit): each
+    item that carries the label, or that stands under a heading which is only the label."""
+    found: list[str] = []
     under = None
     for line in text.splitlines():
         if not _ITEM.match(line):
@@ -359,12 +400,12 @@ def count_labels(text: str) -> tuple[int, int]:
             rest = _LABEL.sub("", line, count=1).strip(" #*:_")
             under = None if rest else label[1][0]
             if rest:
-                counts[label[1][0]] += 1
+                found.append(label[1][0])
         elif line.startswith("#") or re.match(r"\*\*(?!\d)", line):
             under = None  # another heading
         elif under:
-            counts[under] += 1
-    return counts["M"], counts["N"]
+            found.append(under)
+    return found
 
 
 def reset() -> None:

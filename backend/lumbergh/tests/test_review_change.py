@@ -14,6 +14,7 @@ from lumbergh import (
     review_events,
     review_loop,
     review_pr,
+    review_record,
     review_repos,
     work_feed,
 )
@@ -71,7 +72,7 @@ class Desk:
 
 @pytest.fixture
 def desk(tmp_path, monkeypatch):
-    for module in (review_auto, review_change, review_events, review_repos, review):
+    for module in (review_auto, review_change, review_events, review_record, review_repos, review):
         monkeypatch.setattr(module, "CONFIG_DIR", tmp_path / "cfg")
     d = Desk(tmp_path)
     monkeypatch.setattr(review_loop, "_dir", lambda: tmp_path / "loops")

@@ -318,7 +318,7 @@ def test_a_final_review_tells_its_start_and_end(final, target, text, verdict, mu
         "type": "review_run_end", "run_id": start["run_id"], "state": "done",
         "verdict": verdict, "must_fix": must_fix, "nits": nits, "cost_usd": 0.4,
         "tokens_in": TOLD["input"], "tokens_out": TOLD["output"],
-        "change_cost_usd": None, "change_rounds": None, "round_cap": None,
+        "change_cost_usd": 0.4, "change_rounds": 0, "round_cap": None,
     }  # fmt: skip
 
 
@@ -327,7 +327,8 @@ def test_a_final_review_shows_what_the_changes_loops_used(desk, final):  # noqa:
     desk.queued()
     ship_review.review("main", "x")
     end = events_since(work_feed.EMPTY)[-1]
-    assert (end["verdict"], end["change_cost_usd"], end["change_rounds"]) == ("SHIP", 0.4, 1)
+    # the whole change's cost: the loop's round and this final review
+    assert (end["verdict"], end["change_cost_usd"], end["change_rounds"]) == ("SHIP", 0.8, 1)
 
 
 @pytest.mark.parametrize(

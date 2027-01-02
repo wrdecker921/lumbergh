@@ -35,7 +35,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 from urllib.parse import quote
 
-from lumbergh import review, review_change, review_events, review_memory, review_reply
+from lumbergh import (
+    review,
+    review_change,
+    review_events,
+    review_memory,
+    review_record,
+    review_reply,
+)
 from lumbergh.last_reply import billy_list
 
 if TYPE_CHECKING:
@@ -565,6 +572,7 @@ def _fix(loop, ports, job, idle_timeout, answer_timeout) -> str | None:
     entry["asks"] = billy_list(text)
     _save(loop)
     _reply(loop, ports, job, entry)
+    review_record.round_answered(loop.change, entry)
     if loop.stop_requested:
         return "stopped by you"
     if entry["asks"]:
@@ -675,6 +683,7 @@ def _ship_left(loop, ports, job, done, idle_timeout, answer_timeout) -> str:
     asks = entry["asks"] = billy_list(ports.response(answered))
     _save(loop)
     _reply(loop, ports, job, entry)
+    review_record.round_answered(loop.change, entry)
     if entry["head_after"] != job.head:
         return f"{left}; the session committed while told to change nothing"
     confirmed = sum(1 for a in answered.answers if a.get("verdict") == "confirmed")

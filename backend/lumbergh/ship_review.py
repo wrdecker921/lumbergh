@@ -105,7 +105,7 @@ def receipt(tree: str, base: str | None = None) -> str | None:
 
 def write_receipt(tree: str, verdict: str, text: str, base: str = "") -> Path:
     """Line 1 the verdict, line 2 ``base=<commit>`` (what the diff was from), then the review, which
-    begins with who gave it (_reviewed_by)."""
+    begins with who gave it (_reviewed_by) and what it cost (``cost_usd=``)."""
     path = receipts_dir() / tree
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
@@ -133,6 +133,11 @@ def _reviewed_by(model: str) -> str:
 
     default = review_repos.DEFAULTS["final_model"]
     return f"reviewer=claude {model}" + ("" if model == default else f" (default: {default})")
+
+
+def _cost_line(cost: float | None) -> str:
+    """Line 4 of the receipt: what the review cost, "?" when the reviewer did not say."""
+    return "?" if cost is None else f"{cost:.6f}".rstrip("0").rstrip(".")
 
 
 def _run_reviewer(prompt: str, workdir: Path, model: str) -> tuple[str, float | None]:
@@ -195,6 +200,8 @@ def review(base: str, target: str) -> tuple[str, str, float | None]:
     tree = tree_of(target)
     model = _model()  # once: the setting can change while the review runs
     run = _run_of(asked, model)
+    if run:
+        run.head = target
     cost = None
     try:
         verdict, text, cost = _review(base, target, model, run)
@@ -206,7 +213,7 @@ def review(base: str, target: str) -> tuple[str, str, float | None]:
     finally:  # stopped or failed: it has no verdict to tell
         if run:
             run.finish(cost)
-    text = f"{_reviewed_by(model)}\n\n{text}"
+    text = f"{_reviewed_by(model)}\ncost_usd={_cost_line(cost)}\n\n{text}"
     write_receipt(tree, verdict, text, base)
     return verdict, text, cost
 

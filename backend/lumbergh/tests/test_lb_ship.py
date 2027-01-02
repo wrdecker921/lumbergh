@@ -864,3 +864,30 @@ def test_the_fix_line_for_the_repos_own_secret_check_makes_the_hooks_folder(m):
     assert r.returncode == 1
     hooks = m.prod / ".git" / "hooks"
     assert f"mkdir -p '{hooks}' && git -C" in r.stderr
+
+
+def test_a_ship_closes_its_review_record_and_logs_one_line(m):
+    import sys
+
+    m.env["LB_SHIP_RECORDER"] = f"{sys.executable} -m lumbergh.review_record"
+    c = _feature(m)
+    _receipt(m, c)
+    r = _ship(m, "--branch", "feature")
+    assert r.returncode == 0, r.stderr + r.stdout
+    line = _log(m)[-1]["review"]
+    assert line.startswith("reviews 1 (final 1)"), line
+    assert f"==> {line}" in r.stdout
+    (rec,) = [
+        json.loads(p.read_text()) for p in (m.conf / "reviews/changes/records").glob("*.json")
+    ]
+    assert (rec["closed"], rec["branch"], rec["files"]) == ("shipped", "feature", 1)
+    assert rec["ship_tag"] == _log(m)[-1]["tag"]
+
+
+def test_a_recorder_that_fails_never_stops_a_ship(m):
+    m.env["LB_SHIP_RECORDER"] = "false"
+    c = _feature(m)
+    _receipt(m, c)
+    r = _ship(m, "--branch", "feature")
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert (_log(m)[-1]["state"], _log(m)[-1]["review"]) == ("shipped", None)

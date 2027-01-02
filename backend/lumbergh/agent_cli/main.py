@@ -72,6 +72,18 @@ FLAGS = {
     "answer": {"--note", "--cap"},
     "launch-check": set(),
     "work": {"--seconds", "--since", "--until", "--out", "--map"},
+    "review": {
+        "--from",
+        "--json",
+        "--commit",
+        "--must-fix",
+        "--nits",
+        "--seconds",
+        "--since",
+        "--out",
+        "--neon-dir",
+        "--save",
+    },
 }
 _BOOL_FLAGS = {
     "--full",
@@ -88,6 +100,7 @@ _BOOL_FLAGS = {
     "--list",
     "--refresh",
     "--heal",
+    "--save",
 }
 
 # Flags that accumulate instead of last-one-wins, per command. `land`/`teardown` take a
@@ -189,6 +202,15 @@ _COMMAND_HELP = {
         "transcripts, git and logs; read only; times ISO: 2026-12-31T06:00 is this machine's local "
         "time, 2026-12-31T12:00Z or 2026-12-31T06:00-06:00 say their zone) | lb work scrub "
         "<in.jsonl> <out.jsonl> [--map names.json]  (invented names, no free text)"
+    ),
+    "review": (
+        "lb review stats [--from <backfill.jsonl>] [--json]  (each change's reviews, cost and "
+        "times, and the averages) | lb review outcome <n> fixed|rejected|deferred "
+        "[--commit <sha>]  (what became of finding n of this change's last final review; run "
+        "in its worktree after fixing) | lb review neon <round> SHIP|DO-NOT-SHIP "
+        "[--must-fix N] [--nits N] [--seconds N]  (a neon round on this change) | lb review "
+        "backfill --since <time> --out <file.jsonl> [--neon-dir <dir>] [--save]  (records for "
+        "older changes from the logs; read only, --save adds those not there yet)"
     ),
 }
 
@@ -319,6 +341,7 @@ def main(argv=None) -> int:
         "answer": lambda: _cmd_answer(positional, flags),
         "launch-check": lambda: _cmd_launch_check(positional),
         "work": lambda: _cmd_work(positional, flags),
+        "review": lambda: _cmd_review(positional, flags),
     }
     handler = dispatch.get(command)
     if handler is None:
@@ -634,6 +657,12 @@ def _cmd_work(positional, flags) -> int:
     from lumbergh.agent_cli import work as work_cli
 
     return work_cli.run_work(positional, flags)
+
+
+def _cmd_review(positional, flags) -> int:
+    from lumbergh.agent_cli import review as review_cli
+
+    return review_cli.run(positional, flags)
 
 
 if __name__ == "__main__":

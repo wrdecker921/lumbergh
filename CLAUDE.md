@@ -324,6 +324,10 @@ Map, one line per fork feature, with its main files:
 - Dev sandbox: `local/dev-backend`, `DEV_SANDBOX` in `backend/lumbergh/constants.py`
 - Ship on merge: `local/lb-ship`, `local/lb-ship-review`, `backend/lumbergh/ship_watch.py`,
   `backend/lumbergh/ship_review.py`
+- Review records (one per change, `lb review stats`): `backend/lumbergh/review_record.py`,
+  `review_record_backfill.py`. After a neon round run `lb review neon <round> SHIP|DO-NOT-SHIP
+  [--must-fix N] [--nits N]`, and after fixing a final review's findings `lb review outcome <n>
+  fixed|rejected|deferred [--commit <sha>]`, both in the change's worktree.
 
 Must follow:
 

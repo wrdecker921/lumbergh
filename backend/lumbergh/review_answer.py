@@ -183,6 +183,19 @@ def _allow(loop: review_loop.Loop, change: review_change.Change, cap: float | No
             change.cap, change.cap_raised = cap, True
 
 
+def _waited(loop: review_loop.Loop) -> float | None:
+    """How long the loop has waited for Billy: since it ended, or since his last answer when
+    that came after (a stop he now takes back). None while it runs."""
+    if loop.state == "running" or not loop.finished_at:
+        return None
+    since = [loop.finished_at] + [a["at"] for a in loop.answers if a.get("at")]
+    try:
+        last = max(datetime.fromisoformat(s) for s in since)
+    except ValueError:
+        return None
+    return (datetime.now(tz=UTC) - last).total_seconds()
+
+
 def _check_form(what: str, note: str | None, cap: float | None) -> None:
     if what not in ANSWERS:
         raise AnswerError(400, f"answer with one of: {', '.join(ANSWERS)}")
@@ -205,6 +218,7 @@ def answer(
         if what == "stop" and review_loop.parked(loop):
             raise AnswerError(409, "it is already stopped")
         review_loop.adopt(loop)
+        waited = _waited(loop)
         did = "parked; go or pivot carries it on"
         if what == "go":
             did = _go(loop, note, cap)
@@ -229,7 +243,7 @@ def answer(
             elif what == "stop":
                 review_memory.drop(change)
         review_loop.record_answer(loop, record)
-        review_events.answered(loop.session, change.branch, what)
+        review_events.answered(loop.session, change.branch, what, change.key, waited)
         review_auto.take_out(loop)  # a go he now takes back
         if what == "go" and not did.startswith("accepted"):
             ahead = review_auto.carry_on(loop)

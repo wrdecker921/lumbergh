@@ -37,7 +37,8 @@
 #      removed when it is clean, nothing runs in it and the branch is all in prod (the branch
 #      stays); rollback branches beyond the newest 5 (LB_SHIP_KEEP_ROLLBACKS) go when they
 #      are all in prod. What cannot be tidied is said and left.
-# Each run adds one JSON line to ~/.config/lumbergh/ship-log.jsonl (shipped or stopped, why).
+# Each run adds one JSON line to ~/.config/lumbergh/ship-log.jsonl (shipped or stopped, why;
+# a ship also says in one line what the reviews of what it landed were, lumbergh.review_record).
 # Steps 3 and 5 ask the local Lumbergh without credentials: with a Lumbergh password set they
 # get 401, which counts as busy, so every ship stops there (safe, but it cannot ship).
 # A stop at step 6 or 7 leaves prod on the target: rerunning says nothing to ship, so the
@@ -75,12 +76,12 @@ done
 step() { echo "==> $*"; }
 record() {  # $1 = shipped|stopped, $2 = detail
   mkdir -p "$CONF"
-  python3 - "$1" "$2" "$DOOR" "${PR:-}" "${before:-}" "${target:-}" "${tag:-}" "${rb:-}" >>"$LOG" <<'PY'
+  python3 - "$1" "$2" "$DOOR" "${PR:-}" "${before:-}" "${target:-}" "${tag:-}" "${rb:-}" "${review_line:-}" >>"$LOG" <<'PY'
 import json, sys, time
-state, detail, door, pr, before, target, tag, rb = sys.argv[1:9]
+state, detail, door, pr, before, target, tag, rb, review = sys.argv[1:10]
 print(json.dumps({"at": time.time(), "state": state, "detail": detail, "door": door,
                   "pr": int(pr) if pr else None, "from": before or None, "to": target or None,
-                  "tag": tag or None, "rollback": rb or None}))
+                  "tag": tag or None, "rollback": rb or None, "review": review or None}))
 PY
 }
 fail() {
@@ -349,6 +350,13 @@ if [ -n "$DEV" ]; then
   fi
   [ -z "$dev_note" ] && step "dev level with prod" || echo "!! $dev_note" >&2
 fi
+
+# The review record of what shipped is closed, and says in one line what its reviews were,
+# for the ship log (lumbergh.review_record). It never fails a ship: the ship has landed.
+recorder=${LB_SHIP_RECORDER:-"$REPO/backend/.venv/bin/python -m lumbergh.review_record"}
+review_line=$(LUMBERGH_DATA_DIR="$CONF" timeout 60 $recorder ship --repo "$REPO" --from "$before" \
+  --to "$target" --tag "$tag" --receipts "$REVIEWS" ${REF:+--branch "$REF"} 2>/dev/null | tail -n 1) || true
+[ -z "$review_line" ] || step "$review_line"
 
 record shipped "${dev_note:-ok}"
 step "shipped ${target:0:12} as $tag"

@@ -31,7 +31,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from lumbergh import review
+from lumbergh import review, review_record
 from lumbergh.constants import CONFIG_DIR
 
 if TYPE_CHECKING:
@@ -166,6 +166,7 @@ def _carried_over(key: str, repo: str, branch: str, workdir: str) -> Change | No
             from lumbergh import review_loop
 
             review_loop.change_renamed(old.key, key)
+            review_record.renamed(old.key, key, branch)
             (_dir() / f"{old.key}.json").unlink(missing_ok=True)
             old.key, old.branch = key, branch
             save(old)
@@ -253,11 +254,13 @@ def _landed_unseen(change: Change) -> bool:
     return clean and not review_loop.open_on(change.key)
 
 
-def _renewed(change: Change) -> Change:
-    """Landed: what comes next on this branch is a new change. The answers stay on record."""
+def _renewed(change: Change, how: str = "landed") -> Change:
+    """Landed (or ``how``: its branch deleted): what comes next on this branch is a new change.
+    The answers stay on record, and so does its record of reviews (review_record), closed."""
     from lumbergh import review_loop, review_memory
 
     review_memory.drop(change)
+    review_record.closed(change.key, how)
     logger.info("review totals of %s start again: its last change has landed", change.branch)
     review_loop.change_landed(change.key)
     fresh = Change(
@@ -334,7 +337,7 @@ def sweep() -> None:
                 if Path(change.workdir or "/nowhere").is_dir():
                     of(change.workdir)  # also carries the record over to a renamed branch
                 if load(change.key) and _deleted(change):
-                    _renewed(change)
+                    _renewed(change, "deleted")
         except Exception as e:
             logger.warning("the review record of %s is kept: %s", change.branch, e)
 
