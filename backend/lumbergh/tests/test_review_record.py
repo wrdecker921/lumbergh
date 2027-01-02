@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from lumbergh import (
+    review,
     review_answer,
     review_change,
     review_events,
@@ -588,3 +589,289 @@ def test_the_feeds_change_cost_never_drops_below_the_budgets(desk, claude):
     desk.queued()
     end = list(review_events.runs().values())[-1]["end"]
     assert end["change_cost_usd"] == pytest.approx(5.8)
+
+
+# -- changes that only final or neon reviews saw ---------------------------------------
+
+
+def only_final(final):
+    """A final review of x, which no loop (and so no budget) ever saw."""
+    final.replies = [GOOD]
+    ship_review.review("main", "x")
+    assert review_change.every() == []
+
+
+def only_neon(desk, monkeypatch):
+    if not (desk.wt / "work").exists():
+        commit(desk.wt, "work")
+    monkeypatch.chdir(desk.wt)
+    assert lb.main(["review", "neon", "1", "SHIP"]) == 0
+    assert review_change.every() == []
+
+
+@pytest.fixture(params=["final", "neon"])
+def unbudgeted(request, desk, monkeypatch):
+    if request.param == "final":
+        only_final(request.getfixturevalue("final"))
+    else:
+        only_neon(desk, monkeypatch)
+    return desk
+
+
+def test_one_with_no_loop_closes_when_its_branch_is_deleted(unbudgeted):
+    desk = unbudgeted
+    review_change.sweep()
+    assert only()["closed"] is None  # still there
+    git(desk.repo, "worktree", "remove", "--force", str(desk.wt))
+    review_change.sweep()
+    assert only()["closed"] is None  # the branch is
+    git(desk.repo, "branch", "-D", "x")
+    review_change.sweep()
+    rec = only()
+    assert (rec["closed"], rec["branch"], len(rec["reviews"])) == ("deleted", "x", 1)
+    (path,) = review_record.records_dir().glob("*.json")
+    assert str(desk.repo) not in path.read_text()
+
+
+@pytest.mark.parametrize("how", ["ff", "squash"])
+def test_one_with_no_loop_closes_when_it_landed_another_way(unbudgeted, how):
+    desk = unbudgeted
+    if how == "ff":
+        git(desk.repo, "merge", "-q", "--ff-only", "x")
+    else:
+        commit(desk.repo, "meanwhile")
+        git(desk.repo, "merge", "-q", "--squash", "x")
+        git(desk.repo, "commit", "-q", "-m", "squashed")
+    review_change.sweep()
+    assert only()["closed"] == "landed"
+
+
+def test_one_with_no_loop_follows_a_renamed_branch_and_then_closes(unbudgeted):
+    desk = unbudgeted
+    git(desk.wt, "branch", "-m", "y")
+    git(desk.wt, "commit", "-q", "--amend", "-m", "said better")
+    review_change.sweep()
+    rec = only()
+    assert (rec["closed"], rec["branch"]) == (None, "y")
+    assert rec["key"] == desk.change.key
+    git(desk.repo, "worktree", "remove", "--force", str(desk.wt))
+    git(desk.repo, "branch", "-D", "y")
+    review_change.sweep()
+    assert only()["closed"] == "deleted"
+
+
+def test_a_neon_round_on_uncommitted_work_is_no_landing(desk, monkeypatch):
+    monkeypatch.chdir(desk.wt)  # at main's own commit
+    assert lb.main(["review", "neon", "1", "SHIP"]) == 0
+    review_change.sweep()
+    assert only()["closed"] is None
+
+
+def test_one_with_no_loop_stays_when_git_cant_tell(unbudgeted, monkeypatch):
+    git(unbudgeted.repo, "worktree", "remove", "--force", str(unbudgeted.wt))
+    git(unbudgeted.repo, "branch", "-D", "x")
+
+    def broken(*_a):
+        raise review.ReviewError("unable to read the repo")
+
+    monkeypatch.setattr(review_change, "_says", broken)
+    review_change.sweep()
+    assert only()["closed"] is None
+
+
+def test_a_record_is_not_closed_under_a_review_that_runs(desk, final):
+    def gone():
+        git(desk.repo, "worktree", "remove", "--force", str(desk.wt))
+        git(desk.repo, "branch", "-D", "x")
+        review_change.sweep()
+
+    final.replies = [GOOD]
+    final.meanwhile = gone
+    ship_review.review("main", "x")
+    rec = only()
+    assert (rec["closed"], rec["reviews"][0]["verdict"]) == (None, "SHIP")
+    review_change.sweep()
+    assert only()["closed"] == "deleted"
+
+
+def test_a_record_from_before_it_kept_its_folder_closes_too(desk, final, monkeypatch):
+    only_final(final)
+    (path,) = review_record.records_dir().glob("*.json")
+    rec = json.loads(path.read_text())
+    del rec["repo_dir"], rec["tip"]
+    path.write_text(json.dumps(rec))
+    monkeypatch.setattr("lumbergh.review_repos.repo_of", lambda _w: str(desk.repo))
+    git(desk.repo, "merge", "-q", "--ff-only", "x")
+    review_change.sweep()
+    assert only()["closed"] == "landed"
+
+
+# -- a rename just before something is recorded ----------------------------------------
+
+
+@pytest.mark.parametrize("first", ["loop", "neon"])
+def test_a_neon_round_right_after_a_rename_stays_on_the_one_record(
+    desk, claude, monkeypatch, first
+):
+    if first == "loop":
+        claude.replies = [SHIP]
+        desk.queued()
+    else:
+        only_neon(desk, monkeypatch)
+    git(desk.wt, "branch", "-m", "y")
+    monkeypatch.chdir(desk.wt)
+    assert lb.main(["review", "neon", "2", "SHIP"]) == 0
+    rec = only()
+    assert ([r["kind"] for r in rec["reviews"]], rec["branch"]) == ([first, "neon"], "y")
+    assert desk.change.key == rec["key"]  # and the server, looking later, changes nothing
+    assert len(only()["reviews"]) == 2
+
+
+def test_a_final_review_right_after_a_rename_stays_on_the_one_record(desk, final, monkeypatch):
+    only_neon(desk, monkeypatch)
+    git(desk.wt, "branch", "-m", "y")
+    final.replies = [GOOD]
+    ship_review.review("main", "y")
+    assert [r["kind"] for r in only()["reviews"]] == ["neon", "final"]
+
+
+def test_a_rename_git_could_not_see_at_first_is_joined_later(desk, claude, monkeypatch):
+    claude.replies = [SHIP]
+    desk.queued()
+    ready = only()["ready_at"]
+    git(desk.wt, "branch", "-m", "y")
+    monkeypatch.chdir(desk.wt)
+    with monkeypatch.context() as m:
+        m.setattr(review_record, "carried", lambda *_a: None)
+        assert lb.main(["review", "neon", "1", "SHIP"]) == 0
+    assert len(records()) == 2
+    review_change.sweep()
+    rec = only()
+    assert ([r["kind"] for r in rec["reviews"]], rec["ready_at"]) == (["loop", "neon"], ready)
+
+
+def test_work_that_landed_is_not_carried_to_a_renamed_branch(desk, monkeypatch):
+    only_neon(desk, monkeypatch)
+    git(desk.repo, "merge", "-q", "--ff-only", "x")
+    git(desk.wt, "branch", "-m", "y")
+    commit(desk.wt, "next")
+    assert lb.main(["review", "neon", "1", "SHIP"]) == 0
+    assert sorted((r["branch"], len(r["reviews"])) for r in records()) == [("x", 1), ("y", 1)]
+
+
+def test_a_review_that_ends_after_its_branch_was_renamed_is_still_told(desk, final, monkeypatch):
+    def rename():
+        git(desk.wt, "branch", "-m", "y")
+        monkeypatch.chdir(desk.wt)
+        lb.main(["review", "neon", "1", "SHIP"])
+
+    final.replies = [GOOD]
+    final.meanwhile = rename
+    ship_review.review("main", "x")
+    assert [(r["kind"], r["verdict"]) for r in only()["reviews"]] == [
+        ("final", "SHIP"),
+        ("neon", "SHIP"),
+    ]
+    (told,) = review_events.runs().values()
+    assert (told["end"]["change_cost_usd"], told["end"]["change_rounds"]) == (0.4, 0)
+
+
+def test_a_rename_between_finding_a_record_and_writing_it_loses_nothing(desk, final, monkeypatch):
+    """Another process (`lb review neon`) carries the record on just before the lock is had."""
+    final.replies = [GOOD]
+    real = review_record._locked
+
+    def last_moment():
+        monkeypatch.setattr(review_record, "_locked", real)
+        review_record.renamed(desk.change.key, "another-key", "y")
+        return real()
+
+    final.meanwhile = lambda: monkeypatch.setattr(review_record, "_locked", last_moment)
+    ship_review.review("main", "x")
+    rec = only()
+    assert (rec["key"], rec["reviews"][0]["verdict"]) == ("another-key", "SHIP")
+
+
+@pytest.mark.parametrize("then", ["deleted", "renamed"])
+def test_a_reviewed_commit_git_has_cleared_up_holds_nothing_open(desk, monkeypatch, then):
+    only_neon(desk, monkeypatch)
+    tip = git(desk.wt, "rev-parse", "HEAD")
+    git(desk.wt, "commit", "-q", "--amend", "-m", "said better")
+    if then == "renamed":
+        git(desk.wt, "branch", "-m", "y")
+    else:
+        git(desk.repo, "worktree", "remove", "--force", str(desk.wt))
+        git(desk.repo, "branch", "-D", "x")
+    # as git gc leaves it, with the rename still in the branch's own history
+    (desk.repo / ".git" / "objects" / tip[:2] / tip[2:]).unlink()
+    review_change.sweep()
+    rec = only()
+    assert (rec["closed"], rec["branch"]) == (
+        ("deleted", "x") if then == "deleted" else (None, "y")
+    )
+
+
+def test_one_renamed_amended_and_merged_has_landed(desk, monkeypatch):
+    only_neon(desk, monkeypatch)
+    git(desk.wt, "branch", "-m", "y")
+    (desk.wt / "more").write_text("more")
+    git(desk.wt, "add", "-A")
+    git(desk.wt, "commit", "-q", "--amend", "-m", "said better")
+    git(desk.repo, "merge", "-q", "--ff-only", "y")
+    review_change.sweep()
+    assert only()["closed"] == "landed"
+
+
+def test_no_listing_names_the_repos_folder(desk, monkeypatch, capsys):
+    only_neon(desk, monkeypatch)
+    capsys.readouterr()
+    assert lb.main(["review", "stats", "--json"]) == 0
+    assert str(desk.repo) not in capsys.readouterr().out
+
+
+# -- the backfill ------------------------------------------------------------------------
+
+
+def _run_ending(name, at, took=10):
+    return {
+        "run_id": name,
+        "at": at - took,
+        "start": {"model": "opus"},
+        "end": {"duration_s": took},
+    }
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_a_receipt_gets_the_run_that_ended_closest_to_it(order):
+    now = float(int(time.time()))
+    runs = [_run_ending("early", now - 100), _run_ending("own", now - 2)]
+    got = review_record.new_review("final", ended_at=review_record.iso(now))
+    review_record_backfill._match_runs([got], runs[::order])
+    assert got["run_id"] == "own"
+
+
+def test_a_receipt_whose_run_is_gone_does_not_take_anothers():
+    now = float(int(time.time()))
+    a, b = (
+        review_record.new_review("final", ended_at=review_record.iso(t)) for t in (now - 90, now)
+    )
+    review_record_backfill._match_runs([a, b], [_run_ending("bs", now - 1)])
+    assert (a["run_id"], b["run_id"]) == (None, "bs")
+
+
+@pytest.mark.usefixtures("desk")
+def test_backfill_never_writes_over_a_file(tmp_path, capsys, monkeypatch):
+    out = tmp_path / "notes.jsonl"
+    out.write_text("mine")
+    called = []
+    monkeypatch.setattr(review_record_backfill, "backfill", lambda *_a: called.append(1) or [])
+    argv = ["review", "backfill", "--since", review_record.iso(_since()), "--out", str(out)]
+    assert lb.main([*argv, "--save"]) == 2
+    assert "is there already" in capsys.readouterr().out
+    assert (out.read_text(), called) == ("mine", [])
+    out.unlink()  # and one that turns up while it works
+    monkeypatch.setattr(
+        review_record_backfill, "backfill", lambda *_a: out.write_text("new") and []
+    )
+    assert lb.main(argv) == 2
+    assert out.read_text() == "new"

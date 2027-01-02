@@ -106,15 +106,21 @@ def run_backfill(flags: dict) -> int:
         return _err(f"not a time: {e}", _HELP, 2)
     if start >= time.time():
         return _err("--since must be in the past", _HELP, 2)
+    path = Path(out).expanduser()
+    if path.resolve().parent == review_record.records_dir().resolve():
+        return _err("write the backfill somewhere other than the records folder", _HELP, 2)
+    taken = f"{path} is there already: nothing written; name a new file, or move that one away"
+    if path.exists():
+        return _err(taken, None, 2)
     neon = Path(flags["--neon-dir"]).expanduser() if flags.get("--neon-dir") else None
     repo = review_repos.repo_of(str(Path(__file__).resolve().parents[3]))
     records = review_record_backfill.backfill(
         start, CONFIG_DIR, repo, neon or review_record_backfill.default_neon_dir()
     )
-    path = Path(out).expanduser()
-    if path.resolve().parent == review_record.records_dir().resolve():
-        return _err("write the backfill somewhere other than the records folder", _HELP, 2)
-    review_record_backfill.write(path, records)
+    try:
+        review_record_backfill.write(path, records)
+    except FileExistsError:  # made while the records were being rebuilt
+        return _err(taken, None, 2)
     pairs = [("file", str(path)), ("changes", len(records))]
     if flags.get("--save"):
         added, kept = review_record_backfill.save_new(records)

@@ -340,6 +340,7 @@ def sweep() -> None:
                     _renewed(change, "deleted")
         except Exception as e:
             logger.warning("the review record of %s is kept: %s", change.branch, e)
+    review_record.sweep()
 
 
 def save(change: Change) -> None:

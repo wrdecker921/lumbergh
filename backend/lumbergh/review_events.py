@@ -116,6 +116,7 @@ class Run:
     round: int | None
     change: str | None = None  # review_change.Change.key
     round_cap: int | None = None
+    repo_dir: str | None = None  # a final review's: what its record is found by (review_record)
     record: dict | None = None
     state: str = "failed"
     began: float = 0.0
@@ -181,7 +182,9 @@ class Run:
         }
         _write(self.record)
         _prune()
-        review_record.started(self.change, self.record["start"], self.record["at"])
+        review_record.started(
+            self.change, self.record["start"], self.record["at"], self.repo_dir, self.head
+        )
 
     @harmless
     def finish(
@@ -254,13 +257,14 @@ def _change_totals(record: dict) -> dict:
     change = kept = None
     if record.get("change"):
         try:
-            change = review_change.load(record["change"])
-        except Exception:  # a record that can't be read: the run is told without it
-            logger.warning("could not read the totals of a change", exc_info=True)
-        try:
-            kept = review_record.current(record["change"])
+            kept = review_record.current(record["change"], record["run_id"])
         except Exception:
             logger.warning("could not read the review record of a change", exc_info=True)
+        try:  # under its new name, when its branch was renamed while the review ran
+            key = kept["key"] if kept else record["change"]
+            change = review_change.load(key) or review_change.load(record["change"])
+        except Exception:  # a record that can't be read: the run is told without it
+            logger.warning("could not read the totals of a change", exc_info=True)
     totals = review_record.totals(kept) if kept else {}
     known = [c for c in (totals.get("cost_usd"), change.cost if change else None) if c is not None]
     # The larger: a change under way before its record began has cost the record never saw.

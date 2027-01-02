@@ -188,6 +188,7 @@ def _run_of(target: str, model: str) -> review_events.Run:
         model=model,
         round=None,
         change=review_change._key(repo, branch) if branch else None,
+        repo_dir=repo,
     )
 
 

@@ -15,7 +15,9 @@ own, so each write takes a file lock. Nothing here may stop a review or a ship: 
 written is logged.
 
 What a record holds is counts, times, ids, commits and names of branches, never what a review
-or an answer says and never a file name, as the feed (lumbergh.work_scrub).
+or an answer says and never a file name, as the feed (lumbergh.work_scrub). An open one that
+has had a final or neon review also keeps its repo's folder and the change's last own commit,
+which sweep() needs to see that it landed or that its branch is gone; they go when it closes.
 
 CLI: ``python -m lumbergh.review_record ship --repo DIR --from SHA --to SHA --tag TAG
 [--branch REF]``, which local/lb-ship runs once a ship has landed; it prints the one-line
@@ -44,6 +46,8 @@ from lumbergh.constants import CONFIG_DIR
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
 
+    from lumbergh import review_change
+
 logger = logging.getLogger(__name__)
 
 P = ParamSpec("P")
@@ -55,6 +59,7 @@ OUTCOMES = ("fixed", "rejected", "deferred")
 _TICKET = re.compile(r"(?i)\bqua-(\d+)\b")
 _SHA = re.compile(r"\b[0-9a-f]{7,40}\b")
 GIT_TIMEOUT = 30
+_WHILE_OPEN = ("repo_dir", "tip")  # where an open record's change is, for sweep()
 
 
 def harmless(write: Callable[P, T]) -> Callable[P, T | None]:
@@ -210,6 +215,8 @@ def _close(record: dict, how: str, at: float | None = None, was_open: bool = Tru
     """Move the open record to its closed name, where nothing writes it again. ``was_open``
     False: a new record, never at the open name, so whatever is there stays."""
     record["closed"], record["closed_at"] = how, iso(at or time.time())
+    for k in _WHILE_OPEN:
+        record.pop(k, None)
     stamp = int(epoch(record["closed_at"]) or time.time())
     path = records_dir() / f"{record['key']}-{stamp}.json"
     n = 1
@@ -223,9 +230,15 @@ def _close(record: dict, how: str, at: float | None = None, was_open: bool = Tru
 
 @contextlib.contextmanager
 def _edit(
-    key: str, repo: str | None = None, branch: str | None = None, create: bool = True
+    key: str,
+    repo: str | None = None,
+    branch: str | None = None,
+    create: bool = True,
+    run_id: str | None = None,
 ) -> Iterator[dict | None]:
+    """``run_id``: the record that run is on, wherever a rename carried it (_holder)."""
     with _locked():
+        key = _holder(key, run_id)
         path = _open_path(key)
         record = _read(path)
         if record is None and create:
@@ -235,9 +248,10 @@ def _edit(
             _write(path, record)
 
 
-def current(key: str | None) -> dict | None:
-    """The open record of the change ``key``, as it stands (no lock: writes replace it whole)."""
-    return _read(_open_path(key)) if key else None
+def current(key: str | None, run_id: str | None = None) -> dict | None:
+    """The open record of the change ``key``, as it stands (no lock: writes replace it whole);
+    with ``run_id``, the one that run is on by now (_holder)."""
+    return _read(_open_path(_holder(key, run_id))) if key else None
 
 
 def every(extra: Iterable[Path] = ()) -> list[dict]:
@@ -253,6 +267,8 @@ def every(extra: Iterable[Path] = ()) -> list[dict]:
                 if isinstance(data := json.loads(line), dict) and data.get("key"):
                     found.append(data)
     found.sort(key=lambda r: r.get("ready_at") or r.get("shipped_at") or "")
+    for r in found:
+        r.pop("repo_dir", None)  # a folder of this machine, for sweep() alone
     return found
 
 
@@ -266,10 +282,22 @@ def _find(record: dict, run_id: str | None) -> dict | None:
 
 
 @harmless
-def started(key: str | None, start: dict, at: float) -> None:
-    """A reviewer run began (review_events.Run): the first one is when the change was ready."""
+def started(
+    key: str | None,
+    start: dict,
+    at: float,
+    repo_dir: str | None = None,
+    head: str | None = None,
+) -> None:
+    """A reviewer run began (review_events.Run): the first one is when the change was ready.
+    ``repo_dir`` and ``head``: for a final review, which no loop budget (review_change) keeps
+    track of, where the change is and the commit it is at."""
     if not key:
         return
+    where = {}
+    if repo_dir:
+        carried(repo_dir, start.get("branch"))
+        where = _where(repo_dir, start.get("branch"), head)
     with _edit(key, start.get("repo"), start.get("branch")) as record:
         assert record is not None
         record["repo"] = start.get("repo") or record["repo"]
@@ -277,6 +305,7 @@ def started(key: str | None, start: dict, at: float) -> None:
             record["branch"] = start["branch"]
             record["ticket"] = record["ticket"] or ticket_of(start["branch"])
         record["ready_at"] = record["ready_at"] or iso(at)
+        record.update(where)
         if _find(record, start.get("run_id")):
             return
         record["reviews"].append(
@@ -290,6 +319,14 @@ def started(key: str | None, start: dict, at: float) -> None:
         )
 
 
+def _holder(key: str, run_id: str | None) -> str:
+    """The open record a run is on: ``key``'s, or, when the branch was renamed while it ran,
+    the one that was carried on to."""
+    if not run_id or _find(current(key) or {"reviews": []}, run_id):
+        return key
+    return next((r["key"] for r in _open() if _find(r, run_id)), key)
+
+
 _ENDED = ("state", "verdict", "must_fix", "nits", "cost_usd", "tokens_in", "tokens_out")
 
 
@@ -300,7 +337,7 @@ def ended(
     """A reviewer run ended (review_events.Run.finish), or was found cut off."""
     if not key:
         return
-    with _edit(key, create=False) as record:
+    with _edit(key, create=False, run_id=end.get("run_id")) as record:
         review = _find(record, end.get("run_id")) if record else None
         if review is None:
             return
@@ -348,7 +385,7 @@ def round_answered(key: str | None, entry: dict) -> None:
     """A loop's round has the session's answers (and the reviewer's reply): the outcomes."""
     if not key:
         return
-    with _edit(key, create=False) as record:
+    with _edit(key, create=False, run_id=entry.get("run_id")) as record:
         review = _find(record, entry.get("run_id")) if record else None
         if review is not None:
             review["findings"] = loop_findings(entry)
@@ -372,28 +409,174 @@ def _round(s: float | None) -> float | None:
 
 
 @harmless
-def closed(key: str, how: str) -> None:
+def closed(key: str, how: str, reviews: int | None = None) -> None:
     """The change ended without a ship Lumbergh saw: it landed another way, or its branch is
-    gone. Its record is kept as it is."""
+    gone. Its record is kept as it is. ``reviews``: only if it still has that many."""
     with _locked():
         record = _read(_open_path(key))
-        if record is not None:
+        if record is not None and reviews in (None, len(record["reviews"])):
             _close(record, how)
 
 
 @harmless
 def renamed(old: str, key: str, branch: str | None) -> None:
-    """The change's branch has a new name (review_change carried it over)."""
+    """The change's branch has a new name (review_change carried it over, or carried()). What
+    was recorded under the new name before that was seen is of the same change: it joins."""
     with _locked():
         record = _read(_open_path(old))
-        if record is None or _open_path(key).exists():
+        if record is None or old == key:
             return
+        if later := _read(_open_path(key)):
+            _join(record, later)
         record["key"] = key
         if branch and not branch.startswith("detached:"):
             record["branch"] = branch
             record["ticket"] = record["ticket"] or ticket_of(branch)
         _write(_open_path(key), record)
         _open_path(old).unlink(missing_ok=True)
+
+
+def _join(record: dict, later: dict) -> None:
+    def when(r: dict) -> str:
+        return r.get("started_at") or r.get("ended_at") or r.get("at") or ""
+
+    for k in ("reviews", "answers"):
+        record[k] = sorted(record[k] + later[k], key=when)
+    ready = [r["ready_at"] for r in (record, later) if r.get("ready_at")]
+    record["ready_at"] = min(ready, default=None)
+    for k in ("ticket", *_WHILE_OPEN):
+        if later.get(k):
+            record[k] = later[k]
+
+
+# -- where an open record's change is ----------------------------------------------
+# A change that loops review has a budget (review_change), whose sweep closes its record too.
+# One with only final or neon reviews has none: its record says where it is, and is swept here.
+
+
+def _open() -> list[dict]:
+    d = records_dir()
+    found = [r for p in sorted(d.glob("*.json")) if (r := _read(p))] if d.is_dir() else []
+    return [r for r in found if not r.get("closed") and not r.get("backfilled")]
+
+
+def _landed_at(repo: str, branch: str, sha: str) -> bool:
+    """A trunk has ``sha`` or its change: the main checkout's commit, unless it is on
+    ``branch`` itself, or the default branch. Raises when git can't tell."""
+    from lumbergh import review, review_change
+
+    here = review._git(repo, "branch", "--show-current").strip()
+    if here != branch and review_change._in_checkout(repo, sha):
+        return True
+    return review_change._in_trunk(repo, repo, branch, sha)
+
+
+def _where(repo: str, branch: str | None, head: str | None) -> dict:
+    """What an open record keeps of where its change is. ``head`` counts only when no trunk
+    has it: a review of uncommitted work is at a commit that landed long ago."""
+    where = {"repo_dir": repo}
+    try:
+        if branch and head and not _landed_at(repo, branch, head):
+            where["tip"] = head
+    except Exception:
+        logger.warning("git can't say whether %s has landed", branch, exc_info=True)
+    return where
+
+
+def _as_change(record: dict, repo: str) -> review_change.Change:
+    """The change of an open record, as review_change's own questions take it."""
+    from lumbergh import review_change
+
+    branch = record["branch"]
+    budget = review_change.load(record["key"])
+    tip = record.get("tip") or (budget.tip if budget else None)
+    if tip and not review_change._says(repo, "cat-file", "-e", tip):
+        tip = None  # amended away, and git has cleared it up since: it can't be asked about
+    if not tip:  # so, or a record from before it was kept
+        for r in reversed(record["reviews"]):
+            head = r.get("head")
+            if not head or _git_out(repo, "cat-file", "-t", head) != "commit":
+                continue
+            # A final review is of commits; the others may be of uncommitted work on a trunk's.
+            if r.get("kind") == "final" or not _landed_at(repo, branch, head):
+                tip = head
+                break
+    # When its branch had this name for sure: as a review of it began, or a neon round was told.
+    times = [
+        epoch(r.get("ended_at") if r.get("kind") == "neon" else r.get("started_at")) or 0.0
+        for r in record["reviews"]
+    ]
+    seen = max([*times, budget.seen if budget else 0.0])
+    return review_change.Change(record["key"], repo, branch, tip=tip, seen=seen)
+
+
+@harmless
+def carried(repo: str, branch: str | None) -> None:
+    """Before anything is recorded for ``branch``: the open record of the name it had before a
+    `git branch -m`, unless that work has landed, is carried on. The server does it too
+    (review_change), but only once it looks."""
+    from lumbergh import review_change
+
+    if not branch:
+        return
+    for old in _open():
+        name = old.get("branch")
+        if not name or name == branch or old["key"] != review_change._key(repo, name):
+            continue
+        change = _as_change(old, repo)
+        if branch not in review_change._renamed_to(change, repo):
+            continue
+        if not (change.tip and _landed_at(repo, name, change.tip)):
+            renamed(old["key"], review_change._key(repo, branch), branch)
+
+
+def _repo_dir(record: dict) -> str | None:
+    from lumbergh import review_change, review_repos
+
+    if record.get("repo_dir"):
+        return str(record["repo_dir"])
+    # A record from before it was kept: final reviews are of this repo.
+    own = review_repos.repo_of(str(Path(__file__).resolve().parent))
+    return own if record["key"] == review_change._key(own, record["branch"]) else None
+
+
+def _settle(record: dict) -> None:
+    from lumbergh import review_change
+
+    key, name = record["key"], record.get("branch")
+    now = time.time()
+    running = any(
+        r.get("state") is None and now - (epoch(r.get("started_at")) or 0) < UNDER_WAY
+        for r in record["reviews"]
+    )
+    budget = review_change.load(key)
+    if not name or running or (budget and (budget.tip or budget.head)):
+        return  # no branch to ask about, a review on it, or its budget's sweep has judged it
+    repo = _repo_dir(record)
+    if not repo:
+        return
+    change, n = _as_change(record, repo), len(record["reviews"])
+    if change.tip and _landed_at(repo, name, change.tip):
+        closed(key, "landed", n)
+        return
+    names = review_change._renamed_to(change, repo)
+    if review_change._deleted(change):  # with a new name there, only once that one landed
+        closed(key, "landed" if names else "deleted", n)
+    elif len(names) == 1:
+        (new_name,) = names
+        renamed(key, review_change._key(repo, new_name), new_name)
+
+
+@harmless
+def sweep() -> None:
+    """At server start, after the budgets' sweep (review_change): close the open records it
+    does not know of whose change landed or whose branch is gone, and carry on those whose
+    branch was renamed. What git can't tell stays as it is."""
+    for record in _open():
+        try:
+            _settle(record)
+        except Exception as e:
+            logger.warning("the open review record of %s is kept: %s", record.get("branch"), e)
 
 
 # -- what a session tells: neon rounds, and what became of a final review's findings -----
@@ -404,14 +587,17 @@ class RecordError(Exception):
 
 
 def _identity(workdir: str) -> tuple[str, str, str | None]:
-    """(key, repo name, branch) of the change ``workdir`` is on."""
+    """(key, repo folder, branch) of the change ``workdir`` is on, its record carried over from
+    the branch's earlier name."""
     from lumbergh import review, review_change, review_events
 
     try:
         repo, branch = review_change._identity(workdir)
     except review.ReviewError as e:
         raise RecordError(str(e)) from e
-    return review_change._key(repo, branch), Path(repo).name, review_events.branch_name(branch)
+    name = review_events.branch_name(branch)
+    carried(repo, name)
+    return review_change._key(repo, branch), repo, name
 
 
 def neon(
@@ -425,8 +611,11 @@ def neon(
     """A neon round the session ran (Lumbergh does not see those by itself)."""
     key, repo, branch = _identity(workdir)
     now = time.time()
-    with _edit(key, repo, branch) as record:
+    head = _git_out(workdir, "rev-parse", "HEAD") or None
+    where = _where(repo, branch, head)
+    with _edit(key, Path(repo).name, branch) as record:
         assert record is not None
+        record.update(where)
         record["ticket"] = record["ticket"] or ticket_of(branch)
         start = now - seconds if seconds else None
         record["ready_at"] = record["ready_at"] or iso(start or now)
@@ -441,7 +630,7 @@ def neon(
             verdict=verdict,
             must_fix=must_fix,
             nits=nits,
-            head=_git_out(workdir, "rev-parse", "HEAD") or None,
+            head=head,
         )
         record["reviews"].append(review)
         return review
@@ -550,6 +739,7 @@ def _fixes(record: dict, where: str, tip: str, times: list[int]) -> int | None:
 
 
 LANDED_GRACE = 6 * 3600
+UNDER_WAY = 3600  # a review with no end for longer than this was lost, not running
 
 
 def _shippable(record: dict, now: float) -> bool:

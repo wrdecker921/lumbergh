@@ -198,14 +198,14 @@ def _from_ship(
     # what log reviews may join it by (_not_on_record); dropped before it is written
     record["_range"] = {line[:12] for line in commits.splitlines()}
     record["_before"], record["_target"] = before, target
-    reviews = []
+    reviews: list[dict] = []
     for tree, sha in by_tree.items():
         got = rr.receipt_review(receipts / tree)
         if got is None or (rr.epoch(got["ended_at"]) or 0) > ship["at"]:
             continue
         got["head"] = sha[:12]
-        _match_run(got, runs)
         reviews.append(got)
+    _match_runs(reviews, runs)
     branch = next((r.pop("_branch") for r in reviews if r.get("_branch")), None)
     for r in reviews:
         r.pop("_branch", None)
@@ -224,23 +224,37 @@ def _from_ship(
     return record
 
 
-def _match_run(review: dict, runs: list[dict], slack: float = 180) -> None:
-    """The reviewer run that wrote this receipt, where reviews/runs still keeps it."""
-    end = rr.epoch(review["ended_at"]) or 0
-    for run in runs:
-        took = (run.get("end") or {}).get("duration_s")
-        if run.get("_taken") or took is None or abs((run.get("at") or 0) + took - end) > slack:
+def _match_runs(reviews: list[dict], runs: list[dict], slack: float = 180) -> None:
+    """The reviewer run that wrote each receipt, where reviews/runs still keeps it: the one
+    that ended closest to it, the closest pair first, so none takes another's."""
+    pairs = []
+    for i, review in enumerate(reviews):
+        end = rr.epoch(review["ended_at"]) or 0
+        for j, run in enumerate(runs):
+            took = (run.get("end") or {}).get("duration_s")
+            if run.get("_taken") or took is None:
+                continue
+            apart = abs((run.get("at") or 0) + took - end)
+            if apart <= slack:
+                pairs.append((apart, i, j))
+    matched = set()
+    for _apart, i, j in sorted(pairs):
+        if i in matched or runs[j].get("_taken"):
             continue
-        run["_taken"] = True
-        told = run["end"]
-        review["run_id"] = run.get("run_id")
-        review["model"] = run["start"].get("model") or review["model"]
-        review["started_at"] = rr.iso(run.get("at"))
-        review["duration_s"] = took
-        for k in ("cost_usd", "tokens_in", "tokens_out"):
-            review[k] = told.get(k) if told.get(k) is not None else review.get(k)
-        review["_branch"] = run["start"].get("branch")
-        return
+        matched.add(i)
+        runs[j]["_taken"] = True
+        _take_run(reviews[i], runs[j])
+
+
+def _take_run(review: dict, run: dict) -> None:
+    told = run["end"]
+    review["run_id"] = run.get("run_id")
+    review["model"] = run["start"].get("model") or review["model"]
+    review["started_at"] = rr.iso(run.get("at"))
+    review["duration_s"] = told["duration_s"]
+    for k in ("cost_usd", "tokens_in", "tokens_out"):
+        review[k] = told.get(k) if told.get(k) is not None else review.get(k)
+    review["_branch"] = run["start"].get("branch")
 
 
 def _runs_of(branch: str | None, runs: list[dict], shipped: float) -> list[dict]:
@@ -398,10 +412,12 @@ def _from_log(reviews_dir: Path, since: float) -> list[dict]:
 
 
 def write(path: Path, records: list[dict]) -> None:
+    """Into a new file: FileExistsError when there is one at ``path``."""
     for r in records:
         r["totals"] = rr.totals(r)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join(json.dumps(r) + "\n" for r in records))
+    with path.open("x") as fh:
+        fh.write("".join(json.dumps(r) + "\n" for r in records))
 
 
 def save_new(records: list[dict]) -> tuple[int, int]:

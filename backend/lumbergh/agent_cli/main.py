@@ -210,7 +210,8 @@ _COMMAND_HELP = {
         "in its worktree after fixing) | lb review neon <round> SHIP|DO-NOT-SHIP "
         "[--must-fix N] [--nits N] [--seconds N]  (a neon round on this change) | lb review "
         "backfill --since <time> --out <file.jsonl> [--neon-dir <dir>] [--save]  (records for "
-        "older changes from the logs; read only, --save adds those not there yet)"
+        "older changes from the logs, into a new file, never over one that is there; read only, "
+        "--save adds those not there yet)"
     ),
 }
 
