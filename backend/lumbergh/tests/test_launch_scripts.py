@@ -116,6 +116,31 @@ def test_lb_spin(tmp_path, folder, may):
     assert ("not started: the reviewer is at work" in out.stderr) is not may
 
 
+@pytest.mark.parametrize(
+    ("lb_is", "said"),
+    [
+        (None, "command not found"),
+        ("echo Traceback >&2; echo 'ModuleNotFoundError: no httpx' >&2; exit 1", "no httpx"),
+        ("echo 'error: unknown command'; exit 2", "unknown command"),
+        ("exit 3", "(exit 3): it said nothing"),
+    ],
+)
+def test_lb_spin_says_what_is_wrong_with_lb(tmp_path, folder, lb_is, said):
+    path = bin_dir(tmp_path, tmux=NO_SESSION, **({"lb": lb_is} if lb_is else {}))
+    (tmp_path / "registry").write_text(f"app {folder}\n")
+    out = subprocess.run(
+        ["bash", str(REPO / "local" / "lb-spin"), "app"],
+        env={"PATH": path, "HOME": str(tmp_path), "LB_SPIN_REGISTRY": str(tmp_path / "registry")},
+        capture_output=True,
+        text=True,
+    )
+    assert out.returncode == 1
+    assert said in out.stderr
+    assert "launch-check failed (exit " in out.stderr
+    assert "try again later" not in out.stderr
+    assert "new-session" not in (tmp_path / "ran").read_text()
+
+
 @pytest.mark.parametrize("may", [True, False, None])
 def test_bootstrap(tmp_path, may):
     """None: a checkout with no venv yet, where no server has run."""

@@ -37,11 +37,22 @@ spin() { # $1 = project name
     echo "lb-spin: $1: directory $dir does not exist" >&2
     return 1
   fi
-  local why
-  if ! why="$(lb launch-check "$dir" 2>&1)"; then
+  # A refusal is exit 1 with the reason on stdout. Anything else (no lb, a broken venv, which
+  # also exits 1 but says so on stderr) is lb failing, and trying again later won't help.
+  local why code=0 errors
+  errors="$(mktemp)" || return 1
+  why="$(lb launch-check "$dir" 2>"$errors")" || code=$?
+  if [ "$code" = 1 ] && [ -n "$why" ]; then
+    rm -f -- "$errors"
     echo "lb-spin: $1: not started: ${why##*$'\n'}; try again later" >&2
     return 1
+  elif [ "$code" != 0 ]; then
+    why="$(printf '%s\n' "$why" | cat - "$errors" | grep -v '^[[:space:]]*$' | tail -n 1)"
+    rm -f -- "$errors"
+    echo "lb-spin: $1: not started: lb launch-check failed (exit $code): ${why:-it said nothing}; fix lb first" >&2
+    return 1
   fi
+  rm -f -- "$errors"
   tmux new-session -d -s "$1" -c "$dir"
   # Typed into the window's shell, not run as the session command, so the
   # window drops back to a shell instead of dying when claude exits.
