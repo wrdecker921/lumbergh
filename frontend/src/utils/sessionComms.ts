@@ -1,4 +1,12 @@
+import { runIdOf } from '../work/feed'
 import type { SessionBase } from './sessionStatus'
+
+/** Who a send is from, as shown: a review's hand-back comes from "rev:<run id>", which
+ * means nothing to a reader, so it is "reviewer", and every run's hand-back to one
+ * session counts as the same sender. */
+function senderOf(from: string | null): string | null {
+  return runIdOf(from) ? 'reviewer' : from
+}
 
 /** One prompt the backend recorded (GET /api/comms): `from` is the session that
  * named itself as sender (`as_session`, which lb-send fills from its tmux session),
@@ -35,7 +43,7 @@ export function commMarks(
   const byName = new Map(sessions.map((s) => [s.name, s]))
   const latest = new Map<string, CommEntry>()
   for (const e of entries) {
-    const key = `${e.from ?? ''}>${e.to}`
+    const key = `${senderOf(e.from) ?? ''}>${e.to}`
     const prev = latest.get(key)
     if (!prev || e.at > prev.at) latest.set(key, e)
   }
@@ -52,8 +60,10 @@ export function commMarks(
   const marks = new Map<string, CommMark[]>()
   const add = (name: string, mark: CommMark) => marks.set(name, [...(marks.get(name) ?? []), mark])
   active.forEach((e, pair) => {
-    add(e.to, { dir: 'in', peer: e.from, at: e.at, pair })
-    if (e.from && byName.has(e.from)) add(e.from, { dir: 'out', peer: e.to, at: e.at, pair })
+    add(e.to, { dir: 'in', peer: senderOf(e.from), at: e.at, pair })
+    if (e.from && !runIdOf(e.from) && byName.has(e.from)) {
+      add(e.from, { dir: 'out', peer: e.to, at: e.at, pair })
+    }
   })
   return marks
 }

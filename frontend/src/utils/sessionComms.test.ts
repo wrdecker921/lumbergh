@@ -76,3 +76,35 @@ describe('commMarks pairs', () => {
     expect(marks.get('d')?.[0].pair).toBe(1)
   })
 })
+
+describe("commMarks for a review's hand-back", () => {
+  it('names the sender "reviewer", never the raw rev:<run id>', () => {
+    const marks = commMarks(
+      [{ from: 'rev:3a45cbe9c7e7', to: 'lumbergh', at: 1_000_000 - 10 }],
+      [s('lumbergh')],
+      now
+    )
+    expect(marks.get('lumbergh')).toEqual([{ dir: 'in', peer: 'reviewer', at: 999_990, pair: 0 }])
+  })
+
+  it("a later run's hand-back replaces the earlier one's mark, as one sender", () => {
+    const marks = commMarks(
+      [
+        { from: 'rev:aaa', to: 'lumbergh', at: 1_000_000 - 30 },
+        { from: 'rev:bbb', to: 'lumbergh', at: 1_000_000 - 10 },
+      ],
+      [s('lumbergh')],
+      now
+    )
+    expect(marks.get('lumbergh')).toEqual([{ dir: 'in', peer: 'reviewer', at: 999_990, pair: 0 }])
+  })
+
+  it('a session really named reviewer is not marked as the sender of a hand-back', () => {
+    const marks = commMarks(
+      [{ from: 'rev:aaa', to: 'lumbergh', at: 1_000_000 - 10 }],
+      [s('lumbergh'), s('reviewer')],
+      now
+    )
+    expect(marks.get('reviewer')).toBeUndefined()
+  })
+})
